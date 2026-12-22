@@ -1,0 +1,24 @@
+FROM node:24-alpine AS builder
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci
+COPY index.html tsconfig.json vite.config.ts ./
+COPY public ./public
+COPY src ./src
+RUN npm run build
+
+FROM node:24-alpine AS runtime
+WORKDIR /app
+ENV NODE_ENV=production
+ENV PORT=3000
+ENV HOST=0.0.0.0
+ENV DATA_DIR=/data
+ENV WATCH_DIR=/watch
+ENV CWA_INGEST_DIR=/cwa-ingest
+COPY package*.json ./
+RUN npm ci --omit=dev
+COPY --from=builder /app/dist ./dist
+COPY server ./server
+RUN mkdir -p /data /watch /cwa-ingest
+EXPOSE 3000
+CMD ["node", "server/index.mjs"]

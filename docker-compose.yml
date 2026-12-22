@@ -1,0 +1,89 @@
+services:
+  # ── Core App: Folio Editorial Library, Virtual Shelves, Multi-Directory Search & Send-to-Kindle ──
+  folio:
+    build: .
+    container_name: folio
+    restart: unless-stopped
+    ports:
+      - "${FOLIO_PORT:-3000}:3000"
+    environment:
+      - PORT=3000
+      - DATA_DIR=/data
+      - WATCH_DIR=/watch
+      - CWA_INGEST_DIR=/cwa-ingest
+      - KINDLE_EMAIL=${KINDLE_EMAIL:-}
+      - SMTP_HOST=${SMTP_HOST:-}
+      - SMTP_PORT=${SMTP_PORT:-587}
+      - SMTP_USER=${SMTP_USER:-}
+      - SMTP_PASS=${SMTP_PASS:-}
+      - SMTP_FROM=${SMTP_FROM:-}
+      # Optional companion URLs (auto-registered on first start if set; or add anytime in Folio -> Directories)
+      - SHELFMARK_URL=${SHELFMARK_URL:-}
+      - READARR_URL=${READARR_URL:-}
+      - READARR_API_KEY=${READARR_API_KEY:-}
+    volumes:
+      - ./data:/data
+      - ./data/cwa-ingest:/cwa-ingest
+      - ./data/watch:/watch
+
+  # ── Default Companion: Calibre-Web-Automated (EPUB Fixer + Kindle Delivery + OPDS) ──
+  calibre-web-automated:
+    image: crocodilestick/calibre-web-automated:latest
+    container_name: calibre-web-automated
+    restart: unless-stopped
+    ports:
+      - "${CWA_PORT:-8083}:8083"
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-UTC}
+    volumes:
+      - ./data/cwa-config:/config
+      - ./data/cwa-ingest:/cwa-book-ingest
+      - ./data/calibre-library:/calibre-library
+
+  # ── Optional Profile: Shelfmark (docker compose --profile shelfmark up -d) ──
+  shelfmark:
+    image: ghcr.io/calibrain/shelfmark:latest
+    container_name: shelfmark
+    profiles: ["shelfmark"]
+    restart: unless-stopped
+    ports:
+      - "${SHELFMARK_PORT:-8084}:8084"
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-UTC}
+    volumes:
+      - ./data/cwa-ingest:/cwa-book-ingest
+      - ./data/shelfmark-config:/config
+
+  # ── Optional Profile: Readarr + Prowlarr (docker compose --profile arr up -d) ──
+  prowlarr:
+    image: lscr.io/linuxserver/prowlarr:latest
+    container_name: prowlarr
+    profiles: ["arr"]
+    restart: unless-stopped
+    ports:
+      - "9696:9696"
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-UTC}
+    volumes:
+      - ./data/prowlarr-config:/config
+
+  readarr:
+    image: lscr.io/linuxserver/readarr:develop
+    container_name: readarr
+    profiles: ["arr"]
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-UTC}
+    volumes:
+      - ./data/readarr-config:/config
+      - ./data/cwa-ingest:/books

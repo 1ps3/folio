@@ -1,0 +1,444 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kindling — Library signage</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Mono:wght@400..700&family=Atkinson+Hyperlegible+Next:ital,wght@0,300..800;1,300..800&display=swap" rel="stylesheet">
+<style>
+{{include:_kit.css}}
+/* ---------- Direction C: Library signage ---------- */
+.board .frame, .board .kindle .screen {
+  --y:#FFD60A; --yd:#4A3F00; --yr:#D4B000; --ink:#111111; --sec:#4D4F4A; --hair:#D5D7D1; --gr:#F3F4F1; --pan:#FFFFFF; --kg:#A3A9AF;
+  font-family:"Atkinson Hyperlegible Next", system-ui, sans-serif; color:var(--ink);
+}
+.board .mono { font-family:"Atkinson Hyperlegible Mono", ui-monospace, monospace; font-variant-numeric:tabular-nums; letter-spacing:-.02em; }
+.board .frame button { appearance:none; font:inherit; color:inherit; cursor:pointer; margin:0; }
+
+/* ===== The app ===== */
+.board .app { background:var(--gr); }
+.board .app .top { display:flex; align-items:center; height:52px; padding:0 24px; background:var(--pan); border-bottom:1px solid var(--hair); }
+.board .app .brand { display:flex; align-items:center; gap:9px; font-weight:800; font-size:18px; letter-spacing:-.01em; margin-right:30px; }
+.board .app .mark { width:28px; height:28px; border-radius:7px; background:var(--y); display:grid; place-items:center; font-size:17px; color:var(--ink); }
+.board .app .tabs { display:flex; gap:22px; height:100%; }
+.board .app .tabs a { display:flex; align-items:center; gap:6px; height:100%; font-size:14px; font-weight:600; color:var(--sec); border-bottom:3px solid transparent; padding-top:3px; }
+.board .app .tabs a.on { color:var(--ink); border-bottom-color:var(--ink); }
+.board .app .tabs .n { font-size:11px; font-weight:700; line-height:1; padding:3px 5px; border-radius:4px; background:var(--ink); color:#fff; }
+.board .app .dev { margin-left:auto; display:flex; align-items:center; gap:7px; font-size:12.5px; font-weight:600; color:var(--sec); }
+.board .app .dev .ic { font-size:17px; color:var(--ink); }
+
+.board .app .find { display:flex; gap:10px; padding:16px 24px 14px; }
+.board .app .search { flex:1; display:flex; align-items:center; gap:12px; height:52px; padding:0 16px; background:var(--pan); border:2px solid var(--ink); border-radius:8px; }
+.board .app .search .ic { font-size:22px; }
+.board .app .search span { font-size:18px; color:#5E6059; }
+.board .app .search kbd { margin-left:auto; font:600 12px "Atkinson Hyperlegible Mono",monospace; color:var(--sec); border:1px solid var(--hair); border-radius:5px; padding:3px 7px; }
+.board .app .scan { display:flex; align-items:center; gap:8px; height:52px; padding:0 16px; border:2px solid var(--ink); border-radius:8px; background:var(--pan); font-size:14px; font-weight:600; }
+.board .app .scan .ic { font-size:22px; }
+
+.board .app .cols { display:grid; grid-template-columns:196px minmax(0,1fr); gap:14px; padding:0 24px 12px; align-items:stretch; }
+/* directory sign plate */
+.board .app .dir { background:var(--y); border-radius:10px; padding:12px 10px 10px; color:var(--ink); display:flex; flex-direction:column; }
+.board .app .dir h3 { margin:0 4px 8px; display:flex; align-items:center; gap:7px; font-size:14px; font-weight:800; }
+.board .app .dir h3 .ic { font-size:18px; }
+.board .app .dir h3 small { margin-left:auto; font-size:11.5px; font-weight:600; color:var(--yd); }
+.board .app .dir ol { list-style:none; margin:0; padding:0; flex:1; display:flex; flex-direction:column; }
+.board .app .dir li { flex:1; display:grid; grid-template-columns:42px minmax(0,1fr) 16px; align-items:center; gap:6px; padding:0 6px 0 7px; border-top:1px solid var(--yr); min-height:39px; }
+.board .app .dir li .no { font-family:"Atkinson Hyperlegible Mono",monospace; font-weight:700; font-size:21px; letter-spacing:-.03em; line-height:1; }
+.board .app .dir li.sub .no { font-size:15px; padding-left:7px; }
+.board .app .dir li .nm { font-size:13px; font-weight:600; line-height:1.15; white-space:nowrap; }
+.board .app .dir li .nm small { display:block; font-size:11.5px; font-weight:400; color:var(--yd); margin-top:2px; }
+.board .app .dir li .ic { font-size:16px; }
+.board .app .dir li.on { background:var(--ink); color:var(--y); border-radius:7px; border-top-color:transparent; }
+.board .app .dir li.on + li { border-top-color:transparent; }
+.board .app .dir li.on .nm small { color:#E8D88A; }
+
+/* results table */
+.board .app .panel { background:var(--pan); border:1px solid var(--hair); border-radius:10px; overflow:hidden; min-width:0; }
+.board .app .ph { display:flex; align-items:baseline; gap:10px; padding:11px 14px 9px; }
+.board .app .ph h2 { margin:0; font-size:17px; font-weight:800; letter-spacing:-.01em; white-space:nowrap; }
+.board .app .ph span { font-size:12.5px; color:var(--sec); white-space:nowrap; }
+.board .app .ph a { margin-left:auto; display:flex; align-items:center; gap:4px; font-size:12.5px; font-weight:600; color:var(--ink); white-space:nowrap; }
+.board .app .ph a .ic { font-size:14px; }
+.board .app table { width:100%; border-collapse:collapse; table-layout:fixed; }
+.board .app th { text-align:left; font-size:11.5px; font-weight:600; color:var(--sec); padding:6px 8px 6px 0; border-top:1px solid var(--hair); border-bottom:1px solid var(--hair); background:#FAFAF8; }
+.board .app td { padding:0 8px 0 0; height:44px; border-bottom:1px solid #E6E7E2; vertical-align:middle; }
+.board .app tr:last-child td { border-bottom:0; }
+.board .app th:first-child, .board .app td:first-child { padding-left:14px; }
+.board .app th:last-child, .board .app td:last-child { padding-right:12px; text-align:right; }
+.board .app .bk { display:flex; align-items:center; gap:9px; min-width:0; }
+.board .app .bk img { width:24px; height:36px; object-fit:cover; border-radius:2px; flex:none; outline:1px solid rgba(17,17,17,.12); outline-offset:-1px; }
+.board .app .bk b { display:block; font-size:13.5px; font-weight:600; line-height:1.2; white-space:nowrap; }
+.board .app .bk small { display:block; font-size:12px; color:var(--sec); line-height:1.3; white-space:nowrap; }
+.board .app .fmt { font-size:11px; line-height:1.35; color:var(--ink); white-space:nowrap; }
+.board .app .fmt small { display:block; font-size:11px; color:var(--sec); }
+.board .app .st { display:flex; align-items:center; gap:7px; font-size:12.5px; font-weight:600; white-space:nowrap; }
+.board .app .st .ic { font-size:15px; }
+.board .app .sub2 { display:block; font-size:11.5px; color:var(--sec); margin-top:3px; white-space:nowrap; }
+.board .app .sub2.mono { font-size:10.5px; color:var(--ink); }
+.board .mk { width:10px; height:10px; border-radius:2px; flex:none; display:inline-block; }
+.board .mk.solid { background:var(--ink); }
+.board .mk.line { border:2px solid var(--ink); }
+.board .mk.sel { background:var(--y); border:1.5px solid var(--ink); }
+.board .app .tag { display:inline-flex; align-items:center; gap:6px; background:var(--y); color:var(--ink); border-radius:5px; padding:3px 7px; font-size:12px; font-weight:700; }
+.board .app .bar { display:block; width:128px; height:4px; border-radius:2px; background:#E3E4DF; margin-top:6px; overflow:hidden; }
+.board .app .bar i { display:block; width:62%; height:100%; background:var(--ink); }
+.board .app .btn { display:inline-flex; align-items:center; justify-content:center; gap:5px; height:30px; padding:0 12px; border-radius:7px; font-size:13px; font-weight:600; border:1.5px solid var(--ink); background:var(--pan); color:var(--ink); white-space:nowrap; }
+.board .app .btn.pri { background:var(--ink); color:#fff; min-width:54px; }
+.board .app .btn.q { border-color:var(--hair); color:var(--sec); }
+
+.board .app .wanted { min-width:0; overflow:hidden; margin:0 24px 18px; display:flex; align-items:center; gap:10px; height:42px; padding:0 14px; background:var(--pan); border:1px solid var(--hair); border-radius:10px; font-size:13px; white-space:nowrap; }
+.board .app .wanted .ic { font-size:16px; }
+.board .app .wanted b { font-weight:700; }
+.board .app .wanted .sep { width:1px; height:18px; background:var(--hair); }
+.board .app .wanted .w2 { color:var(--sec); font-size:12.5px; }
+.board .app .wanted .w { margin-left:auto; display:flex; align-items:center; gap:7px; font-size:12.5px; font-weight:600; }
+
+/* ===== Your library: stack map ===== */
+.board .lib { background:var(--pan); padding:18px 20px 20px; }
+.board .lib .lh { display:flex; align-items:center; gap:12px; margin-bottom:14px; }
+.board .lib .lh h2 { margin:0; font-size:21px; font-weight:800; letter-spacing:-.01em; display:flex; align-items:center; gap:8px; }
+.board .lib .lh h2 .ic { font-size:20px; }
+.board .lib .lh .meta { font-size:13px; color:var(--sec); }
+.board .lib .legend { margin-left:auto; display:flex; gap:14px; font-size:12.5px; font-weight:600; color:var(--ink); }
+.board .lib .legend span { display:flex; align-items:center; gap:6px; }
+.board .lib .legend i { width:9px; height:16px; border-radius:1px; display:block; }
+.board .lib .legend .k { background:var(--kg); }
+.board .lib .legend .p { border:1.5px solid var(--ink); background:#fff; }
+.board .lib .legend .s { background:var(--y); border:1.5px solid var(--ink); }
+.board .lib .stage { position:relative; height:350px; }
+.board .lib .stage svg.map { position:absolute; inset:0; width:688px; height:350px; display:block; }
+.board .lib .pin { position:absolute; width:16px; height:16px; color:var(--ink); pointer-events:none; }
+.board .lib .pin .ic { width:16px; height:16px; }
+.board .lib .side { position:absolute; left:488px; top:0; width:200px; }
+.board .lib .call { border:2px solid var(--ink); border-radius:10px; padding:11px 13px 12px; background:#fff; }
+.board .lib .call .t { display:flex; align-items:center; gap:6px; font-size:17px; font-weight:800; letter-spacing:-.01em; line-height:1.15; }
+.board .lib .call .t .ic { font-size:17px; }
+.board .lib .call .a { font-size:12.5px; color:var(--sec); margin-top:3px; }
+.board .lib .call .ad { margin-top:9px; padding-top:8px; border-top:1px solid var(--hair); white-space:nowrap; }
+.board .lib .call .ad b { display:block; font-size:13px; font-weight:700; line-height:1.3; }
+.board .lib .call .ad .mono { display:block; font-size:11.5px; font-weight:700; line-height:1.4; }
+.board .lib .call .pos { display:flex; align-items:baseline; gap:6px; margin-top:4px; }
+.board .lib .call .pos b { font-size:32px; font-weight:800; letter-spacing:-.02em; line-height:1; }
+.board .lib .call .pos b sup { font-size:14px; font-weight:800; vertical-align:top; position:relative; top:3px; margin-left:1px; }
+.board .lib .call .pos span { font-size:13.5px; font-weight:600; display:flex; align-items:center; gap:5px; }
+.board .lib .call .pos .ic { font-size:16px; }
+.board .lib .fl h3 { margin:16px 8px 6px 2px; font-size:13px; font-weight:800; display:flex; align-items:center; gap:6px; }
+.board .lib .fl h3 .ic { font-size:15px; }
+.board .lib .fl h3 small { margin-left:auto; font-family:"Atkinson Hyperlegible Mono",monospace; font-size:10px; font-weight:400; color:var(--sec); letter-spacing:-.02em; }
+.board .lib .fl ul { list-style:none; margin:0; padding:0; }
+.board .lib .fl button { width:100%; display:flex; justify-content:space-between; align-items:center; gap:8px; text-align:left; background:none; border:0; border-radius:7px; padding:0 8px; height:32px; font-size:13px; font-weight:600; color:var(--ink); }
+.board .lib .fl li + li button { border-top:1px solid #E6E7E2; border-radius:0; }
+.board .lib .fl li + li button[aria-pressed="true"], .board .lib .fl li[data-after] button { border-top-color:transparent; }
+.board .lib .fl button[aria-pressed="true"] { background:var(--y); border-radius:7px; }
+.board .lib .fl button .mono { font-size:10.5px; font-weight:400; color:var(--sec); }
+.board .lib .fl button[aria-pressed="true"] .mono { color:var(--yd); font-weight:700; }
+.board .lib .fl button:focus-visible { outline:2px solid var(--ink); outline-offset:1px; }
+
+/* ===== On the Kindle ===== */
+.board .kindle .screen { background:#e8e6de; color:#111; padding:12px 12px 0; display:flex; flex-direction:column; }
+.board .kindle .screen > * { flex:none; }
+.board .kindle .kh { display:flex; align-items:center; gap:8px; font-size:17px; font-weight:800; height:22px; }
+.board .kindle .kh .mark { width:22px; height:22px; border-radius:6px; background:#111; color:#fff; display:grid; place-items:center; font-size:15px; }
+.board .kindle .kt { display:grid; grid-template-columns:repeat(3,1fr); margin-top:8px; border:2px solid #111; border-radius:8px; overflow:hidden; }
+.board .kindle .kt span { height:36px; display:grid; place-items:center; font-size:14px; font-weight:700; background:#fff; }
+.board .kindle .kt span + span { border-left:2px solid #111; }
+.board .kindle .kt span.on { background:#111; color:#fff; }
+.board .kindle h4 { margin:10px 0 4px; font-size:16px; font-weight:800; display:flex; justify-content:space-between; align-items:baseline; }
+.board .kindle h4 small { font-size:12.5px; font-weight:600; }
+.board .kindle .kr { display:grid; grid-template-columns:28px minmax(0,1fr) auto; column-gap:10px; row-gap:4px; align-items:center; padding:7px 0 6px; border-top:1.5px solid #111; }
+.board .kindle .kr img { width:28px; height:40px; object-fit:cover; border:1px solid #111; }
+.board .kindle .kr b { display:block; font-size:14.5px; font-weight:700; line-height:1.15; }
+.board .kindle .kr i { display:block; font-style:normal; font-size:12.5px; line-height:1.3; }
+.board .kindle .kr .dl { height:40px; padding:0 11px; border-radius:8px; background:#111; color:#fff; font-size:13.5px; font-weight:700; display:flex; align-items:center; gap:6px; }
+.board .kindle .kr .dl .ic { font-size:16px; }
+.board .kindle .kr .ad { grid-column:1 / -1; font-size:11px; font-weight:700; display:flex; align-items:center; gap:5px; }
+.board .kindle .kr .ad .ic { font-size:14px; }
+.board .kindle .pg { margin-top:auto; display:grid; grid-template-columns:1fr auto 1fr; align-items:center; gap:8px; padding:8px 0 10px; border-top:1.5px solid #111; }
+.board .kindle .pg span { height:40px; border-radius:8px; border:2px solid #111; display:flex; align-items:center; justify-content:center; gap:4px; font-size:14px; font-weight:700; background:#fff; }
+.board .kindle .pg span.nx { background:#111; color:#fff; }
+.board .kindle .pg em { font-style:normal; font-size:13px; font-weight:600; }
+.board .kindle .pg .ic { font-size:16px; }
+
+/* ===== The system ===== */
+.board .sys { background:var(--gr); padding:16px 18px 16px; height:455px; display:flex; flex-direction:column; }
+.board .sys .lbl { font-size:11.5px; font-weight:600; color:var(--sec); display:flex; justify-content:space-between; }
+.board .sys .lbl em { font-style:normal; font-weight:400; }
+.board .sys .big { font-size:25px; font-weight:800; letter-spacing:-.015em; line-height:1.1; margin-top:4px; }
+.board .sys .body { font-size:14.5px; margin-top:3px; }
+.board .sys .glyph { display:flex; align-items:center; justify-content:space-between; margin-top:10px; padding:8px 12px; background:var(--y); border-radius:10px; }
+.board .sys .glyph b { font-size:22px; font-weight:600; letter-spacing:.06em; word-spacing:.25em; }
+.board .sys .glyph span { font-size:11.5px; font-weight:600; color:var(--yd); text-align:right; line-height:1.25; }
+.board .sys .mrow { margin-top:11px; }
+.board .sys .mrow .mono { font-size:13.5px; font-weight:400; margin-top:3px; }
+.board .sys .rule { height:1px; background:var(--hair); margin:11px 0 9px; }
+.board .sys .sw { display:grid; grid-template-columns:1.3fr 1fr 1fr 1fr 1fr; gap:8px; margin-top:7px; }
+.board .sys .sw i { display:block; height:30px; border-radius:8px; border:1px solid var(--hair); }
+.board .sys .sw b { display:block; font-size:12px; font-weight:700; margin-top:5px; white-space:nowrap; }
+.board .sys .sw .mono { display:block; font-size:10px; color:var(--ink); }
+.board .sys .sw small { display:block; font-size:11px; color:var(--sec); line-height:1.25; margin-top:2px; }
+.board .sys .icons { display:flex; justify-content:space-between; margin-top:8px; }
+.board .sys .icons span { width:32px; height:32px; border-radius:8px; background:#fff; border:1px solid var(--hair); display:grid; place-items:center; font-size:18px; color:var(--ink); }
+.board .sys .built { margin:auto 0 0; font-size:12.5px; line-height:1.45; color:var(--ink); }
+</style></head>
+<body>
+<div class="board">
+
+  <section>
+    <div class="cap"><span><b>The app</b> — Discover: search first, a floor directory, and where every book is</span></div>
+    <div class="scroller"><div class="frame app">
+      <header class="top">
+        <div class="brand"><span class="mark">{{icon:tabler/books}}</span>Kindling</div>
+        <nav class="tabs"><a class="on">Discover</a><a>Library</a><a>Wanted</a><a>Activity <span class="n">3</span></a><a>Settings</a></nav>
+        <div class="dev">{{icon:tabler/device-tablet}}Kindle connected</div>
+      </header>
+      <div class="find">
+        <div class="search">{{icon:tabler/search}}<span>Find a book, an author or a shelf</span><kbd>/</kbd></div>
+        <button class="scan">{{icon:tabler/barcode}}Scan</button>
+      </div>
+      <div class="cols">
+        <aside class="dir">
+          <h3>{{icon:tabler/direction-sign}}Directory<small>By subject</small></h3>
+          <ol>
+            <li class="on"><span class="no">800</span><span class="nm">Literature<small>412 books</small></span>{{icon:tabler/arrow-right}}</li>
+            <li class="sub"><span class="no">823</span><span class="nm">English fiction<small>208 books</small></span>{{icon:tabler/arrow-right}}</li>
+            <li class="sub"><span class="no">843</span><span class="nm">French fiction<small>64 books</small></span>{{icon:tabler/arrow-right}}</li>
+            <li class="sub"><span class="no">891</span><span class="nm">Russian fiction<small>51 books</small></span>{{icon:tabler/arrow-right}}</li>
+            <li><span class="no">900</span><span class="nm">History<small>87 books</small></span>{{icon:tabler/arrow-right}}</li>
+            <li><span class="no">100</span><span class="nm">Philosophy<small>46 books</small></span>{{icon:tabler/arrow-right}}</li>
+            <li><span class="no">500</span><span class="nm">Science<small>39 books</small></span>{{icon:tabler/arrow-right}}</li>
+          </ol>
+        </aside>
+        <div class="panel">
+          <div class="ph"><h2>New this week</h2><span>Literature · 6 of 41</span><a>See all{{icon:tabler/arrow-right}}</a></div>
+          <table>
+            <colgroup><col><col style="width:52px"><col style="width:196px"><col style="width:76px"></colgroup>
+            <thead><tr><th>Title and author</th><th>Format</th><th>Where</th><th><span style="position:absolute;left:-9999px">Action</span></th></tr></thead>
+            <tbody>
+              <tr><td><div class="bk"><img data-c="janeeyre" alt=""><div><b>Jane Eyre</b><small>Charlotte Brontë</small></div></div></td>
+                  <td class="fmt mono">EPUB<small>1.4 MB</small></td>
+                  <td><span class="st">Available</span><span class="sub2">Standard Ebooks</span></td>
+                  <td><button class="btn pri">Get</button></td></tr>
+              <tr><td><div class="bk"><img data-c="dalloway" alt=""><div><b>Mrs. Dalloway</b><small>Virginia Woolf</small></div></div></td>
+                  <td class="fmt mono">EPUB<small>0.6 MB</small></td>
+                  <td><span class="tag"><i class="mk sel"></i>Fetching · 62%</span><span class="bar"><i></i></span></td>
+                  <td><button class="btn q">Cancel</button></td></tr>
+              <tr><td><div class="bk"><img data-c="frankenstein" alt=""><div><b>Frankenstein</b><small>Mary Shelley</small></div></div></td>
+                  <td class="fmt mono">EPUB<small>0.9 MB</small></td>
+                  <td><span class="st">{{icon:tabler/loader-2}}Converting for Kindle</span><span class="sub2">To Kindle format, step 2 of 3</span></td>
+                  <td></td></tr>
+              <tr><td><div class="bk"><img data-c="dracula" alt=""><div><b>Dracula</b><small>Bram Stoker</small></div></div></td>
+                  <td class="fmt mono">EPUB<small>1.1 MB</small></td>
+                  <td><span class="st">{{icon:tabler/send}}Sent to Kindle</span><span class="sub2">4 min ago, by email</span></td>
+                  <td></td></tr>
+              <tr><td><div class="bk"><img data-c="mobydick" alt=""><div><b>Moby-Dick</b><small>Herman Melville</small></div></div></td>
+                  <td class="fmt mono">EPUB<small>2.2 MB</small></td>
+                  <td><span class="st"><i class="mk line"></i>On the Kindle</span><span class="sub2">Read to 34%</span></td>
+                  <td></td></tr>
+              <tr><td><div class="bk"><img data-c="middlemarch" alt=""><div><b>Middlemarch</b><small>George Eliot</small></div></div></td>
+                  <td class="fmt mono">Print<small>&nbsp;</small></td>
+                  <td><span class="st"><i class="mk solid"></i>On your shelf</span><span class="sub2 mono">Living room · Bay 2 · Shelf 3</span></td>
+                  <td><button class="btn">Locate</button></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="wanted">{{icon:tabler/bookmark}}<b>Wanted</b><span class="sep"></span><span>The Age of Innocence, Edith Wharton</span><span class="w2">and 3 more</span><span class="w">{{icon:tabler/eye}}Watching 2 sources · checked 2 h ago</span></div>
+    </div></div>
+  </section>
+
+  <section>
+    <div class="cap"><span><b>Your library</b> — a stack map of your own shelves that points to the book</span><span class="try" id="roomTry"><span>Room</span><button aria-pressed="true" data-room="living">Living room</button><button aria-pressed="false" data-room="study">Study</button><button aria-pressed="false" data-room="hallway">Hallway</button></span></div>
+    <div class="scroller"><div class="frame lib">
+      <div class="lh">
+        <h2>{{icon:tabler/map-2}}<span id="roomName">Living room</span></h2>
+        <span class="meta" id="roomMeta">3 bays · 15 shelves</span>
+        <div class="legend"><span><i class="k"></i>On the Kindle</span><span><i class="p"></i>Print only</span><span><i class="s"></i>Selected</span></div>
+      </div>
+      <div class="stage" id="stage">
+        <svg class="map" id="map" viewBox="0 0 688 350" aria-label="Stack map"></svg>
+        <span class="pin" id="pin">{{icon:tabler-filled/map-pin}}</span>
+        <div class="side">
+          <div class="call" id="call">
+            <div class="t">{{icon:tabler-filled/map-pin}}<span id="cT">Middlemarch</span></div>
+            <div class="a" id="cA">George Eliot · print only</div>
+            <div class="ad"><b id="cR">Living room</b><span class="mono" id="cAd">Bay 2 · Shelf 3</span></div>
+            <div class="pos"><b id="cN">7<sup>th</sup></b><span>{{icon:tabler/arrow-right}}from the left</span></div>
+          </div>
+          <div class="fl">
+            <h3>{{icon:tabler/search}}Find on shelf<small>bay·shelf·nº</small></h3>
+            <ul id="findList"></ul>
+          </div>
+        </div>
+      </div>
+    </div></div>
+  </section>
+
+  <section class="duo">
+    <div><div class="cap"><span><b>On the Kindle</b> — e-ink, in the Kindle's own browser</span></div>
+      <div class="kindle"><div class="screen">
+        <div class="kh"><span class="mark">{{icon:tabler/books}}</span>Kindling</div>
+        <div class="kt"><span>Search</span><span class="on">Library</span><span>Wanted</span></div>
+        <h4>Ready to read<small>8 books</small></h4>
+        <div class="kr"><img data-c="dracula" alt=""><div><b>Dracula</b><i>Bram Stoker</i></div><span class="dl">Download</span><span class="ad mono">Kindle file · 1.3 MB</span></div>
+        <div class="kr"><img data-c="mobydick" alt=""><div><b>Moby-Dick</b><i>Herman Melville</i></div><span class="dl">Download</span><span class="ad mono">Kindle file · 2.6 MB</span></div>
+        <div class="kr"><img data-c="treasure" alt=""><div><b>Treasure Island</b><i>R. L. Stevenson</i></div><span class="dl">Download</span><span class="ad mono">Kindle file · 0.9 MB</span></div>
+        <div class="pg"><span>{{icon:tabler/chevron-left}}Prev</span><em>1 / 3</em><span class="nx">Next{{icon:tabler/chevron-right}}</span></div>
+      </div></div></div>
+    <div><div class="cap"><span><b>The system</b> — type, colour, icons</span></div>
+      <div class="frame sys">
+        <div class="lbl">Atkinson Hyperlegible Next<em>800 · 600 · 400</em></div>
+        <div class="big">823 English fiction</div>
+        <div class="body">Find a book, an author or a shelf.</div>
+        <div class="glyph"><b>Il1 O0 B8 rn m</b><span>Look-alikes<br>kept apart</span></div>
+        <div class="mrow"><div class="lbl">Atkinson Hyperlegible Mono<em>addresses, classes, sizes</em></div>
+          <div class="mono">Living room · Bay 2 · Shelf 3 · 1.4 MB</div></div>
+        <div class="rule"></div>
+        <div class="lbl">Palette</div>
+        <div class="sw">
+          <div><i style="background:#FFD60A;border-color:#E0BA00"></i><b>Signal yellow</b><span class="mono">#FFD60A</span><small>Sign plates, selected</small></div>
+          <div><i style="background:#111111;border-color:#111111"></i><b>Ink</b><span class="mono">#111111</span><small>Text, actions</small></div>
+          <div><i style="background:#F3F4F1"></i><b>Concrete</b><span class="mono">#F3F4F1</span><small>Ground</small></div>
+          <div><i style="background:#FFFFFF"></i><b>White</b><span class="mono">#FFFFFF</span><small>Panels</small></div>
+          <div><i style="background:#D5D7D1;border-color:#C3C5BF"></i><b>Hairline</b><span class="mono">#D5D7D1</span><small>Rules</small></div>
+        </div>
+        <div class="rule"></div>
+        <div class="lbl">Tabler · 2px outline</div>
+        <div class="icons"><span>{{icon:tabler/search}}</span><span>{{icon:tabler/barcode}}</span><span>{{icon:tabler/direction-sign}}</span><span>{{icon:tabler/map-pin}}</span><span>{{icon:tabler/arrow-right}}</span><span>{{icon:tabler/books}}</span><span>{{icon:tabler/book-download}}</span><span>{{icon:tabler/send}}</span><span>{{icon:tabler/device-tablet}}</span><span>{{icon:tabler/bookmark}}</span></div>
+        <p class="built">Built from library wayfinding: yellow sign plates, big class numbers and range labels on the stacks, set in a face drawn for legibility.</p>
+      </div></div>
+  </section>
+</div>
+<script>
+(function(){
+  var COVERS = {
+    janeeyre:'{{img:janeeyre}}', dalloway:'{{img:dalloway}}', frankenstein:'{{img:frankenstein}}',
+    dracula:'{{img:dracula}}', mobydick:'{{img:mobydick}}', middlemarch:'{{img:middlemarch}}', treasure:'{{img:treasure}}'
+  };
+  document.querySelectorAll('img[data-c]').forEach(function(im){ im.src = COVERS[im.getAttribute('data-c')]; });
+
+  /* ---------- stack map ---------- */
+  var NS = 'http://www.w3.org/2000/svg';
+  function rng(seed){ return function(){ seed |= 0; seed = seed + 0x6D2B79F5 | 0; var t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+  function ord(n){ var s = ['th','st','nd','rd'], v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); }
+  function ordSup(n){ var o = ord(n); return n + '<sup>' + o.slice(String(n).length) + '</sup>'; }
+
+  var TITLES = [
+    { t:'Middlemarch', a:'George Eliot', kindle:false },
+    { t:'Anna Karenina', a:'Leo Tolstoy', kindle:true },
+    { t:'Great Expectations', a:'Charles Dickens', kindle:false },
+    { t:'Walden', a:'Henry David Thoreau', kindle:true },
+    { t:'Leaves of Grass', a:'Walt Whitman', kindle:false }
+  ];
+  var ROOMS = {
+    living:  { name:'Living room', shelves:5, seed:11, bays:[['1','FIC A–G'],['2','FIC H–R'],['3','FIC S–Z · POETRY']],
+               at:[[2,3,7],[1,2,4],[1,4,9],[3,1,5],[3,5,3]] },
+    study:   { name:'Study', shelves:5, seed:23, bays:[['1','FIC A–L'],['2','FIC M–Z · POETRY']],
+               at:[[2,1,3],[1,1,6],[1,3,11],[2,4,8],[2,5,2]] },
+    hallway: { name:'Hallway', shelves:6, seed:47, bays:[['1','PAPERBACKS A–Z · POETRY']],
+               at:[[1,4,22],[1,1,9],[1,2,30],[1,6,14],[1,5,33]] }
+  };
+
+  var svg = document.getElementById('map'), pin = document.getElementById('pin');
+  var MAPR = 472, GUT = 20, PLATE = 34, CASE_T = 42, CASE_B = 348, BAYGAP = 10;
+  var room = ROOMS[location.hash.slice(1)] ? location.hash.slice(1) : "living", sel = 0, layout = null;
+  document.querySelectorAll("#roomTry button").forEach(function(x){ x.setAttribute("aria-pressed", String(x.getAttribute("data-room") === room)); });
+
+  function el(n, a, txt){ var e = document.createElementNS(NS, n); for (var k in a) e.setAttribute(k, a[k]); if (txt != null) e.textContent = txt; svg.appendChild(e); return e; }
+
+  function build(){
+    var R = ROOMS[room], r = rng(R.seed), nb = R.bays.length;
+    var bayW = (MAPR - GUT - BAYGAP * (nb - 1)) / nb, shH = (CASE_B - CASE_T) / R.shelves;
+    var bays = [], total = 0;
+    for (var b = 0; b < nb; b++){
+      var x0 = GUT + b * (bayW + BAYGAP), shelves = [];
+      for (var s = 0; s < R.shelves; s++){
+        var inner = bayW - 10, need = 0;
+        R.at.forEach(function(p){ if (p[0] === b + 1 && p[1] === s + 1) need = Math.max(need, p[2]); });
+        var fill = inner * (need ? 0.97 : 0.8 + r() * 0.17), books = [], used = 0;
+        while (true){
+          var w = 5 + Math.floor(r() * 7); if (r() < 0.1) w += 4;
+          var h = shH * (0.5 + r() * 0.17); if (r() < 0.12) h = shH * (0.66 + r() * 0.03);
+          var k = r() < 0.44;
+          if (used + w > fill) break;
+          books.push({ w:w, h:h, k:k }); used += w + 1.5;
+        }
+        R.at.forEach(function(p, i){ if (p[0] === b + 1 && p[1] === s + 1 && books[p[2] - 1]){ var bk = books[p[2] - 1]; bk.w = Math.max(bk.w, 11); bk.h = Math.max(bk.h, shH * 0.6); bk.k = TITLES[i].kindle; } });
+        var x = x0 + 5;
+        books.forEach(function(bk){ bk.x = x; x += bk.w + 1.5; });
+        total += books.length;
+        shelves.push({ top: CASE_T + s * shH, bottom: CASE_T + (s + 1) * shH, books: books });
+      }
+      bays.push({ x:x0, w:bayW, shelves:shelves });
+    }
+    layout = { bays:bays, shH:shH, total:total };
+    document.getElementById('roomName').textContent = R.name;
+    document.getElementById('roomMeta').textContent = nb + (nb > 1 ? ' bays · ' : ' bay · ') + (nb * R.shelves) + ' shelves · ' + total + ' books';
+    draw();
+  }
+
+  function draw(){
+    var R = ROOMS[room];
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    var at = R.at[sel];
+    for (var s = 0; s < R.shelves; s++){
+      el('text', { x: 7, y: CASE_T + (s + 0.5) * layout.shH + 4, 'font-family':'Atkinson Hyperlegible Mono', 'font-size':11.5, 'font-weight':700, fill: (s + 1 === at[1]) ? '#111111' : '#4D4F4A', 'text-anchor':'middle' }, String(s + 1));
+    }
+    layout.bays.forEach(function(bay, bi){
+      el('rect', { x: bay.x, y: 0, width: bay.w, height: PLATE, rx: 6, fill: '#FFD60A' });
+      el('text', { x: bay.x + 10, y: 24, 'font-family':'Atkinson Hyperlegible Next', 'font-size':20, 'font-weight':800, fill:'#111111' }, R.bays[bi][0]);
+      el('text', { x: bay.x + 30, y: 14.5, 'font-family':'Atkinson Hyperlegible Next', 'font-size':9.5, 'font-weight':800, 'letter-spacing':'.12em', fill:'#111111' }, 'BAY');
+      el('text', { x: bay.x + 30, y: 27, 'font-family':'Atkinson Hyperlegible Mono', 'font-size':10.5, 'font-weight':700, 'letter-spacing':'-.02em', fill:'#4A3F00' }, R.bays[bi][1]);
+      bay.shelves.forEach(function(sh, si){
+        sh.books.forEach(function(bk, k){
+          if (bi + 1 === at[0] && si + 1 === at[1] && k + 1 === at[2]) return;
+          var y = sh.bottom - 1.5 - bk.h;
+          if (bk.k) el('rect', { x: bk.x, y: y, width: bk.w, height: bk.h, fill: '#A3A9AF', rx: 0.5 });
+          else el('rect', { x: bk.x + 0.6, y: y + 0.6, width: bk.w - 1.2, height: bk.h - 0.6, fill: '#FFFFFF', stroke: '#111111', 'stroke-width': 1.2 });
+        });
+        el('rect', { x: bay.x, y: sh.bottom - 1.5, width: bay.w, height: 3, fill: '#111111' });
+      });
+      el('rect', { x: bay.x, y: CASE_T - 1.5, width: bay.w, height: 3, fill: '#111111' });
+      el('rect', { x: bay.x, y: CASE_T - 1.5, width: 3, height: CASE_B - CASE_T + 3, fill: '#111111' });
+      el('rect', { x: bay.x + bay.w - 3, y: CASE_T - 1.5, width: 3, height: CASE_B - CASE_T + 3, fill: '#111111' });
+    });
+    var bay = layout.bays[at[0] - 1], sh = bay.shelves[at[1] - 1], bk = sh.books[at[2] - 1];
+    var by = sh.bottom - 1.5 - bk.h, cx = bk.x + bk.w / 2, chan = sh.top + 9;
+    var X1 = 478, AY = 26, LX = 488, rr = 8;
+    var up = AY < chan;
+    var d = 'M' + (cx + 4) + ' ' + chan + 'H' + (X1 - rr) +
+            'Q' + X1 + ' ' + chan + ' ' + X1 + ' ' + (chan + (up ? -rr : rr)) +
+            'V' + (AY + (up ? rr : -rr)) +
+            'Q' + X1 + ' ' + AY + ' ' + (X1 + rr) + ' ' + AY + 'H' + LX;
+    el('path', { d: d, fill: 'none', stroke: '#111111', 'stroke-width': 1.5, 'stroke-linejoin':'round' });
+    el('line', { x1: cx, y1: chan + 7, x2: cx, y2: by - 1, stroke: '#111111', 'stroke-width': 1.5 });
+    el('rect', { x: bk.x - 1, y: by - 1, width: bk.w + 2, height: bk.h + 1, fill: '#FFD60A', stroke: '#111111', 'stroke-width': 2 });
+    pin.style.left = (cx - 8) + 'px';
+    pin.style.top = (chan - 7.5) + 'px';
+    var T = TITLES[sel];
+    document.getElementById('cT').textContent = T.t;
+    document.getElementById('cA').textContent = T.a + (T.kindle ? ' · also on the Kindle' : ' · print only');
+    document.getElementById('cR').textContent = R.name;
+    document.getElementById('cAd').textContent = 'Bay ' + at[0] + ' · Shelf ' + at[1];
+    document.getElementById('cN').innerHTML = ordSup(at[2]);
+    document.getElementById('call').setAttribute('aria-label', T.t + ', ' + T.a + ' — ' + R.name + ' · Bay ' + at[0] + ' · Shelf ' + at[1] + ' · ' + ord(at[2]) + ' from the left');
+    renderList();
+  }
+
+  function renderList(){
+    var R = ROOMS[room], ul = document.getElementById('findList');
+    ul.innerHTML = TITLES.map(function(T, i){
+      var p = R.at[i];
+      return '<li' + (i === sel + 1 ? ' data-after' : '') + '><button type="button" data-i="' + i + '" aria-pressed="' + (i === sel) + '"><span>' + T.t + '</span><span class="mono">' + p[0] + '·' + p[1] + '·' + p[2] + '</span></button></li>';
+    }).join('');
+  }
+  document.getElementById('findList').addEventListener('click', function(e){
+    var b = e.target.closest('button'); if (!b) return; sel = +b.getAttribute('data-i'); draw();
+  });
+  document.getElementById('roomTry').addEventListener('click', function(e){
+    var b = e.target.closest('button'); if (!b) return;
+    room = b.getAttribute('data-room');
+    this.querySelectorAll('button').forEach(function(x){ x.setAttribute('aria-pressed', String(x === b)); });
+    build();
+  });
+  build();
+})();
+</script>
+</body></html>

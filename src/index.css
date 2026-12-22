@@ -1,0 +1,312 @@
+@import "tailwindcss";
+
+:root {
+  --bg-main: #171614;
+  --bg-rail: #12110f;
+  --bg-elev: #1e1d1b;
+  --bg-elev-2: #262421;
+  --ink: #f4f1ea;
+  --ink-2: #c9c4ba;
+  --muted: #8f887d;
+  --faint: #6f6a62;
+  --rule: rgba(244, 241, 234, 0.09);
+  --rule-strong: rgba(244, 241, 234, 0.16);
+  --paper: #f3efe8;
+  --paper-ink: #171614;
+
+  /* Rosewood Pink Binding Palette */
+  --accent: #e2729b;
+  --accent-deep: #a8385f;
+  --accent-glow: rgba(168, 56, 95, 0.14);
+  --accent-soft: rgba(226, 114, 155, 0.14);
+
+  --font-sans: 'Geist', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-serif: 'Source Serif 4', Georgia, serif;
+  --font-mono: 'Geist Mono', ui-monospace, monospace;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg-main);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  min-height: 100%;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(244, 241, 234, 0.14) transparent;
+}
+
+::-webkit-scrollbar { width: 5px; height: 5px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: rgba(244, 241, 234, 0.14); border-radius: 99px; }
+::-webkit-scrollbar-thumb:hover { background: rgba(244, 241, 234, 0.26); }
+
+/* Hide scrollbars completely on phone viewports while keeping touch scrolling */
+@media (max-width: 767px) {
+  html, body, * {
+    scrollbar-width: none !important;
+    -ms-overflow-style: none !important;
+  }
+  html::-webkit-scrollbar,
+  body::-webkit-scrollbar,
+  *::-webkit-scrollbar {
+    display: none !important;
+    width: 0 !important;
+    height: 0 !important;
+  }
+}
+
+.font-serif-editorial { font-family: var(--font-serif); }
+.font-mono-editorial { font-family: var(--font-mono); }
+
+.no-scrollbar { scrollbar-width: none; }
+.no-scrollbar::-webkit-scrollbar { display: none; }
+
+/* ══════════════════════════════════════════════════
+   UNIFIED TRUE-3D CLOTHBOUND HARDCOVER BOOK
+   Same spine geometry powers Journal, 3D Covers,
+   Spine Shelf bookcase, Dig Next, and Shelf Slip!
+══════════════════════════════════════════════════ */
+.book3d-scene {
+  perspective: 1150px;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  position: relative;
+}
+
+.book3d {
+  width: var(--bw, 186px);
+  height: var(--bh, 278px);
+  position: relative;
+  transform-style: preserve-3d;
+  transform: rotateY(26deg) rotateX(-2deg);
+  transition: transform 0.62s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.book3d-scene.interactive:hover .book3d {
+  transform: rotateY(10deg) rotateX(0deg) translateY(-4px);
+}
+.book3d.pose-turned {
+  transform: rotateY(74deg) rotateX(-1deg) translateY(-2px) !important;
+}
+.book3d.pose-angled {
+  transform: rotateY(22deg) rotateX(-2deg);
+}
+.book3d-scene.interactive:hover .book3d.pose-angled {
+  transform: rotateY(6deg) rotateX(0deg) translateY(-6px);
+}
+.book3d.pose-resting {
+  transform: rotateY(26deg) rotateX(-2deg);
+}
+
+/* Spine-out bookcase pose: exact same 3D book rotated 90deg so its real cloth spine faces straight out!
+   Pointer events stay strictly on the slot button so neighboring 3D faces NEVER steal hover or clicks. */
+.book3d-shelf-slot {
+  perspective: 1100px;
+  position: relative;
+  display: inline-flex;
+  align-items: flex-end;
+  justify-content: flex-start;
+  flex: 0 0 auto;
+  height: var(--bh, 184px);
+  width: var(--bd, 32px);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  z-index: 1;
+  transition: width 0.42s cubic-bezier(0.22, 1, 0.36, 1), margin 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+  cursor: pointer;
+}
+
+.book3d-shelf-slot:hover {
+  z-index: 10;
+}
+
+.book3d-shelf-slot.pulled {
+  width: calc(var(--bd, 32px) + 56px);
+  margin-left: 2px;
+  margin-right: 6px;
+  z-index: 20;
+}
+
+.book3d-shelf-slot .book3d.pose-spine {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  pointer-events: none;
+  transform-origin: 0% 100%;
+  /* Spine sits at x=0, z=[-bd/2..+bd/2]. TranslateX(bd/2) then rotateY(90deg) aligns spine
+     pixel-for-pixel inside x=[0..bd] with book depth extending cleanly back into -Z. */
+  transform: translateX(calc(var(--bd) / 2)) rotateY(90deg);
+  transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.book3d-shelf-slot:hover:not(.pulled) .book3d.pose-spine {
+  transform: translateX(calc(var(--bd) / 2)) translateY(-9px) rotateY(90deg);
+}
+
+.book3d-shelf-slot.pulled .book3d.pose-spine {
+  transform: translateX(calc(var(--bd) / 2)) translateY(-10px) translateZ(20px) rotateY(64deg);
+}
+
+/* Front Hardcover Face */
+.book3d-front {
+  position: absolute;
+  inset: 0;
+  transform: translateZ(calc(var(--bd) / 2));
+  border-radius: 2px 5px 5px 2px;
+  overflow: hidden;
+  background: var(--spine-dark, #1c1b19);
+  backface-visibility: hidden;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+.book3d-front img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+/* Tactile French-groove hinge + studio directional lighting */
+.book3d-front::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.22) 0%,
+    rgba(255, 255, 255, 0.06) 2%,
+    rgba(0, 0, 0, 0.44) 4.2%,
+    rgba(255, 255, 255, 0.16) 6.4%,
+    rgba(0, 0, 0, 0.08) 9.5%,
+    transparent 18%,
+    rgba(0, 0, 0, 0.16) 100%
+  );
+  pointer-events: none;
+  z-index: 2;
+}
+
+.book3d-front::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(125deg, rgba(255, 250, 242, 0.13) 0%, transparent 46%, rgba(0, 0, 0, 0.24) 100%);
+  pointer-events: none;
+  z-index: 3;
+}
+
+/* Visible 3D Left Cloth Spine (THE ONE SINGLE SPINE USED EVERYWHERE) */
+.book3d-spine {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: var(--bd);
+  height: var(--bh);
+  transform-origin: left center;
+  transform: translateZ(calc(var(--bd) / -2)) rotateY(-90deg);
+  background:
+    linear-gradient(
+      90deg,
+      rgba(0, 0, 0, 0.44) 0%,
+      rgba(255, 255, 255, 0.18) 28%,
+      rgba(255, 255, 255, 0.06) 56%,
+      rgba(0, 0, 0, 0.26) 86%,
+      rgba(0, 0, 0, 0.48) 100%
+    ),
+    var(--spine-col, #7d1d1c);
+  border-radius: 3px 0 0 3px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 2px 12px;
+  overflow: hidden;
+  backface-visibility: hidden;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 -1px 0 rgba(0, 0, 0, 0.45);
+}
+
+.book3d-spine::before,
+.book3d-spine::after {
+  content: "";
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  height: 1.5px;
+  background: var(--spine-foil, #e8d9be);
+  opacity: 0.38;
+}
+.book3d-spine::before { top: 18px; }
+.book3d-spine::after { bottom: 18px; }
+
+.book3d.compact .book3d-spine { padding: 10px 1px; }
+.book3d.compact .book3d-spine::before { top: 12px; }
+.book3d.compact .book3d-spine::after { bottom: 12px; }
+
+.book3d-spine-text {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  font-family: var(--font-serif);
+  font-size: var(--spine-fs, 11px);
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--spine-foil, #e8d9be);
+  opacity: 0.92;
+  max-height: calc(var(--bh) - 54px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin: auto 0;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+
+.book3d-back {
+  position: absolute;
+  inset: 0;
+  transform: translateZ(calc(var(--bd) / -2)) rotateY(180deg);
+  background: var(--spine-dark, #1c1b19);
+  border-radius: 5px 2px 2px 5px;
+}
+
+.book3d-top {
+  position: absolute;
+  top: 2px;
+  left: 1px;
+  width: calc(var(--bw) - 4px);
+  height: calc(var(--bd) - 4px);
+  transform-origin: top center;
+  transform: translateZ(calc(var(--bd) / -2 + 2px)) rotateX(90deg);
+  background: linear-gradient(180deg, #dcd4c5, #ece6da);
+}
+
+.book3d-shadow {
+  width: calc(var(--bw) * 1.06);
+  height: 22px;
+  margin-top: -6px;
+  background: radial-gradient(ellipse at 44% 50%, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0.26) 48%, transparent 74%);
+  filter: blur(6px);
+  transform: translateX(-6px);
+  pointer-events: none;
+  transition: transform 0.55s ease, opacity 0.55s ease;
+}
+
+.book3d-scene.interactive:hover .book3d-shadow {
+  transform: translateX(-2px) scale(0.95);
+  opacity: 0.8;
+}
+
+.walnut-plank {
+  height: 14px;
+  background: linear-gradient(180deg, #3b2d22 0%, #271d16 55%, #18110c 100%);
+  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 244, 230, 0.14);
+}

@@ -1,0 +1,448 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kindling, colour-coded paperbacks</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cabin:ital,wght@0,400..700;1,400..700&family=Literata:ital,opsz,wght@0,7..72,400..700;1,7..72,400..700&display=swap" rel="stylesheet">
+<style>
+{{include:_kit.css}}
+/* ---------- tokens ---------- */
+.board .pb{
+  --paper:#FAFAF7; --panel:#FFFFFF; --ink:#1B1A17; --line:#E3E1DA; --sub:#5A5852;
+  --fic:#D9432B; --cri:#1F6F54; --sf:#2456C8; --adv:#F0A91B; --got:#6B3A78; --ess:#0F7C86; --his:#8A5A2B; --poe:#D4507A;
+  background:var(--paper); color:var(--ink);
+  font-family:Cabin, system-ui, sans-serif; font-size:13px; line-height:1.35;
+}
+.board .frame.pb{contain:inline-size}
+.board :where(.pb) button{appearance:none;font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+.board .g-fic{--gc:var(--fic);--gt:#fff}
+.board .g-cri{--gc:var(--cri);--gt:#fff}
+.board .g-sf {--gc:var(--sf); --gt:#fff}
+.board .g-adv{--gc:var(--adv);--gt:var(--ink)}
+.board .g-got{--gc:var(--got);--gt:#fff}
+.board .g-ess{--gc:var(--ess);--gt:#fff}
+.board .g-his{--gc:var(--his);--gt:#fff}
+.board .g-poe{--gc:var(--poe);--gt:#fff}
+.board .gdot{width:7px;height:7px;border-radius:50%;background:var(--gc);flex:none}
+
+/* ---------- the label jacket (signature 1) ---------- */
+.board .jk{container-type:inline-size;position:relative;aspect-ratio:2/3;width:100%;
+  background:var(--gc);color:var(--gt);border-radius:3px;overflow:hidden}
+.board .jk::before{content:"";position:absolute;top:0;bottom:0;left:5.5cqw;width:max(1px,.9cqw);background:rgba(0,0,0,.13)}
+.board .jk-lab{position:absolute;left:11cqw;right:8cqw;top:12cqw;background:#fff;color:#1B1A17;
+  padding:10cqw 6cqw 9cqw;text-align:center;border-radius:max(1px,.8cqw);box-shadow:0 max(1px,.7cqw) 0 rgba(0,0,0,.16)}
+.board .jk-lab b{display:block;font-family:Cabin;font-weight:700;font-size:var(--ts,13cqw);line-height:1.04;
+  letter-spacing:.035em;text-transform:uppercase}
+.board .jk-lab b::after{content:"";display:block;width:15cqw;height:max(1px,1.6cqw);background:var(--gc);margin:7cqw auto 6cqw}
+.board .jk-lab i{display:block;font-family:Literata;font-style:italic;font-weight:400;font-size:9.6cqw;line-height:1.15;color:#5A5852}
+.board .jk-mk{position:absolute;left:50%;bottom:8cqw;transform:translateX(-50%);display:grid;gap:1.8cqw;justify-items:center}
+.board .jk-mk i{display:block;height:2.6cqw;border-radius:.6cqw;background:currentColor}
+.board .jk-mk i:nth-child(1){width:13cqw}.board .jk-mk i:nth-child(2){width:10cqw}.board .jk-mk i:nth-child(3){width:12cqw}
+.board .jk.mini .jk-lab{padding:8cqw 5cqw 7cqw}
+.board .jk.mini .jk-lab i,.board .jk.mini .jk-lab b::after{display:none}
+.board .jk.mini .jk-lab b{font-size:15cqw;letter-spacing:0}
+
+/* ---------- app frame ---------- */
+.board .app{height:auto}
+.board .tb{display:flex;align-items:center;gap:14px;height:50px;padding:0 16px;background:var(--panel)}
+.board .brand{display:flex;align-items:center;gap:8px;font-weight:700;font-size:17px;letter-spacing:-.01em;color:var(--ink);white-space:nowrap}
+.board .mk{display:grid;gap:2px;justify-items:start}
+.board .mk i{display:block;height:4px;border-radius:1px}
+.board .mk i:nth-child(1){width:16px;background:var(--fic)}
+.board .mk i:nth-child(2){width:12px;background:var(--adv);margin-left:3px}
+.board .mk i:nth-child(3){width:15px;background:var(--sf);margin-left:1px}
+.board .tabs{display:flex;align-self:stretch;margin-left:4px}
+.board .tabs a{display:flex;align-items:center;padding:0 9px;font-weight:700;font-size:11.5px;letter-spacing:.07em;text-transform:uppercase;color:var(--sub);position:relative;white-space:nowrap}
+.board .tabs a.on{color:var(--ink)}
+.board .tabs a.on::after{content:"";position:absolute;left:9px;right:9px;bottom:0;height:3px;background:var(--ink);border-radius:2px 2px 0 0}
+.board .srch{flex:1;min-width:0;height:34px;border:1px solid var(--line);border-radius:999px;display:flex;align-items:center;gap:7px;padding:0 12px;color:var(--sub);font-size:12.5px;background:var(--paper);white-space:nowrap;overflow:hidden}
+.board .srch .ic{font-size:15px;color:var(--ink)}
+.board .ib{width:34px;height:34px;border-radius:999px;border:1px solid var(--line)!important;background:var(--panel)!important;display:grid;place-items:center;color:var(--ink)!important;position:relative;font-size:16px;flex:none}
+.board .ib b{position:absolute;top:-4px;right:-5px;min-width:17px;height:17px;padding:0 4px;border-radius:999px;background:var(--ink);color:#fff;font-size:10px;font-weight:700;display:grid;place-items:center;border:2px solid var(--panel)}
+.board .stripe{display:flex;height:6px}
+.board .stripe i{flex:1}
+.board .chips{display:flex;gap:3px;padding:9px 12px 9px 14px;border-bottom:1px solid var(--line)}
+.board .chip{display:inline-flex;align-items:center;gap:4px;height:27px;padding:0 7px 0 6px;border-radius:999px;border:1px solid var(--line);background:var(--panel);font-size:11.5px;font-weight:500;color:var(--ink);white-space:nowrap}
+.board .chip.on{background:var(--ink);border-color:var(--ink);color:#fff;padding:0 10px;font-weight:600}
+.board .main{display:grid;grid-template-columns:minmax(0,1fr) 206px;gap:20px;padding:14px 16px 16px}
+.board .hd{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin:0 0 10px}
+.board .hd h2{margin:0;font-weight:700;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink)}
+.board .hd span{font-size:12px;color:var(--sub)}
+.board .grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:14px 12px}
+.board .bk{display:flex;flex-direction:column;min-width:0}
+.board .cv{aspect-ratio:2/3;border-radius:3px;overflow:hidden;box-shadow:0 1px 0 rgba(27,26,23,.3);background:#ddd}
+.board .cv img{display:block;width:100%;height:100%;object-fit:cover}
+.board .cv .jk{border-radius:0}
+.board .bk h3{margin:7px 0 1px;font-family:Literata;font-weight:600;font-size:12.5px;line-height:1.2;letter-spacing:-.005em;color:var(--ink)}
+.board .au{font-size:11px;line-height:1.3;color:var(--sub);letter-spacing:-.005em}
+.board .gn{display:flex;align-items:center;gap:5px;margin-top:2px;font-size:11px;font-weight:500;color:var(--sub);white-space:nowrap}
+.board .act{margin-top:auto;padding-top:7px}
+.board .get{display:inline-flex;align-items:center;gap:5px;height:25px;padding:0 12px 0 9px;border-radius:999px;background:var(--ink)!important;color:#fff!important;font-weight:700!important;font-size:12px!important}
+.board .get .ic{font-size:14px}
+.board .st{display:flex;align-items:center;gap:5px;height:25px;font-size:11.5px;font-weight:600;color:var(--ink);white-space:nowrap}
+.board .st .ic{font-size:14px}
+.board .fx{height:25px;display:flex;flex-direction:column;justify-content:center;gap:5px}
+.board .fx .st{height:auto;font-size:11px;gap:4px}
+.board .fx .st .ic{font-size:13px}
+.board .bar{height:3px;border-radius:2px;background:var(--line);overflow:hidden}
+.board .bar i{display:block;height:100%;background:var(--ink);border-radius:2px}
+
+.board .side{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:4px 14px 6px;align-self:start}
+.board .side .hd{margin:12px 0 2px;align-items:center}
+.board .side .hd + .qr{border-top:0}
+.board .sep{height:1px;background:var(--line);margin:6px -14px 0}
+.board .qr{display:grid;grid-template-columns:32px minmax(0,1fr);gap:11px;padding:10px 0;border-top:1px solid var(--line);align-items:start}
+.board .th{width:32px;aspect-ratio:2/3;border-radius:2px;overflow:hidden;box-shadow:0 1px 0 rgba(27,26,23,.3)}
+.board .th img{display:block;width:100%;height:100%;object-fit:cover}
+.board .qr h4{margin:1px 0 3px;font-family:Literata;font-weight:600;font-size:12.5px;line-height:1.22;color:var(--ink)}
+.board .qr .st{height:auto;font-weight:500;font-size:11.5px;color:var(--sub);white-space:normal;align-items:flex-start;line-height:1.3}
+.board .qr .st .ic{color:var(--ink);margin-top:1px}
+.board .qr .bar{margin-top:6px}
+.board .mini-btn{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 9px;border-radius:999px;border:1px solid var(--line)!important;font-size:11px!important;font-weight:600!important;color:var(--ink)!important;white-space:nowrap}
+.board .mini-btn .ic{font-size:13px}
+
+/* ---------- library frame ---------- */
+.board .lib{--wood:#E3CBA0;--wood-hi:#F2E2C2;--wood-lo:#B8996A;--back:#CBAE80;--side:#D8BD90;--side-lo:#B79A6C;--grain:.5;--tag:#FFFFFF}
+.board .lib[data-finish="white"]{--wood:#F3F1EC;--wood-hi:#FFFFFF;--wood-lo:#D6D2C8;--back:#E7E4DC;--side:#EEEBE5;--side-lo:#D3CFC5;--grain:0}
+.board .lib[data-finish="walnut"]{--wood:#6E4B2F;--wood-hi:#8C6544;--wood-lo:#43301E;--back:#3E2B1C;--side:#5F4128;--side-lo:#3A2817;--grain:.8}
+.board .lib[data-finish="black"]{--wood:#2B2A28;--wood-hi:#45433F;--wood-lo:#121211;--back:#1E1D1C;--side:#262523;--side-lo:#121211;--grain:.15}
+.board .ltb{display:flex;align-items:center;gap:12px;padding:10px 16px;background:var(--panel);border-bottom:1px solid var(--line)}
+.board .ltb h2{margin:0;font-weight:700;font-size:13px;letter-spacing:.08em;text-transform:uppercase}
+.board .ltb .cnt{font-size:12px;color:var(--sub)}
+.board .ltb .crumb{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--sub);margin-left:6px;padding-left:12px;border-left:1px solid var(--line);height:18px}
+.board .ltb .crumb b{color:var(--ink);font-weight:600}
+.board .ltb .grow{flex:1}
+.board .seg{display:inline-flex;padding:2px;border:1px solid var(--line);border-radius:999px;background:var(--paper)}
+.board .seg span{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 11px;border-radius:999px;font-size:12px;font-weight:600;color:var(--sub)}
+.board .seg span .ic{font-size:13px}
+.board .seg span.on{background:var(--ink);color:#fff}
+.board .sel{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px 0 11px;border:1px solid var(--line);border-radius:999px;font-size:12px;font-weight:600;color:var(--ink);background:var(--panel);white-space:nowrap}
+.board .sel .ic{font-size:14px}
+.board .sel .ic:last-child{color:var(--sub);font-size:13px}
+
+.board .case{margin:14px 16px 0;padding:10px 12px 0;background:var(--side);border-radius:4px 4px 0 0;
+  box-shadow:inset 0 1px 0 var(--wood-hi)}
+.board .shelf{position:relative}
+.board .row{height:138px;display:flex;align-items:flex-end;gap:1px;padding:0 12px;
+  background:linear-gradient(rgba(0,0,0,.26),rgba(0,0,0,.08) 7px,rgba(0,0,0,0) 22px),var(--back);
+  box-shadow:inset 1px 0 0 rgba(0,0,0,.18),inset -1px 0 0 rgba(0,0,0,.18)}
+.board .brd{position:relative;height:15px;margin:0 -12px;background:
+  linear-gradient(180deg,var(--wood-hi) 0 1px,transparent 1px calc(100% - 2px),var(--wood-lo) calc(100% - 2px)),
+  repeating-linear-gradient(178.6deg,transparent 0 2px,rgba(80,50,20,calc(var(--grain)*.10)) 2px 3px,transparent 3px 5px,rgba(80,50,20,calc(var(--grain)*.06)) 5px 5.6px,transparent 5.6px 9px),
+  repeating-linear-gradient(90deg,rgba(0,0,0,calc(var(--grain)*.05)) 0 70px,transparent 70px 190px,rgba(255,255,255,calc(var(--grain)*.08)) 190px 260px,transparent 260px 330px),
+  var(--wood)}
+.board .tag{position:absolute;right:24px;top:2px;height:11px;padding:0 6px;border-radius:1px;background:var(--tag);color:#1B1A17;
+  font:600 8.5px/11px Cabin;letter-spacing:.02em;white-space:nowrap;box-shadow:0 1px 0 rgba(0,0,0,.22)}
+.board .plinth{height:8px;margin:0 -12px;background:var(--side-lo)}
+
+.board .sp{position:relative;flex:none;background:var(--gc);color:var(--gt);border-radius:2px 2px 1px 1px;
+  box-shadow:0 1px 0 rgba(0,0,0,.35),inset -1px 0 0 rgba(0,0,0,.12),inset 1px 0 0 rgba(255,255,255,.12)}
+.board .sp-lab{position:absolute;left:3px;right:3px;top:8px;bottom:19px;background:#fff;border-radius:1px;
+  writing-mode:vertical-rl;display:grid;align-content:center;justify-content:start;padding:6px 0 var(--pb,30px);overflow:hidden}
+.board .sp-lab b{display:block;font-weight:700;font-size:var(--fs,9.5px);line-height:1.08;letter-spacing:.06em;text-transform:uppercase;color:#1B1A17}
+.board .sp-lab i{position:absolute;bottom:5px;left:0;right:0;display:flex;align-items:center;font-style:normal;font-weight:600;font-size:6.5px;line-height:1;letter-spacing:.07em;text-transform:uppercase;color:#5A5852;white-space:nowrap}
+.board .sp .kd{position:absolute;left:50%;bottom:7px;width:5px;height:5px;margin-left:-2.5px;border-radius:50%;background:currentColor}
+
+.board .lfoot{display:flex;align-items:center;justify-content:space-between;gap:18px;padding:10px 16px 11px;border-top:1px solid var(--line);background:var(--panel)}
+.board .klg{display:grid;gap:5px;font-size:11.5px;color:var(--ink);white-space:nowrap}
+.board .klg span{display:flex;align-items:center;gap:8px}
+.board .mspine{width:10px;height:22px;border-radius:1px;background:var(--ink);position:relative;flex:none}
+.board .mspine i{position:absolute;left:3px;bottom:3px;width:4px;height:4px;border-radius:50%;background:#fff}
+.board .glg{display:grid;grid-template-columns:repeat(4,auto);gap:5px 16px;font-size:11.5px;color:var(--ink)}
+.board .glg span{display:flex;align-items:center;gap:6px;white-space:nowrap}
+.board .glg i{width:9px;height:14px;border-radius:1px;background:var(--gc);flex:none}
+
+/* ---------- kindle ---------- */
+.board .kd-s > *{flex:none}
+.board .kd-s{height:100%;display:flex;flex-direction:column;padding:8px 12px 6px;background:#e8e6de;color:#111;font-family:Cabin,sans-serif}
+.board .k-top{display:flex;align-items:center;justify-content:space-between;height:22px}
+.board .k-brand{display:flex;align-items:center;gap:7px;font-weight:700;font-size:16px;color:#000}
+.board .k-brand .mk i{background:#000!important;height:3px}
+.board .k-top .ic{font-size:17px;color:#000}
+.board .k-tabs{display:grid;grid-template-columns:repeat(3,1fr);border:2px solid #000;border-radius:999px;overflow:hidden;margin:6px 0 8px}
+.board .k-tabs span{height:36px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:12px;letter-spacing:.07em;text-transform:uppercase;color:#000}
+.board .k-tabs span + span{border-left:2px solid #000}
+.board .k-tabs span.on{background:#000;color:#fff}
+.board .k-h{display:flex;justify-content:space-between;align-items:baseline;margin:0 0 2px;font-weight:700;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#000}
+.board .k-h span{font-weight:600;letter-spacing:0;text-transform:none;font-size:12px}
+.board .k-row{display:grid;grid-template-columns:48px 1fr;gap:11px;padding:3px 0;border-top:2px solid #000;align-items:center}
+.board .k-row:first-of-type{border-top:0}
+.board .k-cv{width:48px;aspect-ratio:2/3;border:1.5px solid #000;border-radius:2px;overflow:hidden;background:#fff}
+.board .k-cv img{display:block;width:100%;height:100%;object-fit:cover}
+.board .k-cv .jk{border-radius:0}
+.board .k-row h4{margin:0;font-family:Literata;font-weight:700;font-size:14.5px;line-height:1.1;color:#000}
+.board .k-meta{display:flex;align-items:center;gap:6px;margin:0 0 2px;font-size:12.5px;font-weight:500;color:#000;white-space:nowrap}
+.board .pat{width:12px;height:12px;border:1.5px solid #000;flex:none}
+.board .k-dl{display:inline-flex;align-items:center;gap:7px;height:40px;padding:0 16px 0 13px;border-radius:999px;background:#000;color:#fff;font-weight:700;font-size:13.5px}
+.board .k-dl .ic{font-size:16px}
+.board .k-pg{margin-top:auto;display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:8px;padding-top:6px;border-top:2px solid #000}
+.board .k-pg span.b{height:40px;display:inline-flex;align-items:center;gap:4px;padding:0 14px 0 10px;border:2px solid #000;border-radius:999px;font-weight:700;font-size:13px;color:#000;justify-self:start}
+.board .k-pg span.b.n{justify-self:end;padding:0 10px 0 14px;background:#000;color:#fff}
+.board .k-pg em{font-style:normal;font-weight:600;font-size:12.5px;color:#000}
+.board .k-pg .ic{font-size:16px}
+/* genre as ink pattern */
+.board .p-fic{background:#000}
+.board .p-cri{background:repeating-linear-gradient(45deg,#000 0 2px,#fff 2px 5px)}
+.board .p-sf{background:radial-gradient(circle,#000 0 1.3px,#fff 1.6px) 0 0/5px 5px}
+.board .p-adv{background:repeating-linear-gradient(0deg,#000 0 2px,#fff 2px 5px)}
+.board .p-got{background:#6e6e6e}
+.board .p-ess{background:#fff}
+.board .p-his{background:repeating-linear-gradient(90deg,#000 0 2px,#fff 2px 5px)}
+.board .p-poe{background:repeating-conic-gradient(#000 0 25%,#fff 0 50%) 0 0/6px 6px}
+.board .kd-s .jk{--gc:transparent;color:#000}
+.board .kd-s .jk.p-sf{background:radial-gradient(circle,#000 0 1.4px,#fff 1.7px) 0 0/6px 6px}
+.board .kd-s .jk::before{display:none}
+.board .kd-s .jk .jk-lab{border:1.5px solid #000;box-shadow:none}
+.board .kd-s .jk .jk-lab b::after{background:#000}
+.board .kd-s .jk .jk-lab i{color:#000}
+.board .kd-s .jk .jk-mk{background:#fff;padding:3cqw 4cqw;border:1px solid #000;bottom:6cqw}
+
+/* ---------- system tile ---------- */
+.board .sys{height:455px;padding:16px 18px;display:flex;flex-direction:column;gap:0}
+.board .sys h5{margin:0 0 8px;font-weight:700;font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;color:var(--sub)}
+.board .sys .blk + .blk{margin-top:14px;padding-top:13px;border-top:1px solid var(--line)}
+.board .ty{display:grid;grid-template-columns:76px 1fr;gap:4px 12px;align-items:baseline}
+.board .ty dt{font-size:11.5px;font-weight:700;color:var(--ink)}
+.board .ty dt small{display:block;font-weight:500;font-size:10.5px;color:var(--sub);margin-top:1px}
+.board .ty dd{margin:0 0 6px}
+.board .ty .s1{font-weight:700;font-size:17px;letter-spacing:.06em;text-transform:uppercase;line-height:1.15}
+.board .ty .s1 span{font-weight:500;letter-spacing:0;text-transform:none;font-size:13px;color:var(--sub);margin-left:8px}
+.board .ty .s2{font-family:Literata;font-size:15px;line-height:1.3}
+.board .ty .s2 em{font-style:italic;color:var(--sub);font-size:13px}
+.board .sw{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px 8px}
+.board .sw div{display:grid;grid-template-columns:auto 1fr;column-gap:7px;align-items:center}
+.board .sw i{grid-row:span 2;width:16px;height:28px;border-radius:2px;background:var(--gc);box-shadow:0 1px 0 rgba(0,0,0,.25)}
+.board .sw b{font-size:11px;font-weight:600;line-height:1.15;color:var(--ink);white-space:nowrap}
+.board .sw code{font:500 9.5px/1.2 ui-monospace,Consolas,monospace;color:var(--sub)}
+.board .base{display:flex;gap:8px;margin-top:10px}
+.board .base span{display:flex;align-items:center;gap:7px;height:30px;padding:0 11px 0 6px;border:1px solid var(--line);border-radius:999px;font-size:11px;font-weight:600;background:var(--panel);color:var(--ink);white-space:nowrap}
+.board .base span i{width:18px;height:18px;border-radius:50%;border:1px solid var(--line)}
+.board .base span.pill{background:var(--ink);border-color:var(--ink);color:#fff;padding:0 12px 0 10px}
+.board .base span.pill .ic{font-size:13px}
+.board .icons{display:flex;justify-content:space-between;font-size:19px;color:var(--ink)}
+.board .note{margin:auto 0 0;font-family:Literata;font-size:12.5px;line-height:1.45;color:var(--sub)}
+.board .note b{color:var(--ink);font-weight:600}
+</style></head>
+<body>
+<div class="board">
+  <section>
+    <div class="cap"><span><b>The app</b> — Discover at laptop width: new arrivals, the queue and the Wanted list</span></div>
+    <div class="scroller"><div class="frame app pb">
+      <header class="tb">
+        <div class="brand"><span class="mk"><i></i><i></i><i></i></span>Kindling</div>
+        <nav class="tabs"><a class="on">Discover</a><a>Library</a><a>Wanted</a><a>Activity</a></nav>
+        <div class="srch">{{icon:lucide/search}}<span>Search title, author or ISBN</span></div>
+        <button class="ib" aria-label="Activity queue, 3 items">{{icon:lucide/list-end}}<b>3</b></button>
+        <button class="ib" aria-label="Settings">{{icon:lucide/settings}}</button>
+      </header>
+      <div class="stripe" id="stripe"></div>
+      <div class="chips" id="chips"></div>
+      <div class="main">
+        <section>
+          <div class="hd"><h2>New this week</h2><span>From Standard Ebooks and Project Gutenberg</span></div>
+          <div class="grid" id="grid"></div>
+        </section>
+        <aside class="side">
+          <div class="hd"><h2>Activity</h2><span>3 in queue</span></div>
+          <div id="queue"></div>
+          <div class="sep"></div>
+          <div class="hd"><h2>Wanted</h2><button class="mini-btn">{{icon:lucide/scan-barcode}}Add by ISBN</button></div>
+          <div id="wanted"></div>
+        </aside>
+      </div>
+    </div></div>
+  </section>
+
+  <section>
+    <div class="cap"><span style="flex-basis:100%"><b>Your library</b> — the shelves as they stand at home, one spine per book</span>
+      <span class="try" id="sort"><span>Sort</span><button aria-pressed="true" data-v="home">Shelf order</button><button aria-pressed="false" data-v="author">Author</button><button aria-pressed="false" data-v="colour">Colour</button></span>
+      <span class="try" id="finish"><span>Finish</span><button aria-pressed="false" data-v="white"><i class="dot" style="background:#F3F1EC"></i>White</button><button aria-pressed="true" data-v="birch"><i class="dot" style="background:#E3CBA0"></i>Birch</button><button aria-pressed="false" data-v="walnut"><i class="dot" style="background:#6E4B2F"></i>Walnut</button><button aria-pressed="false" data-v="black"><i class="dot" style="background:#2B2A28"></i>Black</button></span>
+    </div>
+    <div class="scroller"><div class="frame lib pb" id="lib" data-finish="birch">
+      <div class="ltb">
+        <h2>Library</h2><span class="cnt">214 books</span>
+        <span class="grow"></span>
+        <span class="seg"><span class="on">{{icon:lucide/library}}Shelf</span><span>{{icon:lucide/layout-grid}}Covers</span><span>{{icon:lucide/list}}List</span></span>
+        <span class="sel">{{icon:lucide/sofa}}Living room{{icon:lucide/chevron-down}}</span>
+        <span class="sel">Bay 2{{icon:lucide/chevron-down}}</span>
+      </div>
+      <div class="case">
+        <div class="shelf"><div class="row" id="s1"></div><div class="brd"><span class="tag">Living room · Bay 2 · Shelf 3</span></div></div>
+        <div class="shelf"><div class="row" id="s2"></div><div class="brd"><span class="tag">Living room · Bay 2 · Shelf 4</span></div></div>
+        <div class="plinth"></div>
+      </div>
+      <div class="lfoot">
+        <div class="klg"><span><i class="mspine"><i></i></i>Dot at the foot: on the Kindle</span><span><i class="mspine"></i>No dot: print only</span></div>
+        <div class="glg" id="glg"></div>
+      </div>
+    </div></div>
+  </section>
+
+  <section class="duo">
+    <div><div class="cap"><span><b>On the Kindle</b> — e-ink, in the Kindle's own browser</span></div>
+      <div class="kindle"><div class="screen"><div class="kd-s pb" id="kdl">
+        <div class="k-top"><div class="k-brand"><span class="mk"><i></i><i></i><i></i></span>Kindling</div>{{icon:lucide/tablet}}</div>
+        <div class="k-tabs"><span>Search</span><span class="on">Library</span><span>Wanted</span></div>
+        <div class="k-h">Ready to read<span>3 of 9</span></div>
+        <div id="krows"></div>
+        <div class="k-pg"><span class="b">{{icon:lucide/chevron-left}}Prev</span><em>Page 1 of 3</em><span class="b n">Next{{icon:lucide/chevron-right}}</span></div>
+      </div></div></div></div>
+    <div><div class="cap"><span><b>The system</b> — type, colour, icons</span></div>
+      <div class="frame sys pb">
+        <div class="blk">
+          <h5>Type</h5>
+          <dl class="ty">
+            <dt>Cabin<small>400–700</small></dt><dd><div class="s1">Get it tonight<span>Interface, labels, jackets</span></div></dd>
+            <dt>Literata<small>400–700, italic</small></dt><dd style="margin:0"><div class="s2">I went to the woods because I wished to live deliberately. <em>Henry David Thoreau</em></div></dd>
+          </dl>
+        </div>
+        <div class="blk">
+          <h5>Genre colours, used everywhere a book is</h5>
+          <div class="sw" id="sw"></div>
+          <div class="base"><span><i style="background:#1B1A17;border-color:#1B1A17"></i>Ink #1B1A17</span><span><i style="background:#FAFAF7"></i>Paper #FAFAF7</span><span class="pill">{{icon:lucide/book-plus}}Get: ink only</span></div>
+        </div>
+        <div class="blk">
+          <h5>Lucide · 2px stroke</h5>
+          <div class="icons">{{icon:lucide/book-plus}}{{icon:lucide/book-down}}{{icon:lucide/book-check}}{{icon:lucide/send}}{{icon:lucide/telescope}}{{icon:lucide/tablet}}{{icon:lucide/scan-barcode}}{{icon:lucide/library}}{{icon:lucide/search}}{{icon:lucide/list-end}}{{icon:lucide/settings}}</div>
+        </div>
+        <p class="note"><b>Built from</b> flat print-ink colour fields, white paper labels, two typefaces and hairlines. The colour names the genre; the type stays quiet.</p>
+      </div></div>
+  </section>
+</div>
+<script>
+(function(){
+var C={
+  dracula:'{{img:dracula}}', maltese:'{{img:maltese}}', warworlds:'{{img:warworlds}}', mobydick:'{{img:mobydick}}',
+  pride:'{{img:pride}}', middlemarch:'{{img:middlemarch}}', gatsby:'{{img:gatsby}}', frankenstein:'{{img:frankenstein}}'
+};
+var I={
+  get:'{{icon:lucide/book-plus}}', down:'{{icon:lucide/book-down}}', check:'{{icon:lucide/book-check}}', send:'{{icon:lucide/send}}',
+  watch:'{{icon:lucide/telescope}}', conv:'{{icon:lucide/refresh-cw}}', dl:'{{icon:lucide/download}}'
+};
+var GN={fic:'Fiction',cri:'Crime',sf:'Science fiction',adv:'Adventure',got:'Gothic',ess:'Essays & ideas',his:'History & lives',poe:'Poetry & plays'};
+var ORDER=['fic','cri','sf','adv','got','ess','his','poe'];
+var RAINBOW=['fic','poe','adv','his','cri','ess','sf','got'];
+function $(id){return document.getElementById(id)}
+function esc(s){return s.replace(/&/g,'&amp;')}
+
+function jacket(t,a,g,cls){
+  var L=Math.max.apply(null,t.split(' ').map(function(w){return w.length}));
+  var ts=Math.min(13,92/L);
+  return '<div class="jk g-'+g+' '+(cls||'')+'"><div class="jk-lab"><b style="--ts:'+ts.toFixed(2)+'cqw">'+t+'</b><i>'+a+'</i></div><span class="jk-mk"><i></i><i></i><i></i></span></div>';
+}
+
+/* stripe, chips */
+$('stripe').innerHTML=ORDER.map(function(g){return '<i style="background:var(--'+g+')"></i>'}).join('');
+$('chips').innerHTML='<span class="chip on">All</span>'+ORDER.map(function(g){return '<span class="chip g-'+g+'"><i class="gdot"></i>'+esc(GN[g])+'</span>'}).join('');
+
+/* new this week */
+var NEW=[
+  {c:'dracula',t:'Dracula',a:'Bram Stoker',g:'got',s:'shelf'},
+  {c:'maltese',t:'The Maltese Falcon',a:'Dashiell Hammett',g:'cri',s:'get'},
+  {j:1,t:'Walden',a:'H. D. Thoreau',g:'ess',s:'get'},
+  {c:'warworlds',t:'The War of the Worlds',a:'H. G. Wells',g:'sf',s:'fetch'},
+  {c:'mobydick',t:'Moby-Dick',a:'Herman Melville',g:'adv',s:'sent'},
+  {j:1,t:'Kidnapped',a:'R. L. Stevenson',g:'adv',s:'get'},
+  {c:'pride',t:'Pride and Prejudice',a:'Jane Austen',g:'fic',s:'shelf'},
+  {c:'gatsby',t:'The Great Gatsby',a:'F. Scott Fitzgerald',g:'fic',s:'get'},
+  {j:1,t:'The Time Machine',a:'H. G. Wells',g:'sf',s:'get'},
+  {c:'middlemarch',t:'Middlemarch',a:'George Eliot',g:'fic',s:'shelf'}
+];
+function act(s){
+  if(s==='get') return '<button class="get">'+I.get+'Get</button>';
+  if(s==='shelf') return '<span class="st">'+I.check+'On your shelf</span>';
+  if(s==='sent') return '<span class="st">'+I.send+'Sent to Kindle</span>';
+  if(s==='fetch') return '<div class="fx"><span class="st">'+I.down+'Fetching · 62%</span><div class="bar"><i style="width:62%"></i></div></div>';
+}
+$('grid').innerHTML=NEW.map(function(b){
+  var cv=b.j?jacket(b.t,b.a,b.g):'<img src="'+C[b.c]+'" alt="">';
+  return '<article class="bk"><div class="cv">'+cv+'</div><h3>'+b.t+'</h3><div class="au">'+b.a+'</div>'+
+    '<div class="gn g-'+b.g+'"><i class="gdot"></i>'+esc(GN[b.g])+'</div><div class="act">'+act(b.s)+'</div></article>';
+}).join('');
+
+/* activity + wanted */
+$('queue').innerHTML=[
+  ['<img src="'+C.warworlds+'" alt="">','The War of the Worlds','<span class="st">'+I.down+'Fetching · 62%</span><div class="bar"><i style="width:62%"></i></div>'],
+  ['<img src="'+C.frankenstein+'" alt="">','Frankenstein','<span class="st">'+I.conv+'Converting for Kindle</span>'],
+  ['<img src="'+C.mobydick+'" alt="">','Moby-Dick','<span class="st">'+I.send+'Sent to Kindle · 9:41</span>']
+].map(function(r){return '<div class="qr"><div class="th">'+r[0]+'</div><div><h4>'+r[1]+'</h4>'+r[2]+'</div></div>'}).join('');
+$('wanted').innerHTML=[
+  [jacket('The Age of Innocence','Edith Wharton','fic','mini'),'The Age of Innocence','Watching 2 sources · checked 2 h ago'],
+  [jacket('Heart of Darkness','Joseph Conrad','adv','mini'),'Heart of Darkness','Watching 1 source · checked 5 h ago']
+].map(function(r){return '<div class="qr"><div class="th">'+r[0]+'</div><div><h4>'+r[1]+'</h4><span class="st">'+I.watch+r[2]+'</span></div></div>'}).join('');
+
+/* library spines (signature 2) */
+var B=[
+ ['Emma','Austen','fic',1],['Persuasion','Austen','fic',0],['Pride and Prejudice','Austen','fic',1],['Villette','Brontë','fic',0],
+ ['Jane Eyre','Brontë','fic',1],['Wuthering Heights','Brontë','got',1],['Dracula','Stoker','got',1],['Frankenstein','Shelley','got',0],
+ ['The Moonstone','Collins','cri',1],['The Woman in White','Collins','cri',0],['The Thin Man','Hammett','cri',0],['The Maltese Falcon','Hammett','cri',1],
+ ['The Time Machine','Wells','sf',1],['The War of the Worlds','Wells','sf',0],['Walden','Thoreau','ess',1],['Utopia','More','ess',0],
+ ['Candide','Voltaire','ess',1],['Leaves of Grass','Whitman','poe',0],['The Odyssey','Homer','poe',1],['The Iliad','Homer','poe',0],
+ ['Treasure Island','Stevenson','adv',1],['Kidnapped','Stevenson','adv',0],
+ ['Moby-Dick','Melville','adv',1],['Lord Jim','Conrad','adv',0],['Heart of Darkness','Conrad','adv',1],['Nostromo','Conrad','adv',0],
+ ['Kim','Kipling','adv',0],['Middlemarch','Eliot','fic',1],['Silas Marner','Eliot','fic',0],['Bleak House','Dickens','fic',0],
+ ['Great Expectations','Dickens','fic',1],['Mrs. Dalloway','Woolf','fic',1],['To the Lighthouse','Woolf','fic',0],['Ulysses','Joyce','fic',0],
+ ['Dubliners','Joyce','fic',1],['Lives','Plutarch','his',0],['The Gallic War','Caesar','his',1],['Up from Slavery','Washington','his',0],
+ ['Hamlet','Shakespeare','poe',1],['The Great Gatsby','Fitzgerald','fic',1],['Anna Karenina','Tolstoy','fic',0],['The Trial','Kafka','fic',0],
+ ['Siddhartha','Hesse','fic',1],['Annals','Tacitus','his',0]
+];
+function mulberry(a){return function(){a|=0;a=a+0x6D2B79F5|0;var t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+var R=mulberry(20261222);
+var BOOKS=B.map(function(b,i){
+  var L=b[0].length, tall=R()<.38||L>12, w=22+Math.floor(R()*7)+(L>12?5:L>9?2:0);
+  return {t:b[0],a:b[1],g:b[2],k:b[3],i:i,h:tall?128:112,w:w};
+});
+function spine(b){
+  return '<div class="sp g-'+b.g+'" data-i="'+b.i+'" style="width:'+b.w+'px;height:'+b.h+'px" title="'+b.t+'"><div class="sp-lab"><b>'+b.t+'</b><i>'+b.a+'</i></div>'+(b.k?'<i class="kd"></i>':'')+'</div>';
+}
+function fit(){
+  document.querySelectorAll('#lib .sp-lab').forEach(function(l){
+    var b=l.firstChild, a=l.lastChild, fs=9.5;
+    l.style.setProperty('--pb',(a.getBoundingClientRect().height+10)+'px');
+    b.style.setProperty('--fs',fs+'px');
+    function over(){return l.scrollHeight>l.clientHeight+0.5||l.scrollWidth>l.clientWidth+0.5}
+    while(over() && fs>6.5){fs-=.25;b.style.setProperty('--fs',fs+'px')}
+    var sp=l.parentNode, bk=BOOKS[+sp.dataset.i];
+    if(fs<8 && bk.h<128){ /* too cramped for the short format: stand it as the tall paperback */
+      bk.h=128; sp.style.height='128px'; fs=9.5; b.style.setProperty('--fs',fs+'px');
+      while(over() && fs>6.5){fs-=.25;b.style.setProperty('--fs',fs+'px')}
+    }
+  });
+}
+function render(mode){
+  var list=BOOKS.slice();
+  if(mode==='author') list.sort(function(x,y){return x.a.localeCompare(y.a)||x.t.localeCompare(y.t)});
+  if(mode==='colour') list.sort(function(x,y){return RAINBOW.indexOf(x.g)-RAINBOW.indexOf(y.g)||x.i-y.i});
+  $('s1').innerHTML=list.slice(0,22).map(spine).join('');
+  $('s2').innerHTML=list.slice(22).map(spine).join('');
+  fit();
+}
+render('home');
+$('glg').innerHTML=ORDER.map(function(g){return '<span class="g-'+g+'"><i></i>'+esc(GN[g])+'</span>'}).join('');
+
+/* try controls */
+function group(id,fn){
+  var btns=$(id).querySelectorAll('button');
+  btns.forEach(function(b){b.addEventListener('click',function(){
+    btns.forEach(function(x){x.setAttribute('aria-pressed',x===b?'true':'false')}); fn(b.dataset.v);
+  })});
+}
+group('sort',render);
+group('finish',function(v){$('lib').setAttribute('data-finish',v)});
+var qs=new URLSearchParams(location.search);       /* ?sort=colour&finish=walnut opens a variant directly */
+['sort','finish'].forEach(function(id){var v=qs.get(id), b=v&&$(id).querySelector('button[data-v="'+v.replace(/[^a-z]/g,'')+'"]'); if(b) b.click()});
+
+/* kindle */
+$('krows').innerHTML=[
+  ['<img src="'+C.dracula+'" alt="">','Dracula','Bram Stoker','got'],
+  [jacket('The Time Machine','H. G. Wells','sf','p-sf'),'The Time Machine','H. G. Wells','sf'],
+  ['<img src="'+C.pride+'" alt="">','Pride and Prejudice','Jane Austen','fic']
+].map(function(r){return '<div class="k-row"><div class="k-cv">'+r[0]+'</div><div><h4>'+r[1]+'</h4><div class="k-meta">'+r[2]+' · <i class="pat p-'+r[3]+'"></i>'+esc(GN[r[3]])+'</div><span class="k-dl">'+I.dl+'Download</span></div></div>'}).join('');
+
+/* system swatches */
+var HEX={fic:'#D9432B',cri:'#1F6F54',sf:'#2456C8',adv:'#F0A91B',got:'#6B3A78',ess:'#0F7C86',his:'#8A5A2B',poe:'#D4507A'};
+$('sw').innerHTML=ORDER.map(function(g){return '<div class="g-'+g+'"><i></i><b>'+esc(GN[g])+'</b><code>'+HEX[g]+'</code></div>'}).join('');
+
+if(document.fonts&&document.fonts.ready) document.fonts.ready.then(fit);
+})();
+</script>
+</body></html>

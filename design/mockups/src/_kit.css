@@ -1,0 +1,78 @@
+/* Shared page chrome for the three direction boards.
+   Everything OUTSIDE a mock frame uses the host theme variables (with fallbacks so the
+   file also looks right when opened directly in a browser). Everything INSIDE a frame
+   is the product mockup and carries its own colours. */
+/* The thread that shows these boards injects: html{box-sizing:border-box;padding:8px;font-size:14px;line-height:1.5}.
+   Mirrored here so a file opened directly lays out identically (board = 712px wide in a 728px window).
+   Consequence: line-height 1.5 and font-size 14px are INHERITED unless a mock sets its own. */
+html { box-sizing: border-box; padding: 8px; font-size: 14px; line-height: 1.5; }
+html, body { margin: 0; }
+.board {
+  display: grid; gap: 26px;
+  font-family: var(--font-sans, system-ui, -apple-system, "Segoe UI", sans-serif);
+  color: var(--foreground, #1b1b1b);
+  -webkit-font-smoothing: antialiased;
+}
+.board *, .board *::before, .board *::after { box-sizing: border-box; }
+
+/* caption row above every frame */
+.cap {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  margin: 0 2px 9px; min-height: 26px;
+  font-size: 12.5px; line-height: 1.4; color: var(--muted-foreground, #6b6b6b);
+}
+.cap b { color: var(--foreground, #1b1b1b); font-weight: 600; }
+
+/* "try it" controls that live in the caption row (they drive the mock, they are not part of it) */
+.try { display: inline-flex; align-items: center; gap: 6px; }
+.try > span { margin-right: 2px; }
+.try button {
+  appearance: none; font: inherit; font-size: 12px; line-height: 1; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 10px; border-radius: 999px;
+  color: var(--foreground, #1b1b1b); background: transparent;
+  border: 1px solid var(--border, #d9d9d9);
+}
+.try button[aria-pressed="true"] {
+  background: var(--secondary, #ececec); border-color: var(--ring, #9a9a9a);
+}
+.try button:focus-visible { outline: 2px solid var(--ring, #6b6b6b); outline-offset: 2px; }
+.try .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; box-shadow: inset 0 0 0 1px rgba(0,0,0,.18); }
+
+/* a mock frame: scrolls sideways on narrow hosts instead of collapsing */
+.scroller { overflow-x: auto; border-radius: var(--radius, 12px); }
+.frame { min-width: 692px; border-radius: var(--radius, 12px); overflow: hidden; position: relative; }
+
+/* bottom row: Kindle on the left, system tile on the right */
+.duo { display: grid; grid-template-columns: 292px minmax(0, 1fr); gap: 18px; align-items: start; }
+@media (max-width: 640px) { .duo { grid-template-columns: 1fr; } }
+.duo .frame { min-width: 0; }
+
+/* generic e-reader body (no vendor marks) */
+.kindle { background: #2a2a2d; border-radius: 22px; padding: 15px 15px 36px; box-shadow: 0 10px 24px -14px rgba(0,0,0,.55); }
+.kindle .screen {
+  height: 404px; overflow: hidden; border-radius: 3px;
+  background: #e8e6de; color: #111;           /* e-ink is light grey, never pure white */
+}
+.kindle .screen img { filter: grayscale(1) contrast(1.12); }
+
+/* ---------- phones: two screens side by side (348 + 16 + 348 = 712), stacked on narrow hosts ---------- */
+.phones { display: flex; flex-wrap: wrap; justify-content: center; gap: 16px; }
+.phone { flex: none; width: 348px; padding: 9px; border-radius: 40px; background: #1d1d20; box-shadow: 0 10px 24px -14px rgba(0,0,0,.55); }
+.phone .screen { position: relative; width: 330px; height: 640px; border-radius: 31px; overflow: hidden; display: flex; flex-direction: column; }
+/* status strip and home indicator: generic, no vendor marks; they take the screen's own colours */
+.phone .sbar { flex: none; height: 28px; padding: 0 20px 0 23px; display: flex; align-items: center; justify-content: space-between; font-weight: 600; font-size: 12px; line-height: 1; }
+.phone .sbar i { position: relative; width: 22px; height: 11px; border-radius: 3px; border: 1.5px solid currentColor; opacity: .9; }
+.phone .sbar i::after { content: ""; position: absolute; left: 1.5px; top: 1.5px; bottom: 1.5px; width: 68%; border-radius: 1px; background: currentColor; }
+.phone .pbody { flex: 1; min-height: 0; overflow: hidden; }
+.phone .hbar { flex: none; height: 17px; display: grid; place-items: center; }
+.phone .hbar::after { content: ""; width: 108px; height: 4px; border-radius: 2px; background: currentColor; opacity: .5; }
+
+/* ---------- tablet: a 728px layout shown at 690px inside the bezel (712 - 2 x 11) ---------- */
+.tablet { flex: none; width: 712px; padding: 11px; border-radius: 24px; background: #1d1d20; box-shadow: 0 10px 24px -14px rgba(0,0,0,.55); }
+.tablet .screen { border-radius: 13px; overflow: hidden; }
+.tablet .frame { width: 728px; min-width: 0; border-radius: 0; zoom: .9478; }
+.tablet .frame[hidden] { display: none; }
+
+/* inline icons */
+.ic { width: 1em; height: 1em; flex: none; display: block; }

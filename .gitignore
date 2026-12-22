@@ -1,0 +1,19 @@
+# Dependencies and build output
+node_modules/
+dist/
+
+# Everything Folio stores while it runs: the library database, book files,
+# covers, and the companion apps' own folders. Back it up on its own.
+data/
+
+# Local settings and secrets (.env.example is the template)
+.env
+.env.*
+!.env.example
+
+# Logs, editor and system leftovers
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

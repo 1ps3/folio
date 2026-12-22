@@ -1,0 +1,18 @@
+# Text is stored and checked out with LF line endings on every system, whatever
+# core.autocrlf says: the same files are built and run inside a Linux container.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary
+*.ico binary
+*.woff binary
+*.woff2 binary
+*.epub binary
+*.pdf binary
+*.wasm binary
+
+# The shelved mock-ups are kept byte for byte.
+design/** -text

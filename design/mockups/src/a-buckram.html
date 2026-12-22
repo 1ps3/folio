@@ -1,0 +1,462 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kindling: cloth and gilt</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Besley:ital,wght@0,400..900;1,400..900&family=Libre+Franklin:ital,wght@0,400..700;1,400..700&display=swap" rel="stylesheet">
+<style>
+{{include:_kit.css}}
+
+/* ---------- Direction A: cloth and gilt ---------- */
+.board {
+  --gilt: #d9b76c; --gilt-ink: #2a2109; --stamp: #f3eddf;
+  --serif: "Besley", Georgia, serif;
+  --sans: "Libre Franklin", "Segoe UI", system-ui, sans-serif;
+}
+.board[data-cloth="forest"]  { --cloth:#18392d; --cloth-hi:#245040; --rail-line:#2f5a48; --ground:#0f241c; --field:#17332a; --line:#2a4b3e; --t2:#a8c3b4; --t3:#86a696; }
+.board[data-cloth="oxblood"] { --cloth:#4b1a20; --cloth-hi:#65272f; --rail-line:#713039; --ground:#280e12; --field:#3a161b; --line:#5a2a30; --t2:#dcb6b3; --t3:#c09794; }
+.board[data-cloth="navy"]    { --cloth:#182a47; --cloth-hi:#253d63; --rail-line:#2f4870; --ground:#0d182b; --field:#16243c; --line:#2b3d5c; --t2:#aebdd8; --t3:#8c9dbb; }
+
+.board .frame ::selection, .board .kindle ::selection { background: var(--gilt); color: var(--gilt-ink); }
+.board .frame h2, .board .frame h3, .board .frame p { margin: 0; }
+
+/* book cloth: a fine weave, the material of the thing itself */
+.board .cloth {
+  background-color: var(--cloth);
+  background-image:
+    repeating-linear-gradient(0deg, rgba(255,255,255,.032) 0 1px, transparent 1px 3px),
+    repeating-linear-gradient(90deg, rgba(0,0,0,.075) 0 1px, transparent 1px 3px);
+}
+/* the pair of stamped bands found at the head and tail of a spine */
+.board .bands { height: 5px; border-top: 2px solid currentColor; border-bottom: 1px solid currentColor; }
+.board .bands.tail { border-top-width: 1px; border-bottom-width: 2px; }
+
+/* shared controls */
+.board .btn { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 14px 0 10px; border-radius: 999px; border: 0; background: var(--gilt); color: var(--gilt-ink); font: 600 12.5px/1 var(--sans); cursor: pointer; }
+.board .btn .ic { font-size: 13px; }
+.board .btn:hover { background: #e6c780; }
+.board .btn:focus-visible { outline: 2px solid var(--stamp); outline-offset: 2px; }
+.board .btn.quiet { padding: 0 14px; background: transparent; color: var(--gilt); box-shadow: inset 0 0 0 1px var(--gilt); }
+.board .bar { height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.board .bar i { display: block; height: 100%; background: var(--gilt); }
+
+/* ===== the app ===== */
+.board .app { display: grid; grid-template-columns: 160px minmax(0, 1fr); background: var(--ground); color: var(--stamp); font: 400 13px/1.45 var(--sans); }
+
+.board .rail { padding: 20px 10px 16px; display: flex; flex-direction: column; gap: 18px; }
+.board .brand { padding: 0 8px; color: var(--gilt); }
+.board .brand .w { font: 700 15px/1 var(--serif); letter-spacing: .16em; text-transform: uppercase; padding: 9px 0 8px; }
+.board .nav { display: grid; gap: 2px; }
+.board .nav a { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 10px; border-radius: 10px; color: var(--t2); font-weight: 500; font-size: 13.5px; text-decoration: none; }
+.board .nav a .ic { font-size: 17px; }
+.board .nav a[aria-current] { background: var(--cloth-hi); color: var(--stamp); }
+.board .nav a[aria-current] .ic { color: var(--gilt); }
+.board .nav .n { margin-left: auto; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; background: var(--gilt); color: var(--gilt-ink); font: 600 11.5px/20px var(--sans); text-align: center; }
+.board .dev { margin-top: auto; padding: 13px 8px 0; border-top: 1px solid var(--rail-line); display: grid; grid-template-columns: auto 1fr; gap: 1px 9px; align-items: center; }
+.board .dev .ic { font-size: 18px; color: var(--gilt); grid-row: span 2; }
+.board .dev b { font-weight: 600; font-size: 12.5px; color: var(--stamp); }
+.board .dev span { font-size: 11.5px; color: var(--t2); white-space: nowrap; }
+
+.board .main { padding: 16px 20px 22px; min-width: 0; }
+.board .top { display: flex; gap: 10px; align-items: center; }
+.board .search { flex: 1; display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 15px; border-radius: 999px; background: var(--field); border: 1px solid var(--line); color: var(--t3); font-size: 13.5px; }
+.board .search .ic { font-size: 16px; color: var(--t2); }
+.board .ib { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; background: var(--field); border: 1px solid var(--line); color: var(--t2); font-size: 17px; }
+
+.board .h { display: flex; align-items: baseline; gap: 10px; margin: 26px 0 13px; }
+.board .h h2 { font: 600 21px/1.15 var(--serif); color: var(--stamp); }
+.board .h .src { font-size: 12.5px; color: var(--t2); }
+.board .h .more { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; font-weight: 600; color: var(--gilt); text-decoration: none; }
+.board .h .more .ic { font-size: 13px; }
+
+.board .covers { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; }
+.board .bk img { display: block; width: 100%; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 5px; box-shadow: 0 14px 18px -12px rgba(0,0,0,.85); }
+.board .bk .ti { margin: 12px 0 2px; font-weight: 600; font-size: 13.5px; line-height: 1.25; color: var(--stamp); min-height: 2.5em; }
+.board .bk .au { font-size: 12px; color: var(--t2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.board .bk .st { margin-top: 9px; height: 28px; display: flex; align-items: center; gap: 6px; font-size: 12.5px; line-height: 1.2; color: var(--t2); white-space: nowrap; }
+.board .bk .st > .ic { font-size: 15px; color: var(--gilt); }
+.board .bk .st.col { flex-direction: column; align-items: stretch; justify-content: center; gap: 6px; }
+
+.board .cols { display: grid; grid-template-columns: 5fr 6fr; gap: 28px; }
+.board .cols h3 { margin: 28px 0 3px; font: 600 16px/1.2 var(--serif); color: var(--stamp); }
+.board .li { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+.board .cols h3 + .li { border-top: 0; }
+.board .li img { width: 30px; height: 45px; object-fit: cover; border-radius: 2px; flex: none; }
+.board .li .gl { width: 30px; height: 45px; display: grid; place-items: center; color: var(--gilt); font-size: 19px; flex: none; }
+.board .li .bd { min-width: 0; flex: 1; }
+.board .li .tt { font-weight: 600; font-size: 13px; color: var(--stamp); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.board .li .ss { margin-top: 2px; font-size: 12px; color: var(--t2); display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.board .li .ss .ic { font-size: 13px; color: var(--gilt); }
+.board .li .bar { margin-top: 7px; }
+
+/* ===== your library ===== */
+.board .lib { background: var(--ground); color: var(--stamp); font: 400 13px/1.45 var(--sans); padding: 16px 20px 15px; }
+.board .tb { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+.board .tb h2 { font: 600 19px/1.1 var(--serif); }
+.board .tb .meta { font-size: 12.5px; color: var(--t2); }
+.board .seg { margin-left: auto; display: inline-flex; padding: 3px; border-radius: 999px; background: var(--field); border: 1px solid var(--line); }
+.board .seg span { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 11px; border-radius: 999px; font-size: 12px; font-weight: 500; color: var(--t2); }
+.board .seg span .ic { font-size: 14px; }
+.board .seg span[aria-current] { background: var(--cloth-hi); color: var(--stamp); }
+.board .pill { display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 12px; border-radius: 999px; background: var(--field); border: 1px solid var(--line); font-size: 12.5px; font-weight: 500; color: var(--stamp); }
+.board .pill .ic { font-size: 12px; color: var(--t2); }
+
+.board .case {
+  --wood:#6b4a2e; --wood-d:#49321f; --wood-l:#8c6642; --back:#2c1f15; --dot:#f2deaa;
+  border: solid var(--wood); border-width: 10px 12px 0; border-radius: 3px 3px 0 0; background: var(--back);
+}
+.board .case[data-finish="oak"]   { --wood:#b98f5b; --wood-d:#8f6c3d; --wood-l:#d6b07d; --back:#57432b; --dot:#2e2210; }
+.board .case[data-finish="white"] { --wood:#e8e5dd; --wood-d:#bdb9ad; --wood-l:#f9f7f2; --back:#b3afa3; --dot:#2e2210; }
+.board .case[data-finish="black"] { --wood:#292827; --wood-d:#121211; --wood-l:#403e3b; --back:#191817; --dot:#e8cf8f; }
+
+.board .shelf .row {
+  height: 174px; display: flex; align-items: flex-end; padding: 0 8px;
+  background: linear-gradient(180deg, rgba(0,0,0,.55), rgba(0,0,0,0) 30%);
+  box-shadow: inset 12px 0 12px -10px rgba(0,0,0,.6), inset -12px 0 12px -10px rgba(0,0,0,.6);
+}
+.board .shelf .edge {
+  position: relative; height: 18px; display: flex; align-items: center; justify-content: flex-end; padding: 0 8px;
+  background:
+    repeating-linear-gradient(0deg, rgba(0,0,0,.05) 0 1px, transparent 1px 4px),
+    linear-gradient(180deg, var(--wood-l) 0 2px, var(--wood) 2px calc(100% - 2px), var(--wood-d) calc(100% - 2px));
+}
+.board .edge .tag { position: relative; z-index: 3; font: 600 8.5px/1 var(--sans); letter-spacing: .09em; text-transform: uppercase; color: #2a2620; background: #efe7d3; padding: 3px 6px; border-radius: 1.5px; box-shadow: 0 0 0 1px #8f7436; }
+
+/* a cloth-bound spine */
+.board .sp {
+  position: relative; flex: none; width: var(--w); height: var(--h); color: var(--f);
+  display: flex; flex-direction: column; align-items: center; border-radius: 2.5px 2.5px 0 0;
+  background:
+    linear-gradient(90deg, rgba(0,0,0,.38), rgba(0,0,0,0) 17%, rgba(255,255,255,.10) 41%, rgba(0,0,0,0) 65%, rgba(0,0,0,.34)),
+    repeating-linear-gradient(0deg, rgba(255,255,255,.045) 0 1px, transparent 1px 3px),
+    var(--c);
+}
+.board .sp .t { writing-mode: vertical-rl; width: var(--w); margin-top: 21px; white-space: nowrap; font-family: var(--serif); font-weight: 700; font-size: 8.5px; line-height: var(--w); letter-spacing: .08em; }
+.board .sp.long .t { font-size: 7.2px; letter-spacing: .06em; }
+.board .sp .a { position: absolute; left: 0; right: 0; bottom: 8px; text-align: center; font: 600 6.5px/1 var(--sans); letter-spacing: .05em; }
+.board .sp .cn { position: absolute; left: 3px; right: 3px; bottom: 5px; padding: 2.5px 0 2px; background: #f1ebdc; color: #24211c; font: 600 6px/1.15 var(--sans); font-style: normal; text-align: center; letter-spacing: .02em; border-radius: 1px; }
+/* v0: double bands, head and tail */
+.board .sp.v0::before, .board .sp.v0::after { content: ""; position: absolute; left: 0; right: 0; height: 4px; border: solid currentColor; opacity: .9; }
+.board .sp.v0::before { top: 8px; border-width: 1.5px 0 .75px; }
+.board .sp.v0::after  { bottom: 23px; border-width: .75px 0 1.5px; }
+/* v1: single rules */
+.board .sp.v1::before, .board .sp.v1::after { content: ""; position: absolute; left: 3px; right: 3px; border-top: 1px solid currentColor; opacity: .85; }
+.board .sp.v1::before { top: 11px; } .board .sp.v1::after { bottom: 25px; }
+/* v2: a leather title label */
+.board .sp.v2 .t { width: calc(var(--w) - 5px); line-height: calc(var(--w) - 5px); margin-top: 14px; padding: 7px 0; background: #1d1a17; color: #e6c77f; box-shadow: 0 -1.5px 0 #e6c77f, 0 1.5px 0 #e6c77f; }
+/* v3: plain modern cloth */
+.board .sp.v3 .t { font-family: var(--sans); letter-spacing: .1em; margin-top: 14px; }
+
+.board .sp .k, .board .lw > .k, .board .fo > .k { position: absolute; left: 50%; bottom: -12px; width: 6px; height: 6px; margin-left: -3px; border-radius: 50%; background: var(--dot); z-index: 2; }
+.board .sp .k.off, .board .lw > .k.off, .board .fo > .k.off { background: transparent; box-shadow: inset 0 0 0 1px var(--dot); }
+.board .lw { position: relative; flex: none; display: flex; align-items: flex-end; width: var(--w); margin-left: 17px; }
+.board .sp.lean { transform: rotate(-5.5deg); transform-origin: bottom left; }
+.board .fo { position: relative; flex: none; display: flex; }
+.board .gap { flex: none; width: 13px; }
+.board .grow { flex: 1; }
+
+.board .face { flex: none; display: block; height: 141px; width: 94px; object-fit: cover; border-radius: 2px; box-shadow: 4px 0 7px -3px rgba(0,0,0,.7); }
+.board .stack { flex: none; display: flex; flex-direction: column; align-items: center; }
+.board .flat { width: var(--w); height: var(--h); color: var(--f); text-align: center; white-space: nowrap; font-family: var(--serif); font-weight: 700; font-size: 8px; line-height: var(--h); letter-spacing: .12em; border-radius: 0 2px 2px 0;
+  background: linear-gradient(180deg, rgba(255,255,255,.12), rgba(0,0,0,0) 32%, rgba(0,0,0,.3)), var(--c); }
+
+.board .lg { display: flex; align-items: center; gap: 20px; margin-top: 13px; font-size: 12px; color: var(--t2); }
+.board .lg span { display: inline-flex; align-items: center; gap: 7px; }
+.board .lg i { width: 8px; height: 8px; border-radius: 50%; background: var(--gilt); }
+.board .lg i.off { background: transparent; box-shadow: inset 0 0 0 1.5px var(--gilt); }
+.board .lg .r { margin-left: auto; }
+
+/* ===== on the Kindle: ink only ===== */
+.board .kindle .screen { font: 400 12.5px/1.35 var(--sans); padding: 12px 13px 0; display: flex; flex-direction: column; }
+.board .kb .w { font: 700 14px/1 var(--serif); letter-spacing: .16em; text-transform: uppercase; padding: 7px 0 6px; }
+.board .ktabs { display: grid; grid-template-columns: repeat(3, 1fr); margin-top: 10px; border: 1.5px solid #111; border-radius: 9px; overflow: hidden; }
+.board .ktabs span { height: 40px; display: grid; place-items: center; font-weight: 600; font-size: 13px; border-left: 1.5px solid #111; }
+.board .ktabs span:first-child { border-left: 0; }
+.board .ktabs span[aria-current] { background: #111; color: #fff; }
+.board .kh { margin: 14px 0 2px; font: 700 15px/1.2 var(--serif); }
+.board .kr { display: grid; grid-template-columns: 38px minmax(0, 1fr) auto; column-gap: 9px; align-items: center; padding: 7px 0; border-bottom: 1px solid #111; }
+.board .kr.last { border-bottom: 0; }
+.board .kr img { width: 38px; height: 57px; object-fit: cover; outline: 1px solid #111; }
+.board .kr .tt { font-weight: 700; font-size: 13px; line-height: 1.2; }
+.board .kr .au { font-size: 11.5px; margin-top: 2px; }
+.board .kbtn { display: inline-flex; align-items: center; gap: 5px; height: 40px; padding: 0 11px 0 9px; border-radius: 999px; background: #111; color: #fff; font-weight: 700; font-size: 12px; }
+.board .kbtn .ic { font-size: 14px; }
+.board .kp { margin-top: auto; height: 44px; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; border-top: 1.5px solid #111; font-weight: 600; font-size: 12.5px; }
+.board .kp span { display: inline-flex; align-items: center; gap: 5px; }
+.board .kp span:last-child { justify-self: end; }
+.board .kp .ic { font-size: 14px; }
+
+/* ===== the system ===== */
+.board .sys { min-height: 455px; padding: 20px; color: var(--stamp); font: 400 12.5px/1.45 var(--sans); display: flex; flex-direction: column; gap: 15px; }
+.board .spec { display: grid; grid-template-columns: 58px minmax(0, 1fr); column-gap: 14px; align-items: center; }
+.board .spec .aa { font: 700 38px/1 var(--serif); color: var(--gilt); }
+.board .spec .aa.s { font: 600 34px/1 var(--sans); }
+.board .spec .nm { font-weight: 600; font-size: 13px; }
+.board .spec .nm span { font-weight: 400; color: var(--t2); }
+.board .spec .s1 { font: 600 18px/1.25 var(--serif); margin-top: 3px; }
+.board .spec .s2 { font: 500 13.5px/1.35 var(--sans); margin-top: 3px; }
+.board .sys hr { border: 0; border-top: 1px solid var(--rail-line); margin: 0; }
+.board .sw { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 9px; }
+.board .sw i { display: block; height: 32px; border-radius: 8px; box-shadow: inset 0 0 0 1px rgba(255,255,255,.2); }
+.board .sw b { display: block; margin-top: 6px; font-weight: 600; font-size: 11.5px; }
+.board .sw span { display: block; font-size: 10.5px; line-height: 1.25; color: var(--t2); }
+.board .chips { display: flex; align-items: flex-end; gap: 5px; font-size: 11.5px; color: var(--t2); }
+.board .chips i { width: 17px; height: 24px; border-radius: 2px 2px 0 0; }
+.board .chips span { margin-left: auto; white-space: nowrap; }
+.board .cmp { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--t2); }
+.board .cmp .state { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.board .cmp .state .ic { font-size: 15px; color: var(--gilt); }
+.board .cmp .bar { flex: 1; background: var(--rail-line); }
+.board .icons { display: flex; align-items: center; gap: 10px; font-size: 20px; color: var(--gilt); }
+.board .icons span { margin-left: auto; font-size: 11.5px; color: var(--t2); white-space: nowrap; }
+.board .note { margin-top: auto; font-size: 12px; color: var(--t2); }
+</style></head>
+<body>
+<div class="board" data-cloth="forest">
+
+  <section>
+    <div class="cap">
+      <span><b>The app</b> — Discover, on a tablet or laptop</span>
+      <span class="try"><span>Cloth</span>
+        <button data-g="cloth" data-v="forest" aria-pressed="true"><i class="dot" style="background:#18392d"></i>Forest</button>
+        <button data-g="cloth" data-v="oxblood" aria-pressed="false"><i class="dot" style="background:#4b1a20"></i>Oxblood</button>
+        <button data-g="cloth" data-v="navy" aria-pressed="false"><i class="dot" style="background:#182a47"></i>Navy</button>
+      </span>
+    </div>
+    <div class="scroller"><div class="frame app">
+
+      <div class="rail cloth">
+        <div class="brand"><div class="bands"></div><div class="w">Kindling</div><div class="bands tail"></div></div>
+        <div class="nav">
+          <a href="#" aria-current="page">{{icon:phosphor-fill/compass}}Discover</a>
+          <a href="#">{{icon:phosphor-fill/books}}Library</a>
+          <a href="#">{{icon:phosphor-fill/binoculars}}Wanted</a>
+          <a href="#">{{icon:phosphor-fill/tray-arrow-down}}Activity<span class="n">2</span></a>
+          <a href="#">{{icon:phosphor-fill/gear-six}}Settings</a>
+        </div>
+        <div class="dev">{{icon:phosphor-fill/device-tablet}}<b>Kindle</b><span>Auto-send is on</span></div>
+      </div>
+
+      <div class="main">
+        <div class="top">
+          <div class="search">{{icon:phosphor-fill/magnifying-glass}}Search title, author or ISBN</div>
+          <div class="ib" title="Add by barcode">{{icon:phosphor-fill/barcode}}</div>
+          <div class="ib" title="Account">{{icon:phosphor-fill/user-circle}}</div>
+        </div>
+
+        <div class="h"><h2>New this week</h2><span class="src">from Standard Ebooks</span><a class="more" href="#">See all {{icon:phosphor-fill/arrow-right}}</a></div>
+        <div class="covers">
+          <div class="bk"><img data-c="montecristo" alt=""><div class="ti">The Count of Monte Cristo</div><div class="au">Alexandre Dumas</div>
+            <div class="st"><button class="btn">{{icon:phosphor-fill/plus}}Get</button></div></div>
+          <div class="bk"><img data-c="pride" alt=""><div class="ti">Pride and Prejudice</div><div class="au">Jane Austen</div>
+            <div class="st">{{icon:phosphor-fill/check-circle}}On your shelf</div></div>
+          <div class="bk"><img data-c="maltese" alt=""><div class="ti">The Maltese Falcon</div><div class="au">Dashiell Hammett</div>
+            <div class="st col"><span>Fetching · 62%</span><div class="bar"><i style="width:62%"></i></div></div></div>
+          <div class="bk"><img data-c="dalloway" alt=""><div class="ti">Mrs. Dalloway</div><div class="au">Virginia Woolf</div>
+            <div class="st">{{icon:phosphor-fill/paper-plane-tilt}}Sent to Kindle</div></div>
+        </div>
+
+        <div class="cols">
+          <div>
+            <h3>In progress</h3>
+            <div class="li"><img data-c="maltese" alt=""><div class="bd"><div class="tt">The Maltese Falcon</div><div class="ss">Fetching · 62%</div><div class="bar"><i style="width:62%"></i></div></div></div>
+            <div class="li"><img data-c="warworlds" alt=""><div class="bd"><div class="tt">The War of the Worlds</div><div class="ss">{{icon:phosphor-fill/arrows-clockwise}}Converting for Kindle</div></div></div>
+          </div>
+          <div>
+            <h3>Wanted</h3>
+            <div class="li"><div class="gl">{{icon:phosphor-fill/binoculars}}</div><div class="bd"><div class="tt">The Thin Man</div><div class="ss">Watching 2 sources · checked 2 h ago</div></div></div>
+            <div class="li"><div class="gl">{{icon:phosphor-fill/binoculars}}</div><div class="bd"><div class="tt">To the Lighthouse</div><div class="ss">Watching 3 sources · checked 2 h ago</div></div></div>
+          </div>
+        </div>
+      </div>
+
+    </div></div>
+  </section>
+
+  <section>
+    <div class="cap">
+      <span><b>Your library</b> — cloth spines on a bookcase that matches yours</span>
+      <span class="try"><span>Finish</span>
+        <button data-g="finish" data-v="walnut" aria-pressed="true"><i class="dot" style="background:#6b4a2e"></i>Walnut</button>
+        <button data-g="finish" data-v="oak" aria-pressed="false"><i class="dot" style="background:#b98f5b"></i>Oak</button>
+        <button data-g="finish" data-v="white" aria-pressed="false"><i class="dot" style="background:#e8e5dd"></i>White</button>
+        <button data-g="finish" data-v="black" aria-pressed="false"><i class="dot" style="background:#292827"></i>Black</button>
+      </span>
+    </div>
+    <div class="scroller"><div class="frame lib">
+      <div class="tb">
+        <h2>Library</h2><span class="meta">214 volumes</span>
+        <div class="seg"><span aria-current="true">{{icon:phosphor-fill/books}}Shelf</span><span>{{icon:phosphor-fill/squares-four}}Covers</span><span>{{icon:phosphor-fill/list}}List</span></div>
+        <div class="pill">Living room {{icon:phosphor-fill/caret-down}}</div>
+      </div>
+      <div class="case" data-finish="walnut">
+        <div class="shelf"><div class="row" id="row-a"></div><div class="edge"><span class="tag">Bay 2 · Shelf 3</span></div></div>
+        <div class="shelf"><div class="row" id="row-b"></div><div class="edge"><span class="tag">Bay 2 · Shelf 4</span></div></div>
+      </div>
+      <div class="lg"><span><i></i>On your Kindle</span><span><i class="off"></i>Print only</span><span class="r">Living room · Bay 2 · Shelves 3–4 of 5</span></div>
+    </div></div>
+  </section>
+
+  <section class="duo">
+    <div>
+      <div class="cap"><span><b>On the Kindle</b> — e-ink, in the Kindle's own browser</span></div>
+      <div class="kindle"><div class="screen">
+        <div class="kb"><div class="bands"></div><div class="w">Kindling</div><div class="bands tail"></div></div>
+        <div class="ktabs"><span>Search</span><span aria-current="true">Library</span><span>Wanted</span></div>
+        <div class="kh">Ready to read</div>
+        <div class="kr"><img data-c="warworlds" alt=""><div><div class="tt">The War of the Worlds</div><div class="au">H. G. Wells</div></div><span class="kbtn">{{icon:phosphor-fill/download-simple}}Download</span></div>
+        <div class="kr"><img data-c="middlemarch" alt=""><div><div class="tt">Middlemarch</div><div class="au">George Eliot</div></div><span class="kbtn">{{icon:phosphor-fill/download-simple}}Download</span></div>
+        <div class="kr last"><img data-c="dracula" alt=""><div><div class="tt">Dracula</div><div class="au">Bram Stoker</div></div><span class="kbtn">{{icon:phosphor-fill/download-simple}}Download</span></div>
+        <div class="kp"><span>{{icon:phosphor-fill/caret-left}}Prev</span><span>Page 1 of 4</span><span>Next{{icon:phosphor-fill/caret-right}}</span></div>
+      </div></div>
+    </div>
+    <div>
+      <div class="cap"><span><b>The system</b> — type, colour, icons</span></div>
+      <div class="frame sys cloth">
+        <div class="spec"><div class="aa">Aa</div><div><div class="nm">Besley <span>· titles and stamped capitals</span></div><div class="s1">The Count of Monte Cristo</div></div></div>
+        <div class="spec"><div class="aa s">Aa</div><div><div class="nm">Libre Franklin <span>· everything you operate</span></div><div class="s2">Search title, author or ISBN</div></div></div>
+        <hr>
+        <div class="sw">
+          <div><i style="background:var(--cloth)"></i><b>Cloth</b><span>the shell, your pick</span></div>
+          <div><i style="background:var(--ground)"></i><b>Ground</b><span>behind covers</span></div>
+          <div><i style="background:var(--gilt)"></i><b>Gilt</b><span>the one action</span></div>
+          <div><i style="background:var(--stamp)"></i><b>Stamp</b><span>text</span></div>
+          <div><i style="background:var(--t2)"></i><b>Tint</b><span>quiet text</span></div>
+        </div>
+        <div class="chips"><i style="background:#6b1f26"></i><i style="background:#1f4d3a"></i><i style="background:#1d2f52"></i><i style="background:#b4862c"></i><i style="background:#1e5a63"></i><i style="background:#9a4a22"></i><i style="background:#4b2a4f"></i><i style="background:#3a4a5c"></i><i style="background:#d8ccb2"></i><i style="background:#a32b2b"></i><i style="background:#5e6130"></i><span>Binding cloths</span></div>
+        <hr>
+        <div class="cmp"><button class="btn">{{icon:phosphor-fill/plus}}Get</button><button class="btn quiet">Send to Kindle</button><span class="state">{{icon:phosphor-fill/check-circle}}On your shelf</span><div class="bar"><i style="width:62%"></i></div></div>
+        <hr>
+        <div class="icons">{{icon:phosphor-fill/compass}}{{icon:phosphor-fill/books}}{{icon:phosphor-fill/book-open-text}}{{icon:phosphor-fill/bookmark-simple}}{{icon:phosphor-fill/binoculars}}{{icon:phosphor-fill/tray-arrow-down}}{{icon:phosphor-fill/paper-plane-tilt}}{{icon:phosphor-fill/device-tablet}}{{icon:phosphor-fill/barcode}}{{icon:phosphor-fill/check-circle}}<span>Phosphor · Fill</span></div>
+        <p class="note">Built from library-bound books: buckram cloth, gilt stamping, and the labels on a shelf edge.</p>
+      </div>
+    </div>
+  </section>
+
+</div>
+<script>
+(function () {
+  var board = document.querySelector('.board');
+
+  // one embedded copy of each cover, reused wherever it appears
+  var COVERS = {
+    montecristo: '{{img:montecristo}}', pride: '{{img:pride}}', maltese: '{{img:maltese}}', dalloway: '{{img:dalloway}}',
+    warworlds: '{{img:warworlds}}', middlemarch: '{{img:middlemarch}}', janeeyre: '{{img:janeeyre}}', dracula: '{{img:dracula}}'
+  };
+  function paint(root) {
+    [].forEach.call(root.querySelectorAll('img[data-c]'), function (im) { im.src = COVERS[im.getAttribute('data-c')]; });
+  }
+
+  // "try it" controls
+  function group(name, apply) {
+    var bs = [].slice.call(document.querySelectorAll('[data-g="' + name + '"]'));
+    function set(v) {
+      bs.forEach(function (x) { x.setAttribute('aria-pressed', String(x.getAttribute('data-v') === v)); });
+      apply(v);
+    }
+    bs.forEach(function (b) { b.addEventListener('click', function () { set(b.getAttribute('data-v')); }); });
+    return set;
+  }
+  var setCloth = group('cloth', function (v) { board.setAttribute('data-cloth', v); });
+  var setFinish = group('finish', function (v) { document.querySelector('.case').setAttribute('data-finish', v); });
+  var qs = new URLSearchParams(location.search);       // ?cloth=navy&finish=oak opens a variant directly
+  if (qs.get('cloth')) setCloth(qs.get('cloth'));
+  if (qs.get('finish')) setFinish(qs.get('finish'));
+
+  // ---- the shelf: deterministic, so it draws the same every time ----
+  var seed, next, lastCloth;
+  function rnd() { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; }
+
+  var CLOTH = [['#6b1f26','#e6c77f'],['#1f4d3a','#e6c77f'],['#1d2f52','#e6c77f'],['#b4862c','#2a2110'],['#1e5a63','#f3eddf'],
+               ['#9a4a22','#f6e7bd'],['#4b2a4f','#e6c77f'],['#3a4a5c','#f3eddf'],['#d8ccb2','#3a2a1c'],['#22201e','#e6c77f'],
+               ['#a32b2b','#f3eddf'],['#5e6130','#f6e7bd'],['#c2662f','#2b160a'],['#2c3e36','#e6c77f']];
+
+  // shelved by author, the way most home libraries are
+  var BOOKS = [['Little Women','Alcott'],['Meditations','Aurelius'],['Emma','Austen'],['Persuasion','Austen'],['Jane Eyre','Brontë'],
+    ['Villette','Brontë'],['The Moonstone','Collins'],['Heart of Darkness','Conrad'],['Lord Jim','Conrad'],['Nostromo','Conrad'],
+    ['Bleak House','Dickens'],['Great Expectations','Dickens'],['Middlemarch','Eliot'],['Silas Marner','Eliot'],['Howards End','Forster'],
+    ['Dead Souls','Gogol'],['The Thin Man','Hammett'],['Jude the Obscure','Hardy'],['Siddhartha','Hesse'],['The Iliad','Homer'],
+    ['The Odyssey','Homer'],['Dubliners','Joyce'],['Ulysses','Joyce'],['The Trial','Kafka'],['Kim','Kipling'],['Babbitt','Lewis'],
+    ['Main Street','Lewis'],['Moby-Dick','Melville'],['Frankenstein','Shelley'],['Kidnapped','Stevenson'],['Treasure Island','Stevenson'],
+    ['Walden','Thoreau'],['Anna Karenina','Tolstoy'],['Candide','Voltaire'],['The Time Machine','Wells'],['Age of Innocence','Wharton'],
+    ['Leaves of Grass','Whitman'],['Dorian Gray','Wilde'],['To the Lighthouse','Woolf'],['Germinal','Zola']];
+
+  // a stamped title is measured in the face it is really set in, so it always fits its spine
+  var probe = document.createElement('div'), probeT = document.createElement('span');
+  probe.style.cssText = 'position:absolute;left:-9999px;top:0;visibility:hidden;display:block;width:auto;height:auto';
+  probeT.className = 't';
+  probeT.style.cssText = 'writing-mode:horizontal-tb;display:inline-block;width:auto;margin:0;padding:0';
+  probe.appendChild(probeT); board.appendChild(probe);
+  function stamped(text, v, small) {
+    probe.className = 'sp v' + v + (small ? ' long' : '');
+    probeT.textContent = text;
+    return probeT.getBoundingClientRect().width;
+  }
+
+  var TALLEST = 168;
+  function spine(lean) {
+    var b = BOOKS[next % BOOKS.length], cap = b[0].toUpperCase();
+    var ci; do { ci = Math.floor(rnd() * CLOTH.length); } while (ci === lastCloth); lastCloth = ci;
+    var c = CLOTH[ci];
+    var w = Math.round(22 + rnd() * 18);
+    var roll = rnd();
+    var v = Math.floor(rnd() * 4);
+    var onKindle = rnd() < 0.62;
+    var sur = b[1].toUpperCase(), foot = '', room = 9;          // room: clear space kept under the title
+    if (w >= 29 && rnd() < 0.34) { foot = '<i class="cn">F<br>' + sur.slice(0, 3) + '</i>'; room = 28; }
+    else if (w >= sur.length * 4.5 + 7) { foot = '<span class="a">' + sur + '</span>'; room = 20; }
+    var head = v === 3 ? 14 : 21;                                // where the title starts
+    function tail() { return v === 0 ? 30 : v === 1 ? 29 : v === 2 ? 7 + room : room; }
+    var small = false, len = stamped(cap, v, false);
+    if (head + len + tail() > TALLEST) { small = true; len = stamped(cap, v, true); }
+    if (head + len + tail() > TALLEST && foot) { foot = ''; room = 9; }
+    var h = Math.round(Math.min(TALLEST, Math.max(head + len + tail(), 126 + roll * 38)));
+
+    var cls = 'sp v' + v + (small ? ' long' : '');
+    var style = '--c:' + c[0] + ';--f:' + c[1] + ';--w:' + w + 'px;--h:' + h + 'px';
+    var tip = b[0] + ', ' + b[1] + (onKindle ? ' (on your Kindle)' : ' (print only)');
+    var dot = '<i class="k' + (onKindle ? '' : ' off') + '"></i>';
+    var body = '<span class="t">' + cap + '</span>' + foot;
+    return { w: w, html: lean
+      ? '<div class="lw" style="--w:' + w + 'px" title="' + tip + '"><div class="' + cls + ' lean" style="' + style + '">' + body + '</div>' + dot + '</div>'
+      : '<div class="' + cls + '" style="' + style + '" title="' + tip + '">' + body + dot + '</div>' };
+  }
+  function run(maxW) {            // as many spines as fit in maxW, in shelf order
+    var out = '', used = 0;
+    while (next < 200) { var s = spine(); if (used + s.w > maxW) break; out += s.html; used += s.w; next++; }
+    return { html: out, used: used };
+  }
+  function flat(t, c, w, h) { return '<div class="flat" style="--c:' + c[0] + ';--f:' + c[1] + ';--w:' + w + 'px;--h:' + h + 'px">' + t + '</div>'; }
+  function face(key, title, author, onKindle) {
+    return '<div class="fo"><img class="face" data-c="' + key + '" alt="' + title + '" title="' + title + ', ' + author + (onKindle ? ' (on your Kindle)' : ' (print only)') + '">'
+      + '<i class="k' + (onKindle ? '' : ' off') + '"></i></div>';
+  }
+
+  var rowA = document.getElementById('row-a'), rowB = document.getElementById('row-b');
+  var FACE = 94, LEAN = 40 + 30;                       // widest leaning spine plus the room it tips into
+
+  function draw() {
+    seed = 20261222; next = 0; lastCloth = -1;
+    var W = rowA.clientWidth - 16;                     // inside the row padding
+
+    // shelf 3: two runs, one volume leaning, a cover facing out
+    var a1 = run(Math.round(W * 0.44));
+    var a2 = run(W - a1.used - 13 - LEAN - 14 - FACE);
+    var lean = spine(true); next++;
+    rowA.innerHTML = a1.html + '<span class="gap"></span>' + a2.html + lean.html + '<span class="grow"></span>'
+      + face('montecristo', 'The Count of Monte Cristo', 'Alexandre Dumas', false);
+
+    // shelf 4: a cover facing out, a long run, three big books lying flat
+    var b1 = run(W - FACE - 14 - 124 - 14);
+    rowB.innerHTML = face('dracula', 'Dracula', 'Bram Stoker', true) + '<span class="gap"></span>' + b1.html + '<span class="grow"></span>'
+      + '<div class="stack">' + flat('DON QUIXOTE', CLOTH[8], 104, 21) + flat('LES MISÉRABLES', CLOTH[2], 118, 25) + flat('WAR AND PEACE', CLOTH[0], 124, 27) + '</div>';
+
+    paint(document);
+  }
+  draw();
+  // the stamping faces arrive after first paint; set the shelf again once they are in
+  if (document.fonts && document.fonts.load) {
+    Promise.all([document.fonts.load('700 9px Besley'), document.fonts.load('700 9px "Libre Franklin"')]).then(draw, draw);
+  }
+})();
+</script>
+</body></html>

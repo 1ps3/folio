@@ -1,0 +1,17 @@
+{
+  "name": "folio — Personal Library & Kindle Hub",
+  "short_name": "folio",
+  "description": "Self-hosted editorial book library, virtual home shelves, multi-directory EPUB discovery, and Send-to-Kindle.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#171614",
+  "theme_color": "#171614",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
