@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Book3D } from '../components/Book3D';
+import { fileKind, fileSizeLabel } from '../format';
 import type { Book } from '../types';
 
 interface JournalViewProps {
@@ -7,10 +8,20 @@ interface JournalViewProps {
   activeBook: Book | null;
   onSelectBook: (book: Book) => void;
   onSendKindle: (book: Book) => Promise<void>;
-  onUpdateMarginalia: (book: Book, note: string) => Promise<void>;
+  /** Resolves to true once the note is saved. */
+  onUpdateMarginalia: (book: Book, note: string) => Promise<boolean>;
   onOpenSlip: () => void;
   onOpenAdd: () => void;
   sendingId: string | null;
+}
+
+/** Today as 12.22.2026, with day, month and year in the reader's own order. */
+function mastheadDate() {
+  return new Intl.DateTimeFormat(undefined, { month: '2-digit', day: '2-digit', year: 'numeric' })
+    .formatToParts(new Date())
+    .filter((part) => part.type === 'day' || part.type === 'month' || part.type === 'year')
+    .map((part) => part.value)
+    .join('.');
 }
 
 export const JournalView: React.FC<JournalViewProps> = ({
@@ -26,14 +37,11 @@ export const JournalView: React.FC<JournalViewProps> = ({
   const [turned, setTurned] = useState(false);
   const [editingNote, setEditingNote] = useState(false);
   const [draftNote, setDraftNote] = useState('');
+  const [savingNote, setSavingNote] = useState(false);
 
   const kindleCount = books.filter((b) => b.kindle_status === 'sent').length;
   const waitingCount = Math.max(0, books.length - kindleCount);
-  const today = new Date().toLocaleDateString('en-US', {
-    month: '2-digit',
-    day: '2-digit',
-    year: 'numeric'
-  }).replace(/\//g, '.');
+  const today = mastheadDate();
 
   const book = activeBook || books[0] || null;
 
@@ -44,14 +52,16 @@ export const JournalView: React.FC<JournalViewProps> = ({
   };
 
   const saveNote = async () => {
-    if (!book) return;
-    await onUpdateMarginalia(book, draftNote.trim());
-    setEditingNote(false);
+    if (!book || savingNote) return;
+    setSavingNote(true);
+    // If saving fails the editor stays open, so nothing typed is lost.
+    const saved = await onUpdateMarginalia(book, draftNote.trim());
+    setSavingNote(false);
+    if (saved) setEditingNote(false);
   };
 
-  const sizeLabel = book?.file_size_bytes
-    ? `EPUB3 · ${(book.file_size_bytes / (1024 * 1024)).toFixed(1)} MB`
-    : 'PHYSICAL EDITION';
+  const kind = book ? fileKind(book) : 'EPUB';
+  const sizeLabel = (book && fileSizeLabel(book)) || 'PHYSICAL EDITION';
 
   return (
     <section>
@@ -101,7 +111,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
               {book.kindle_status === 'sent'
                 ? 'ON KINDLE'
                 : book.kindle_status === 'ready'
-                  ? 'EPUB READY'
+                  ? `${kind} READY`
                   : 'PHYSICAL'}
             </div>
 
@@ -120,6 +130,9 @@ export const JournalView: React.FC<JournalViewProps> = ({
                   value={draftNote}
                   onChange={(e) => setDraftNote(e.target.value)}
                   rows={3}
+                  maxLength={4000}
+                  autoFocus
+                  aria-label="Marginalia note"
                   placeholder="Write a personal note about where you found this book or why it stayed with you…"
                   className="w-full rounded-md bg-[#12110f] border border-[#f4f1ea]/15 px-3 py-2 font-serif-editorial italic text-[14.5px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
                 />
@@ -127,9 +140,10 @@ export const JournalView: React.FC<JournalViewProps> = ({
                   <button
                     type="button"
                     onClick={saveNote}
+                    disabled={savingNote}
                     className="bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[11px] font-medium px-3 py-1.5 rounded-md border-0 cursor-pointer"
                   >
-                    Save note
+                    {savingNote ? 'Saving…' : 'Save note'}
                   </button>
                   <button
                     type="button"
@@ -143,6 +157,14 @@ export const JournalView: React.FC<JournalViewProps> = ({
             ) : (
               <p
                 onClick={startEditNote}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    startEditNote();
+                  }
+                }}
+                role="button"
+                tabIndex={0}
                 title="Click to edit marginalia"
                 className="font-serif-editorial italic text-[16px] leading-[1.44] text-[#c9c4ba] mb-2 cursor-pointer hover:text-[#f4f1ea] transition-colors"
               >
@@ -171,7 +193,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
                   ? 'Sending to Kindle…'
                   : book.kindle_status === 'sent'
                     ? 'Send to Kindle again →'
-                    : 'Send EPUB to Kindle →'}
+                    : `Send ${kind} to Kindle →`}
               </button>
 
               <button
@@ -184,10 +206,10 @@ export const JournalView: React.FC<JournalViewProps> = ({
 
               {book.epub_path && (
                 <a
-                  href={`/api/books/${book.id}/download`}
+                  href={`/api/books/${encodeURIComponent(book.id)}/download`}
                   className="border-b border-[#f4f1ea]/20 hover:border-[#f4f1ea] pb-1 text-[12px] font-mono-editorial text-[#8f887d] hover:text-[#f4f1ea] no-underline transition-colors"
                 >
-                  Download EPUB
+                  Download {kind}
                 </a>
               )}
             </div>

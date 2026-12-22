@@ -1,48 +1,87 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import nodemailer from 'nodemailer';
-import { CWA_INGEST_DIR, getSettingsMap } from './db.mjs';
+import { effectiveCwaIngestDir, getSettingsMap, resolveBookFile } from './db.mjs';
+import { UserError, errorMessage } from './errors.mjs';
 
-export function copyToCwaIngest(epubPath, safeBaseName) {
-  if (!epubPath || !fs.existsSync(epubPath)) {
-    throw new Error('No local EPUB file is attached to this book yet. Fetch or upload an EPUB first.');
+/** Amazon rejects Send-to-Kindle email attachments above 50 MB. */
+const KINDLE_EMAIL_LIMIT_BYTES = 50 * 1024 * 1024;
+
+/** A file name that is safe on any filesystem and still readable, accents included. */
+export function safeFileBase(text) {
+  const clean = String(text ?? '')
+    .replace(/[^\p{L}\p{N}._ -]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120)
+    .replace(/[. ]+$/, '');
+  return clean || 'book';
+}
+
+export function copyToCwaIngest(filePath, baseName) {
+  if (!filePath || !fs.existsSync(filePath)) {
+    throw new UserError('There is no EPUB on file for this book yet. Fetch one from Dig Next or upload one first.', 409);
   }
-  const settings = getSettingsMap();
-  const targetDir = settings.cwaIngestDir || CWA_INGEST_DIR;
+  const targetDir = effectiveCwaIngestDir();
   fs.mkdirSync(targetDir, { recursive: true });
-  const ext = path.extname(epubPath) || '.epub';
-  const cleanName = `${safeBaseName.replace(/[^a-zA-Z0-9._ -]/g, '').trim() || 'book'}${ext}`;
-  const dest = path.join(targetDir, cleanName);
-  fs.copyFileSync(epubPath, dest);
+  const ext = path.extname(filePath) || '.epub';
+  const dest = path.join(targetDir, `${safeFileBase(baseName)}${ext}`);
+  fs.copyFileSync(filePath, dest);
   return dest;
 }
 
+/**
+ * Delivers a book's file to the Kindle: by email when SMTP and a Kindle address
+ * are configured, otherwise by handing it to Calibre-Web-Automated's ingest
+ * folder. Throws a UserError when there is nothing to deliver.
+ */
 export async function deliverBookToKindle(book) {
+  const file = resolveBookFile(book);
+  if (!file) {
+    throw new UserError('There is no EPUB on file for this book yet. Fetch one from Dig Next or upload one first.', 409);
+  }
   const settings = getSettingsMap();
-  const hasFile = Boolean(book.epub_path && fs.existsSync(book.epub_path));
+  const ext = (path.extname(file) || '.epub').toLowerCase();
+  const formatName = ext.slice(1).toUpperCase();
 
-  // Mode 1: Direct SMTP Send-to-Kindle (when SMTP + Kindle email are configured)
+  // Mode 1: direct Send-to-Kindle email
   if (settings.smtpHost && settings.kindleEmail) {
-    if (!hasFile) {
-      throw new Error('Book has no local EPUB yet—fetch an EPUB from Dig Next or upload one first.');
+    const size = fs.statSync(file).size;
+    if (size > KINDLE_EMAIL_LIMIT_BYTES) {
+      throw new UserError(
+        `This ${formatName} is ${(size / (1024 * 1024)).toFixed(0)} MB. Amazon accepts at most 50 MB by email.`,
+        413
+      );
     }
+    const from = settings.smtpFrom || settings.smtpUser;
+    if (!from) {
+      throw new UserError('Add the approved sender email under Directories before emailing a Kindle.', 400);
+    }
+    const port = Number(settings.smtpPort) || 587;
     const transporter = nodemailer.createTransport({
       host: settings.smtpHost,
-      port: Number(settings.smtpPort || 587),
-      secure: Number(settings.smtpPort) === 465,
-      auth: settings.smtpUser
-        ? { user: settings.smtpUser, pass: settings.smtpPass || '' }
-        : undefined
+      port,
+      secure: port === 465,
+      auth: settings.smtpUser ? { user: settings.smtpUser, pass: settings.smtpPass || '' } : undefined,
+      connectionTimeout: 15000,
+      greetingTimeout: 15000,
+      socketTimeout: 60000
     });
 
-    const filename = `${book.title.replace(/[^a-zA-Z0-9._ -]/g, '').trim() || 'book'}.epub`;
-    await transporter.sendMail({
-      from: settings.smtpFrom || settings.smtpUser,
-      to: settings.kindleEmail,
-      subject: `Folio Kindle Delivery — ${book.title}`,
-      text: `Delivered from your Folio home server: ${book.title} by ${book.author}.`,
-      attachments: [{ filename, path: book.epub_path }]
-    });
+    const filename = `${safeFileBase(book.title)}${ext}`;
+    try {
+      await transporter.sendMail({
+        from,
+        to: settings.kindleEmail,
+        subject: `Folio Kindle Delivery — ${book.title}`,
+        text: `Delivered from your Folio home server: ${book.title} by ${book.author}.`,
+        attachments: [{ filename, path: file }]
+      });
+    } catch (err) {
+      throw new UserError(`The mail server did not accept the delivery: ${errorMessage(err)}`, 502);
+    } finally {
+      transporter.close();
+    }
 
     return {
       mode: 'smtp',
@@ -50,18 +89,10 @@ export async function deliverBookToKindle(book) {
     };
   }
 
-  // Mode 2: Calibre-Web-Automated Ingest Folder (hand off to CWA's Kindle fixer + auto-send)
-  if (hasFile) {
-    const dest = copyToCwaIngest(book.epub_path, `${book.title} - ${book.author}`);
-    return {
-      mode: 'cwa_ingest',
-      message: `Copied EPUB to Calibre-Web-Automated ingest (${path.basename(dest)})`
-    };
-  }
-
-  // Seeded/catalog book without local EPUB file yet
+  // Mode 2: Calibre-Web-Automated ingest folder (its Kindle fixer and auto-send take over)
+  const dest = copyToCwaIngest(file, `${book.title} - ${book.author}`);
   return {
-    mode: 'queued_metadata',
-    message: 'Marked for Kindle sync. Configure SMTP or Calibre-Web-Automated in Directories & Settings to deliver local EPUBs automatically.'
+    mode: 'cwa_ingest',
+    message: `Copied ${formatName} to Calibre-Web-Automated ingest (${path.basename(dest)})`
   };
 }

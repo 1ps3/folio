@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 
 export interface Book3DProps {
   title: string;
@@ -51,6 +51,11 @@ export const Book3D: React.FC<Book3DProps> = ({
   const { bw, bh, bd, fs } = getBook3DDimensions(size, pages);
   const compact = size === 'sm' || size === 'xs';
 
+  // A cover that fails to load is replaced by the plain cloth binding below,
+  // the same one a book without cover art gets.
+  const [failedCover, setFailedCover] = useState<string | null>(null);
+  const showCover = Boolean(coverUrl) && failedCover !== coverUrl;
+
   const cssVars = {
     '--bw': `${bw}px`,
     '--bh': `${bh}px`,
@@ -80,8 +85,14 @@ export const Book3D: React.FC<Book3DProps> = ({
         <span className="book3d-spine-text">{title}</span>
       </div>
       <div className="book3d-front">
-        {coverUrl ? (
-          <img src={coverUrl} alt={title} loading="lazy" />
+        {showCover ? (
+          <img
+            src={coverUrl}
+            alt={title}
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            onError={() => setFailedCover(coverUrl ?? null)}
+          />
         ) : (
           <div
             className="w-full h-full flex flex-col justify-between p-3"
@@ -108,6 +119,7 @@ export const Book3D: React.FC<Book3DProps> = ({
         className={`book3d-shelf-slot ${pulled ? 'pulled' : ''}`}
         style={cssVars}
         aria-label={title}
+        aria-pressed={pulled}
         title={title}
       >
         {bookInner}

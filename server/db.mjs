@@ -1,14 +1,21 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-export const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), 'data'));
+/** The project folder (the parent of server/), so paths do not depend on where node was started from. */
+export const ROOT_DIR = path.resolve(import.meta.dirname, '..');
+
+export const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(ROOT_DIR, 'data'));
 export const EPUB_DIR = path.join(DATA_DIR, 'epubs');
 export const COVER_CACHE_DIR = path.join(DATA_DIR, 'covers');
 export const WATCH_DIR = path.resolve(process.env.WATCH_DIR || path.join(DATA_DIR, 'watch'));
 export const CWA_INGEST_DIR = process.env.CWA_INGEST_DIR
   ? path.resolve(process.env.CWA_INGEST_DIR)
   : path.join(DATA_DIR, 'cwa-ingest');
+
+/** Set FOLIO_SEED_DEMO=false to start with one empty shelf instead of the three sample shelves and eight sample classics. */
+const SEED_DEMO = !/^(0|false|no|off)$/i.test(process.env.FOLIO_SEED_DEMO ?? '');
 
 for (const dir of [DATA_DIR, EPUB_DIR, COVER_CACHE_DIR, WATCH_DIR, CWA_INGEST_DIR]) {
   fs.mkdirSync(dir, { recursive: true });
@@ -20,6 +27,7 @@ export const db = new DatabaseSync(DB_PATH);
 db.exec(`
   PRAGMA journal_mode = WAL;
   PRAGMA foreign_keys = ON;
+  PRAGMA busy_timeout = 5000;
 
   CREATE TABLE IF NOT EXISTS shelves (
     id TEXT PRIMARY KEY,
@@ -87,21 +95,30 @@ db.exec(`
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
   );
+
+  CREATE INDEX IF NOT EXISTS idx_books_shelf_slot ON books (shelf_id, slot_index);
+  CREATE INDEX IF NOT EXISTS idx_queue_jobs_created ON queue_jobs (created_at);
 `);
 
-function seedIfEmpty() {
-  const shelfCount = db.prepare('SELECT COUNT(*) as c FROM shelves').get().c;
-  if (shelfCount === 0) {
-    const insertShelf = db.prepare(
-      'INSERT INTO shelves (id, name, room, color, sort_order) VALUES (?, ?, ?, ?, ?)'
-    );
-    insertShelf.run('study-wall-a', 'Study · Wall A', 'Study', '#e2729b', 1);
-    insertShelf.run('living-oak', 'Living Room · Oak', 'Living Room', '#d8ac62', 2);
-    insertShelf.run('bedside', 'Bedside Stack', 'Bedroom', '#7da3eb', 3);
+/** Runs fn inside a transaction; rolls back if it throws. */
+export function transaction(fn) {
+  db.exec('BEGIN');
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
   }
+}
 
+function seedIfEmpty() {
   const dirCount = db.prepare('SELECT COUNT(*) as c FROM directories').get().c;
-  if (dirCount === 0) {
+  // A database that has never held a directory row is a first run.
+  const firstRun = dirCount === 0;
+
+  if (firstRun) {
     const insertDir = db.prepare(`
       INSERT INTO directories (id, name, kind, url, api_key, enabled, built_in, description)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -173,9 +190,20 @@ function seedIfEmpty() {
     }
   }
 
+  const shelfCount = db.prepare('SELECT COUNT(*) as c FROM shelves').get().c;
   const bookCount = db.prepare('SELECT COUNT(*) as c FROM books').get().c;
-  if (bookCount === 0) {
-    const insertBook = db.prepare(`
+
+  if (SEED_DEMO && firstRun && shelfCount === 0) {
+    const insertShelf = db.prepare(
+      'INSERT INTO shelves (id, name, room, color, sort_order) VALUES (?, ?, ?, ?, ?)'
+    );
+    insertShelf.run('study-wall-a', 'Study · Wall A', 'Study', '#e2729b', 1);
+    insertShelf.run('living-oak', 'Living Room · Oak', 'Living Room', '#d8ac62', 2);
+    insertShelf.run('bedside', 'Bedside Stack', 'Bedroom', '#7da3eb', 3);
+  }
+
+  if (SEED_DEMO && firstRun && bookCount === 0) {
+    const insertSeedBook = db.prepare(`
       INSERT INTO books (
         id, title, author, year, isbn, pages, shelf_id, slot_index,
         cover_url, spine_color, spine_dark, epub_path, file_size_bytes,
@@ -235,10 +263,12 @@ function seedIfEmpty() {
     ];
 
     for (const row of seedBooks) {
-      insertBook.run(...row);
+      insertSeedBook.run(...row);
     }
   }
 
+  // cwaIngestDir is stored empty unless the user overrides it, so the folder
+  // always follows CWA_INGEST_DIR (see effectiveCwaIngestDir).
   const defaultSettings = {
     kindleEmail: process.env.KINDLE_EMAIL || '',
     smtpHost: process.env.SMTP_HOST || '',
@@ -246,36 +276,70 @@ function seedIfEmpty() {
     smtpUser: process.env.SMTP_USER || '',
     smtpPass: process.env.SMTP_PASS || '',
     smtpFrom: process.env.SMTP_FROM || '',
-    cwaIngestDir: CWA_INGEST_DIR,
-    autoSendKindle: 'false',
-    deliveryMode: 'cwa_ingest'
+    cwaIngestDir: '',
+    autoSendKindle: 'false'
   };
-  const upsertSetting = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
+  const insertSetting = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
   for (const [k, v] of Object.entries(defaultSettings)) {
-    upsertSetting.run(k, String(v));
+    insertSetting.run(k, String(v));
   }
 }
 
-seedIfEmpty();
-
-// Migrate older built-in URLs cleanly
-db.prepare("UPDATE directories SET url = 'https://standardebooks.org/ebooks' WHERE id = 'standard-ebooks' AND url LIKE '%/feeds/opds/%'").run();
-db.prepare("UPDATE directories SET url = 'https://gutendex.com/books/' WHERE id = 'project-gutenberg' AND url = 'https://gutendex.com/books'").run();
+/** The settings the API reads and writes. Anything else in the table is ignored. */
+export const SETTING_KEYS = [
+  'kindleEmail',
+  'smtpHost',
+  'smtpPort',
+  'smtpUser',
+  'smtpPass',
+  'smtpFrom',
+  'cwaIngestDir',
+  'autoSendKindle'
+];
 
 export function getSettingsMap() {
   const rows = db.prepare('SELECT key, value FROM settings').all();
-  return Object.fromEntries(rows.map((r) => [r.key, r.value]));
+  const all = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+  return Object.fromEntries(SETTING_KEYS.map((k) => [k, all[k] ?? '']));
 }
 
 export function setSettingsMap(patch) {
   const stmt = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
-  for (const [k, v] of Object.entries(patch)) {
+  for (const key of SETTING_KEYS) {
+    const v = patch[key];
     if (v !== undefined && v !== null) {
-      stmt.run(k, String(v));
+      stmt.run(key, String(v));
     }
   }
   return getSettingsMap();
 }
+
+/**
+ * A random secret kept in the database for the server's own use, created on
+ * first request. It lives outside SETTING_KEYS, so the settings API never
+ * returns or changes it.
+ */
+export function internalSecret(name) {
+  const key = `internal.${name}`;
+  const existing = db.prepare('SELECT value FROM settings WHERE key = ?').get(key)?.value;
+  if (existing) return existing;
+  const value = crypto.randomBytes(32).toString('hex');
+  db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+    .run(key, value);
+  return value;
+}
+
+/**
+ * Where EPUBs are handed to Calibre-Web-Automated. A stored override wins only
+ * while it is an absolute path on this machine, so a database created on
+ * Windows keeps working when it is mounted into the Linux container.
+ */
+export function effectiveCwaIngestDir(settings = getSettingsMap()) {
+  const stored = (settings.cwaIngestDir || '').trim();
+  return stored && path.isAbsolute(stored) ? path.resolve(stored) : CWA_INGEST_DIR;
+}
+
+// ── Books ──
 
 const SPINE_PALETTE = [
   ['#7d1d1c', '#430d0c'],
@@ -296,4 +360,229 @@ export function pickSpineColors(seedText = '') {
   }
   const [spineColor, spineDark] = SPINE_PALETTE[hash % SPINE_PALETTE.length];
   return { spineColor, spineDark };
+}
+
+export function newId(prefix, bytes = 5) {
+  return `${prefix}-${crypto.randomBytes(bytes).toString('hex')}`;
+}
+
+export function shelfExists(id) {
+  return Boolean(id) && Boolean(db.prepare('SELECT 1 FROM shelves WHERE id = ?').get(id));
+}
+
+export function firstShelfId() {
+  return db.prepare('SELECT id FROM shelves ORDER BY sort_order ASC, created_at ASC LIMIT 1').get()?.id ?? null;
+}
+
+function shelfBooks(shelfId) {
+  return shelfId == null
+    ? db.prepare('SELECT id, slot_index FROM books WHERE shelf_id IS NULL ORDER BY slot_index, created_at, rowid').all()
+    : db.prepare('SELECT id, slot_index FROM books WHERE shelf_id = ? ORDER BY slot_index, created_at, rowid').all(shelfId);
+}
+
+/** Rewrites a shelf's slots as 0..n-1 in their current order and returns the book ids. */
+export function normalizeSlots(shelfId) {
+  const rows = shelfBooks(shelfId);
+  const update = db.prepare('UPDATE books SET slot_index = ? WHERE id = ?');
+  rows.forEach((row, i) => {
+    if (row.slot_index !== i) update.run(i, row.id);
+  });
+  return rows.map((row) => row.id);
+}
+
+export function nextSlotIndex(shelfId) {
+  const row = shelfId == null
+    ? db.prepare('SELECT COALESCE(MAX(slot_index), -1) + 1 AS n FROM books WHERE shelf_id IS NULL').get()
+    : db.prepare('SELECT COALESCE(MAX(slot_index), -1) + 1 AS n FROM books WHERE shelf_id = ?').get(shelfId);
+  return row.n;
+}
+
+/** Moves a book to a 0-based position on its own shelf, shifting the others. */
+export function moveBookToPosition(bookId, position) {
+  return transaction(() => {
+    const book = db.prepare('SELECT id, shelf_id FROM books WHERE id = ?').get(bookId);
+    if (!book) return false;
+    const ids = normalizeSlots(book.shelf_id);
+    const from = ids.indexOf(bookId);
+    const to = Math.max(0, Math.min(ids.length - 1, position));
+    if (from === to) return true;
+    ids.splice(from, 1);
+    ids.splice(to, 0, bookId);
+    const update = db.prepare('UPDATE books SET slot_index = ? WHERE id = ?');
+    ids.forEach((id, i) => update.run(i, id));
+    return true;
+  });
+}
+
+/** Catalog numbers only ever count up, so deleting a book never frees one for reuse. */
+export function nextCatalogNo() {
+  const max = db
+    .prepare("SELECT COALESCE(MAX(CAST(SUBSTR(catalog_no, 5) AS INTEGER)), 0) AS m FROM books WHERE catalog_no LIKE 'No. %'")
+    .get().m;
+  return `No. ${String(max + 1).padStart(4, '0')}`;
+}
+
+/**
+ * The stored epub_path may be absolute and written on another machine. Only its
+ * file name is trusted, and the file is always looked up inside EPUB_DIR.
+ */
+export function resolveBookFile(book) {
+  if (!book?.epub_path) return null;
+  const name = path.win32.basename(String(book.epub_path));
+  if (!name || name === '.' || name === '..') return null;
+  const candidate = path.join(EPUB_DIR, name);
+  try {
+    return fs.statSync(candidate).isFile() ? candidate : null;
+  } catch {
+    return null;
+  }
+}
+
+const BOOK_SELECT = `
+  SELECT b.*, s.name AS shelf_name, s.room AS shelf_room
+  FROM books b
+  LEFT JOIN shelves s ON s.id = b.shelf_id
+`;
+
+/** A book as the API returns it: epub_path is the stored file's name, or '' when there is none. */
+function toPublicBook(row) {
+  if (!row) return row;
+  const file = resolveBookFile(row);
+  return { ...row, epub_path: file ? path.basename(file) : '' };
+}
+
+export function getBookRow(id) {
+  return db.prepare('SELECT * FROM books WHERE id = ?').get(id);
+}
+
+export function getBook(id) {
+  return toPublicBook(db.prepare(`${BOOK_SELECT} WHERE b.id = ?`).get(id));
+}
+
+/** Shelf by shelf in shelf order, then by slot, so the list reads like the room. */
+export function listBooks() {
+  return db
+    .prepare(`${BOOK_SELECT} ORDER BY (s.id IS NULL), s.sort_order, s.created_at, b.slot_index, b.created_at`)
+    .all()
+    .map(toPublicBook);
+}
+
+export function insertBook(fields) {
+  const id = fields.id || newId('bk');
+  const shelfId = fields.shelf_id ?? firstShelfId();
+  const { spineColor, spineDark } = pickSpineColors(fields.title);
+  db.prepare(`
+    INSERT INTO books (
+      id, title, author, year, isbn, pages, shelf_id, slot_index,
+      cover_url, spine_color, spine_dark, epub_path, file_size_bytes,
+      source_name, marginalia, kindle_status, reading_progress, edition_label, catalog_no
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    id,
+    fields.title,
+    fields.author || 'Unknown Author',
+    fields.year || '',
+    fields.isbn || '',
+    fields.pages || 300,
+    shelfId,
+    nextSlotIndex(shelfId),
+    fields.cover_url || '/covers/gatsby.jpg',
+    fields.spine_color || spineColor,
+    fields.spine_dark || spineDark,
+    fields.epub_path || '',
+    fields.file_size_bytes || 0,
+    fields.source_name || 'Personal Library',
+    fields.marginalia || '',
+    fields.kindle_status || 'none',
+    fields.reading_progress || 0,
+    fields.edition_label || 'Hardcover',
+    nextCatalogNo()
+  );
+  return id;
+}
+
+// ── Startup ──
+
+/** Idempotent repairs that run on every start. */
+export function runStartupMaintenance() {
+  // Older built-in URLs.
+  db.prepare("UPDATE directories SET url = 'https://standardebooks.org/ebooks' WHERE id = 'standard-ebooks' AND url LIKE '%/feeds/opds/%'").run();
+  db.prepare("UPDATE directories SET url = 'https://gutendex.com/books/' WHERE id = 'project-gutenberg' AND url = 'https://gutendex.com/books'").run();
+
+  // The built-in watch folder follows WATCH_DIR rather than whatever path was
+  // seeded on the machine that first created the database.
+  db.prepare("UPDATE directories SET url = ? WHERE id = 'local-watch' AND built_in = 1").run(WATCH_DIR);
+
+  // Drop an ingest-folder override that is not a path on this machine.
+  const storedIngest = db.prepare("SELECT value FROM settings WHERE key = 'cwaIngestDir'").get()?.value || '';
+  if (storedIngest && (!path.isAbsolute(storedIngest) || path.resolve(storedIngest) === CWA_INGEST_DIR)) {
+    db.prepare("UPDATE settings SET value = '' WHERE key = 'cwaIngestDir'").run();
+  }
+
+  // Mail settings left blank in the app pick up values provided through the
+  // environment, also when those were added after the first start.
+  const stored = (key) => db.prepare('SELECT value FROM settings WHERE key = ?').get(key)?.value ?? '';
+  const fillBlank = db.prepare("UPDATE settings SET value = ? WHERE key = ? AND value = ''");
+  const hostWasBlank = stored('smtpHost') === '';
+  const fromEnv = {
+    kindleEmail: process.env.KINDLE_EMAIL,
+    smtpHost: process.env.SMTP_HOST,
+    smtpUser: process.env.SMTP_USER,
+    smtpPass: process.env.SMTP_PASS,
+    smtpFrom: process.env.SMTP_FROM
+  };
+  for (const [key, value] of Object.entries(fromEnv)) {
+    if (value) fillBlank.run(String(value), key);
+  }
+  if (hostWasBlank && process.env.SMTP_HOST && /^\d+$/.test(process.env.SMTP_PORT || '')) {
+    db.prepare("UPDATE settings SET value = ? WHERE key = 'smtpPort'").run(process.env.SMTP_PORT);
+  }
+
+  // The app is organised around shelves, so there is always at least one and
+  // every book sits on one. Older builds unshelved the books of a deleted
+  // shelf, which made them vanish from the Library view; bring those home.
+  transaction(() => {
+    if (!firstShelfId()) {
+      db.prepare('INSERT INTO shelves (id, name, room, color, sort_order) VALUES (?, ?, ?, ?, 1)')
+        .run(newId('shelf', 4), 'Main Shelf', 'Home', '#e2729b');
+    }
+    const home = firstShelfId();
+    const strays = db.prepare(`
+      SELECT b.id FROM books b LEFT JOIN shelves s ON s.id = b.shelf_id
+      WHERE s.id IS NULL
+      ORDER BY b.slot_index, b.created_at, b.rowid
+    `).all();
+    let slot = nextSlotIndex(home);
+    const rehome = db.prepare('UPDATE books SET shelf_id = ?, slot_index = ? WHERE id = ?');
+    for (const { id } of strays) rehome.run(home, slot++, id);
+  });
+
+  // Jobs that were mid-flight when the server stopped can never finish.
+  db.prepare(`
+    UPDATE queue_jobs
+    SET status = 'failed', error = 'Interrupted by a server restart. Fetch it again.', updated_at = datetime('now')
+    WHERE status IN ('queued', 'downloading', 'processing')
+  `).run();
+
+  // Keep the ledger bounded.
+  db.prepare(`
+    DELETE FROM queue_jobs
+    WHERE id NOT IN (SELECT id FROM queue_jobs ORDER BY created_at DESC, rowid DESC LIMIT 200)
+  `).run();
+
+  // Give every shelf unique, gap-free slots.
+  transaction(() => {
+    for (const { id } of db.prepare('SELECT id FROM shelves').all()) normalizeSlots(id);
+  });
+}
+
+seedIfEmpty();
+runStartupMaintenance();
+
+export function closeDb() {
+  try {
+    db.close();
+  } catch {
+    // Already closed.
+  }
 }

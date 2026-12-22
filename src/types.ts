@@ -21,6 +21,7 @@ export interface Book {
   cover_url: string;
   spine_color: string;
   spine_dark: string;
+  /** File name of the stored EPUB or PDF, or '' when Folio holds no file for this book. */
   epub_path: string;
   file_size_bytes: number;
   source_name: string;
@@ -46,6 +47,7 @@ export interface DirectorySource {
   name: string;
   kind: DirectoryKind;
   url: string;
+  /** The server never returns stored secrets: a set key or password arrives as SECRET_MASK. */
   api_key: string;
   username: string;
   password: string;
@@ -90,6 +92,7 @@ export interface QueueJob {
   format: string;
   status: 'queued' | 'downloading' | 'processing' | 'ready' | 'cataloged' | 'sent_to_kindle' | 'failed';
   progress: number;
+  /** Why a job failed, or why a saved book could not be delivered. '' otherwise. */
   error: string;
   auto_kindle: number;
   created_at: string;
@@ -100,11 +103,22 @@ export interface AppSettings {
   smtpHost: string;
   smtpPort: string;
   smtpUser: string;
+  /** Arrives as SECRET_MASK when a password is stored; sending the mask back leaves it unchanged. */
   smtpPass: string;
   smtpFrom: string;
   cwaIngestDir: string;
   autoSendKindle: string;
-  deliveryMode: string;
 }
 
-export type ViewId = 'journal' | 'library' | 'dig' | 'slip' | 'directories';
+export interface HealthInfo {
+  ok: boolean;
+  books: number;
+  activeDirectories: number;
+  smtpConfigured: boolean;
+}
+
+/** What the server sends in place of a stored password or API key. */
+export const SECRET_MASK = '••••••••';
+
+export const VIEW_IDS = ['journal', 'library', 'dig', 'slip', 'directories'] as const;
+export type ViewId = (typeof VIEW_IDS)[number];

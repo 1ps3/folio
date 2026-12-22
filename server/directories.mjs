@@ -1,31 +1,86 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { XMLParser } from 'fast-xml-parser';
-import { pickSpineColors } from './db.mjs';
+import { db, pickSpineColors } from './db.mjs';
+import { UserError, errorMessage } from './errors.mjs';
+import { fetchJson, fetchText, isForbiddenLiteral, parseHttpUrl } from './net.mjs';
 
 const xmlParser = new XMLParser({
   ignoreAttributes: false,
   attributeNamePrefix: '@_',
-  textNodeName: '#text'
+  textNodeName: '#text',
+  // Keep "1984" and "007" as the strings they are.
+  parseTagValue: false,
+  parseAttributeValue: false,
+  // <atom:entry>, <dc:creator> and <dcterms:issued> read as entry, creator, issued.
+  removeNSPrefix: true
 });
 
-const USER_AGENT = 'FolioLibrary/1.0 (Self-Hosted Personal Book Hub)';
+/** Kinds a person can add under Directories. The other kinds are built in. */
+export const USER_DIRECTORY_KINDS = ['opds', 'local_folder', 'shelfmark', 'readarr'];
+const BOOK_FILE = /\.(epub|pdf)$/i;
+const RESULTS_PER_SOURCE = 12;
 
 function toArray(val) {
-  if (!val) return [];
+  if (val === undefined || val === null || val === '') return [];
   return Array.isArray(val) ? val : [val];
 }
 
 function textOf(val) {
-  if (!val) return '';
+  if (val === undefined || val === null) return '';
   if (typeof val === 'string') return val.trim();
   if (typeof val === 'number') return String(val);
   if (typeof val === 'object' && '#text' in val) return String(val['#text']).trim();
   return '';
 }
 
-function buildAuthHeaders(dir) {
-  const headers = { 'User-Agent': USER_AGENT, Accept: 'application/atom+xml, application/xml, application/json, text/xml, */*' };
+function clip(text, max) {
+  const clean = String(text ?? '').replace(/\s+/g, ' ').trim();
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+
+function hostnameOf(rawUrl) {
+  try {
+    return new URL(String(rawUrl).replaceAll('{searchTerms}', 'x')).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+function originOf(rawUrl) {
+  try {
+    const origin = new URL(String(rawUrl).replaceAll('{searchTerms}', 'x')).origin;
+    return origin === 'null' ? '' : origin;
+  } catch {
+    return '';
+  }
+}
+
+/** Host names of the servers the user has added, which may live on the home network. */
+export function allowedPrivateHosts() {
+  const hosts = new Set();
+  const rows = db
+    .prepare("SELECT url FROM directories WHERE enabled = 1 AND built_in = 0 AND kind IN ('opds', 'shelfmark', 'readarr')")
+    .all();
+  for (const row of rows) {
+    const host = hostnameOf(row.url);
+    if (host) hosts.add(host);
+  }
+  return hosts;
+}
+
+/** Network policy for links that came from outside: private hosts only if the user added them. */
+export function privateHostPolicy() {
+  const hosts = allowedPrivateHosts();
+  return (hostname) => hosts.has(hostname);
+}
+
+export function findDirectory(id) {
+  return id ? db.prepare('SELECT * FROM directories WHERE id = ?').get(id) : undefined;
+}
+
+export function buildAuthHeaders(dir) {
+  const headers = {};
   if (dir.username) {
     const token = Buffer.from(`${dir.username}:${dir.password || ''}`).toString('base64');
     headers.Authorization = `Basic ${token}`;
@@ -36,59 +91,87 @@ function buildAuthHeaders(dir) {
   return headers;
 }
 
+/**
+ * Request options for a fetch made on behalf of a directory. Its own host may
+ * be on the home network. Its credentials go to the exact origin it was
+ * configured with and nowhere else: not another port on that machine, and not
+ * plain http when the directory is https. The check runs on every hop, so a
+ * redirect that lands back on that origin is signed in.
+ */
+export function directoryFetchOptions(dir, extra = {}) {
+  const ownHost = hostnameOf(dir.url);
+  const ownOrigin = originOf(dir.url);
+  const others = allowedPrivateHosts();
+  const credentials = dir.built_in ? {} : buildAuthHeaders(dir);
+  return {
+    ...extra,
+    allowPrivateHost: (hostname) => (Boolean(ownHost) && hostname === ownHost) || others.has(hostname),
+    authHeaders: (url) => (ownOrigin && url.origin === ownOrigin ? credentials : {})
+  };
+}
+
+/** Throws a UserError unless the URL (or folder path) suits the directory kind. */
+export function validateDirectoryLocation(kind, rawUrl) {
+  const value = String(rawUrl ?? '').trim();
+  if (!value) throw new UserError('A URL or folder path is required.', 400);
+  if (value.length > 2000) throw new UserError('That URL is too long.', 400);
+
+  if (kind === 'local_folder') {
+    if (value.includes('\0') || !path.isAbsolute(value)) {
+      throw new UserError('Enter the full path of a folder on the server, for example /watch.', 400);
+    }
+    return path.resolve(value);
+  }
+
+  let typed;
+  try {
+    typed = new URL(value.replaceAll('{searchTerms}', 'folio'));
+  } catch {
+    throw new UserError('That is not a valid URL.', 400);
+  }
+  if (typed.username || typed.password) {
+    throw new UserError('Put the username and password in their own fields rather than in the URL.', 400);
+  }
+  const url = parseHttpUrl(typed);
+  if (isForbiddenLiteral(url, true)) {
+    throw new UserError('That address is reserved and cannot be used as a directory.', 400);
+  }
+  return value;
+}
+
 function resolveUrl(base, href) {
   if (!href) return '';
   try {
-    return new URL(href, base).toString();
+    const url = new URL(href, base);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.toString() : '';
   } catch {
-    return href;
+    return '';
   }
 }
 
-async function parseOpdsFeed(xmlText, baseUrl, dir) {
-  const parsed = xmlParser.parse(xmlText);
-  const feed = parsed.feed || parsed['atom:feed'];
-  if (!feed) return [];
-  const entries = toArray(feed.entry || feed['atom:entry']);
-
-  return entries.slice(0, 16).map((entry, idx) => {
-    const title = textOf(entry.title) || 'Untitled';
-    const authors = toArray(entry.author).map((a) => textOf(a.name || a)).filter(Boolean);
-    const author = authors.join(', ') || 'Unknown Author';
-    const links = toArray(entry.link);
-
-    const epubLink =
-      links.find((l) => String(l['@_type'] || '').includes('epub+zip') && String(l['@_rel'] || '').includes('acquisition')) ||
-      links.find((l) => String(l['@_type'] || '').includes('epub')) ||
-      links.find((l) => String(l['@_href'] || '').toLowerCase().endsWith('.epub'));
-
-    const coverLink =
-      links.find((l) => String(l['@_rel'] || '').includes('image') && !String(l['@_rel'] || '').includes('thumbnail')) ||
-      links.find((l) => String(l['@_rel'] || '').includes('thumbnail')) ||
-      links.find((l) => String(l['@_type'] || '').startsWith('image/'));
-
-    const yearMatch = String(entry.issued || entry.published || entry.updated || '').match(/\d{4}/);
-    const { spineColor, spineDark } = pickSpineColors(title);
-
-    return {
-      id: `${dir.id}:${textOf(entry.id) || idx}`,
-      title,
-      author,
-      year: yearMatch ? yearMatch[0] : '',
-      isbn: '',
-      pages: 320,
-      coverUrl: coverLink ? resolveUrl(baseUrl, coverLink['@_href']) : '',
-      downloadUrl: epubLink ? resolveUrl(baseUrl, epubLink['@_href']) : '',
-      format: epubLink ? 'EPUB3' : 'Catalog',
-      sourceId: dir.id,
-      sourceName: dir.name,
-      sourceKind: dir.kind,
-      spineColor,
-      spineDark,
-      summary: textOf(entry.summary || entry.content).replace(/<[^>]+>/g, '').slice(0, 220)
-    };
-  });
+function result(dir, fields) {
+  const title = clip(fields.title || 'Untitled', 300);
+  const { spineColor, spineDark } = pickSpineColors(title);
+  return {
+    id: `${dir.id}:${fields.key}`,
+    title,
+    author: clip(fields.author || 'Unknown Author', 200),
+    year: clip(fields.year || '', 12),
+    isbn: clip(fields.isbn || '', 20),
+    pages: Number.isFinite(Number(fields.pages)) && Number(fields.pages) > 0 ? Math.round(Number(fields.pages)) : 320,
+    coverUrl: fields.coverUrl || '',
+    downloadUrl: fields.downloadUrl || '',
+    format: fields.format || 'EPUB3',
+    sourceId: dir.id,
+    sourceName: dir.name,
+    sourceKind: dir.kind,
+    spineColor,
+    spineDark,
+    summary: clip(fields.summary || '', 220)
+  };
 }
+
+// ── Standard Ebooks ──
 
 function decodeHtmlEntities(str = '') {
   return str
@@ -104,147 +187,295 @@ async function searchStandardEbooks(dir, query) {
   const url = query
     ? `https://standardebooks.org/ebooks?query=${encodeURIComponent(query)}`
     : 'https://standardebooks.org/ebooks';
-  const res = await fetch(url, {
-    headers: { 'User-Agent': USER_AGENT, Accept: 'text/html,application/xhtml+xml' },
-    signal: AbortSignal.timeout(10000)
+  const { text: html } = await fetchText(url, {
+    headers: { Accept: 'text/html,application/xhtml+xml' },
+    timeoutMs: 10000
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const html = await res.text();
   const matches = [...html.matchAll(/<li[^>]*typeof="schema:Book"[^>]*about="([^"]+)"[\s\S]*?<\/li>/g)];
 
-  return matches.slice(0, 12).map((m, idx) => {
-    const aboutPath = m[1]; // e.g. /ebooks/mary-shelley/frankenstein
-    const block = m[0];
-    const titleMatch = block.match(/<p>\s*<a[^>]*property="schema:url"[^>]*>\s*<span[^>]*property="schema:name"[^>]*>([\s\S]*?)<\/span>/);
-    const authorMatch = block.match(/class="author"[\s\S]*?<span[^>]*property="schema:name"[^>]*>([\s\S]*?)<\/span>/);
-    const imgMatch = block.match(/<img[^>]*src="([^"]+)"/);
-    const title = decodeHtmlEntities((titleMatch?.[1] || 'Untitled').replace(/<[^>]+>/g, '').trim());
-    const author = decodeHtmlEntities((authorMatch?.[1] || 'Unknown Author').replace(/<[^>]+>/g, '').trim());
-    const coverUrl = imgMatch?.[1] ? resolveUrl('https://standardebooks.org', imgMatch[1]) : '';
-    const slug = aboutPath.replace(/^\/ebooks\//, '').replace(/\//g, '_');
-    const downloadUrl = slug
-      ? `https://standardebooks.org${aboutPath}/downloads/${slug}.epub?source=download`
-      : '';
-    const { spineColor, spineDark } = pickSpineColors(title);
-
-    return {
-      id: `${dir.id}:${aboutPath || idx}`,
-      title,
-      author,
-      year: '',
-      isbn: '',
-      pages: 320,
-      coverUrl,
-      downloadUrl,
-      format: 'EPUB3',
-      sourceId: dir.id,
-      sourceName: dir.name,
-      sourceKind: dir.kind,
-      spineColor,
-      spineDark,
-      summary: 'Curated public-domain edition with fine typography and clean Kindle formatting.'
-    };
-  });
+  return matches
+    .filter((m) => /^\/ebooks\/[a-z0-9_/-]+$/.test(m[1]))
+    .slice(0, RESULTS_PER_SOURCE)
+    .map((m) => {
+      const aboutPath = m[1]; // e.g. /ebooks/mary-shelley/frankenstein
+      const block = m[0];
+      const titleMatch = block.match(/<p>\s*<a[^>]*property="schema:url"[^>]*>\s*<span[^>]*property="schema:name"[^>]*>([\s\S]*?)<\/span>/);
+      const authorMatch = block.match(/class="author"[\s\S]*?<span[^>]*property="schema:name"[^>]*>([\s\S]*?)<\/span>/);
+      const imgMatch = block.match(/<img[^>]*src="([^"]+)"/);
+      const slug = aboutPath.replace(/^\/ebooks\//, '').replace(/\//g, '_');
+      return result(dir, {
+        key: aboutPath,
+        title: decodeHtmlEntities((titleMatch?.[1] || 'Untitled').replace(/<[^>]+>/g, '')),
+        author: decodeHtmlEntities((authorMatch?.[1] || 'Unknown Author').replace(/<[^>]+>/g, '')),
+        coverUrl: imgMatch?.[1] ? resolveUrl('https://standardebooks.org', decodeHtmlEntities(imgMatch[1])) : '',
+        // This address answers with a short "your download has started" page that
+        // forwards to the file; the downloader follows that hop (see acquire.mjs).
+        downloadUrl: `https://standardebooks.org${aboutPath}/downloads/${slug}.epub`,
+        format: 'EPUB3',
+        summary: 'Curated public-domain edition with fine typography and clean Kindle formatting.'
+      });
+    });
 }
+
+// ── Project Gutenberg (Gutendex) ──
 
 async function searchGutenberg(dir, query) {
-  const baseRaw = (dir.url || 'https://gutendex.com/books/').replace(/\/+$/, '');
-  const base = `${baseRaw}/`;
+  const base = `${(dir.url || 'https://gutendex.com/books/').replace(/\/+$/, '')}/`;
   const url = query ? `${base}?search=${encodeURIComponent(query)}` : `${base}?sort=popular`;
-  const res = await fetch(url, { headers: buildAuthHeaders(dir), signal: AbortSignal.timeout(12000) });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const data = await res.json();
-  const results = toArray(data.results).slice(0, 12);
+  const { json: data } = await fetchJson(url, { timeoutMs: 12000 });
 
-  return results.map((item) => {
-    const formats = item.formats || {};
-    const epubUrl =
-      formats['application/epub+zip'] ||
-      Object.entries(formats).find(([k]) => k.includes('epub'))?.[1] ||
-      '';
-    const coverUrl = formats['image/jpeg'] || '';
-    const author = toArray(item.authors)
-      .map((a) => {
-        const parts = String(a.name || '').split(',').map((s) => s.trim());
-        return parts.length === 2 ? `${parts[1]} ${parts[0]}` : a.name;
-      })
-      .filter(Boolean)
-      .join(', ') || 'Unknown Author';
-    const { spineColor, spineDark } = pickSpineColors(item.title || '');
-    return {
-      id: `${dir.id}:${item.id}`,
-      title: item.title || 'Untitled',
-      author,
-      year: item.authors?.[0]?.death_year ? String(item.authors[0].death_year) : '',
-      isbn: '',
-      pages: 320,
-      coverUrl,
-      downloadUrl: epubUrl,
-      format: epubUrl ? 'EPUB3' : 'Text',
-      sourceId: dir.id,
-      sourceName: dir.name,
-      sourceKind: dir.kind,
-      spineColor,
-      spineDark,
-      summary: toArray(item.subjects).slice(0, 3).join(' · ')
-    };
-  });
+  return toArray(data?.results)
+    .slice(0, RESULTS_PER_SOURCE)
+    .map((item) => {
+      const formats = item.formats || {};
+      const epubUrl =
+        formats['application/epub+zip'] ||
+        Object.entries(formats).find(([k]) => k.includes('epub'))?.[1] ||
+        '';
+      const author = toArray(item.authors)
+        .map((a) => {
+          const parts = String(a?.name || '').split(',').map((s) => s.trim());
+          return parts.length === 2 ? `${parts[1]} ${parts[0]}` : a?.name;
+        })
+        .filter(Boolean)
+        .join(', ');
+      return result(dir, {
+        key: item.id,
+        title: item.title,
+        author,
+        // Gutendex has no publication date; the old code showed the author's death year here.
+        year: '',
+        coverUrl: resolveUrl(base, formats['image/jpeg']),
+        downloadUrl: resolveUrl(base, epubUrl),
+        format: epubUrl ? 'EPUB3' : 'Text',
+        summary: toArray(item.subjects).slice(0, 3).join(' · ')
+      });
+    });
 }
+
+// ── OpenLibrary / Internet Archive ──
 
 async function searchOpenLibrary(dir, query) {
   const q = query || 'classic literature';
   const base = dir.url || 'https://openlibrary.org/search.json';
-  const url = `${base}?q=${encodeURIComponent(q)}&limit=12&fields=key,title,author_name,first_publish_year,isbn,cover_i,number_of_pages_median,ia,ebook_access`;
-  const res = await fetch(url, { headers: buildAuthHeaders(dir), signal: AbortSignal.timeout(8500) });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const data = await res.json();
+  const url = `${base}?q=${encodeURIComponent(q)}&limit=${RESULTS_PER_SOURCE}&fields=key,title,author_name,first_publish_year,isbn,cover_i,number_of_pages_median,ia,ebook_access`;
+  const { json: data } = await fetchJson(url, { timeoutMs: 8500 });
 
-  return toArray(data.docs).slice(0, 12).map((doc) => {
-    const title = doc.title || 'Untitled';
-    const author = toArray(doc.author_name).join(', ') || 'Unknown Author';
-    const coverUrl = doc.cover_i ? `https://covers.openlibrary.org/b/id/${doc.cover_i}-L.jpg` : '';
-    const iaId = toArray(doc.ia)[0];
-    const hasPublicEpub = iaId && doc.ebook_access === 'public';
-    const downloadUrl = hasPublicEpub ? `https://archive.org/download/${encodeURIComponent(iaId)}/${encodeURIComponent(iaId)}.epub` : '';
-    const { spineColor, spineDark } = pickSpineColors(title);
-    return {
-      id: `${dir.id}:${doc.key}`,
-      title,
-      author,
-      year: doc.first_publish_year ? String(doc.first_publish_year) : '',
-      isbn: toArray(doc.isbn)[0] || '',
-      pages: Number(doc.number_of_pages_median) || 300,
-      coverUrl,
-      downloadUrl,
-      format: hasPublicEpub ? 'EPUB (IA)' : 'Metadata',
-      sourceId: dir.id,
-      sourceName: dir.name,
-      sourceKind: dir.kind,
-      spineColor,
-      spineDark,
-      summary: hasPublicEpub ? 'Open-access Internet Archive EPUB available.' : 'Catalog record (add to shelf or route to Shelfmark/Readarr).'
-    };
+  return toArray(data?.docs)
+    .slice(0, RESULTS_PER_SOURCE)
+    .map((doc) => {
+      const iaId = toArray(doc.ia)[0];
+      const hasPublicEpub = Boolean(iaId) && doc.ebook_access === 'public';
+      return result(dir, {
+        key: doc.key,
+        title: doc.title,
+        author: toArray(doc.author_name).join(', '),
+        year: doc.first_publish_year ? String(doc.first_publish_year) : '',
+        isbn: toArray(doc.isbn)[0] || '',
+        pages: Number(doc.number_of_pages_median) || 300,
+        coverUrl: doc.cover_i ? `https://covers.openlibrary.org/b/id/${encodeURIComponent(doc.cover_i)}-L.jpg` : '',
+        downloadUrl: hasPublicEpub
+          ? `https://archive.org/download/${encodeURIComponent(iaId)}/${encodeURIComponent(iaId)}.epub`
+          : '',
+        format: hasPublicEpub ? 'EPUB (IA)' : 'Metadata',
+        summary: hasPublicEpub
+          ? 'Open-access Internet Archive EPUB available.'
+          : 'Catalog record (add to shelf or route to Shelfmark/Readarr).'
+      });
+    });
+}
+
+// ── Custom OPDS / Atom catalogs ──
+
+const OPDS_ACQUISITION = 'http://opds-spec.org/acquisition';
+// Links that lead to a shop, a loan or an excerpt rather than to the book itself.
+const NOT_A_DOWNLOAD = /\/acquisition\/(buy|borrow|subscribe|sample)\b/;
+
+function linksOf(node) {
+  return toArray(node?.link).filter((l) => l && typeof l === 'object');
+}
+
+const rel = (link) => String(link['@_rel'] || '').toLowerCase();
+const type = (link) => String(link['@_type'] || '').toLowerCase();
+const href = (link) => String(link['@_href'] || '');
+
+function pickAcquisition(links) {
+  const direct = links.filter((l) => href(l) && !NOT_A_DOWNLOAD.test(rel(l)));
+  const isAcquisition = (l) => rel(l).startsWith(OPDS_ACQUISITION);
+  const epub =
+    direct.find((l) => type(l).includes('epub+zip') && isAcquisition(l)) ||
+    direct.find((l) => type(l).includes('epub')) ||
+    direct.find((l) => /\.epub($|[?#])/i.test(href(l)));
+  if (epub) return { link: epub, format: 'EPUB3' };
+  const pdf =
+    direct.find((l) => type(l) === 'application/pdf' && isAcquisition(l)) ||
+    direct.find((l) => isAcquisition(l) && /\.pdf($|[?#])/i.test(href(l)));
+  if (pdf) return { link: pdf, format: 'PDF' };
+  return null;
+}
+
+function pickCover(links) {
+  return (
+    links.find((l) => rel(l).includes('image') && !rel(l).includes('thumbnail')) ||
+    links.find((l) => rel(l).includes('cover')) ||
+    links.find((l) => rel(l).includes('thumbnail')) ||
+    links.find((l) => type(l).startsWith('image/'))
+  );
+}
+
+function parseFeed(xmlText) {
+  let parsed;
+  try {
+    parsed = xmlParser.parse(xmlText);
+  } catch {
+    throw new Error('The catalog did not return a readable OPDS feed');
+  }
+  const feed = parsed?.feed;
+  if (!feed || typeof feed !== 'object') throw new Error('The catalog did not return an OPDS (Atom) feed');
+  return feed;
+}
+
+/** Only entries that carry a downloadable book. Shelves and menus of a catalog are left out. */
+function bookEntries(feed, baseUrl, dir) {
+  const items = [];
+  toArray(feed.entry).forEach((entry, idx) => {
+    if (!entry || typeof entry !== 'object') return;
+    const links = linksOf(entry);
+    const acquisition = pickAcquisition(links);
+    if (!acquisition) return;
+    const downloadUrl = resolveUrl(baseUrl, href(acquisition.link));
+    if (!downloadUrl) return;
+    const cover = pickCover(links);
+    const authors = toArray(entry.author).map((a) => textOf(a?.name ?? a)).filter(Boolean);
+    const yearMatch = String(textOf(entry.issued) || textOf(entry.published) || '').match(/\d{4}/);
+    items.push(
+      result(dir, {
+        key: textOf(entry.id) || idx,
+        title: textOf(entry.title),
+        author: authors.join(', ') || textOf(entry.creator),
+        year: yearMatch ? yearMatch[0] : '',
+        coverUrl: cover ? resolveUrl(baseUrl, href(cover)) : '',
+        downloadUrl,
+        format: acquisition.format,
+        summary: textOf(entry.summary || entry.content).replace(/<[^>]+>/g, '')
+      })
+    );
   });
+  return items.slice(0, 16);
+}
+
+function fillSearchTemplate(template, query) {
+  return template
+    .replaceAll('{searchTerms}', encodeURIComponent(query))
+    .replace(/\{startPage\??\}/g, '1')
+    .replace(/\{startIndex\??\}/g, '0')
+    .replace(/\{count\??\}/g, String(RESULTS_PER_SOURCE))
+    .replace(/\{[^{}]*\}/g, '');
+}
+
+const searchTemplates = new Map(); // "dirId|url" -> { at, template }
+const TEMPLATE_TTL_MS = 60 * 60 * 1000;
+
+/** Resolves a search template against its feed while keeping the {placeholders} intact. */
+function resolveTemplate(template, base) {
+  try {
+    const url = new URL(String(template).replaceAll('{', '%7B').replaceAll('}', '%7D'), base);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
+    return url.toString().replaceAll('%7B', '{').replaceAll('%7D', '}');
+  } catch {
+    return '';
+  }
+}
+
+/** Finds the catalog's own search address, as advertised by its root feed. */
+async function discoverSearchTemplate(dir, feed, baseUrl) {
+  const searchLinks = linksOf(feed).filter((l) => rel(l) === 'search' && href(l));
+
+  const atom = searchLinks.find((l) => type(l).includes('atom+xml') && href(l).includes('{searchTerms}'));
+  if (atom) return resolveTemplate(href(atom), baseUrl);
+
+  const description = searchLinks.find((l) => type(l).includes('opensearchdescription'));
+  const osdUrl = description ? resolveUrl(baseUrl, href(description)) : '';
+  if (!osdUrl) return '';
+
+  const { text } = await fetchText(osdUrl, directoryFetchOptions(dir, { timeoutMs: 9000 }));
+  let parsed;
+  try {
+    parsed = xmlParser.parse(text);
+  } catch {
+    return '';
+  }
+  const urls = toArray(parsed?.OpenSearchDescription?.Url).filter(
+    (u) => u && typeof u === 'object' && String(u['@_template'] || '').includes('{searchTerms}')
+  );
+  const best = urls.find((u) => String(u['@_type'] || '').includes('atom+xml')) || urls[0];
+  return best ? resolveTemplate(best['@_template'], osdUrl) : '';
+}
+
+/** A browsable shelf to show before anyone has searched: new or popular titles. */
+function pickBrowseLink(feed) {
+  const feedLinks = linksOf(feed);
+  const byRel = (pattern) => feedLinks.find((l) => pattern.test(rel(l)) && href(l));
+  const preferred = byRel(/opds-spec\.org\/sort\/new/) || byRel(/opds-spec\.org\/sort\/popular/) || byRel(/opds-spec\.org\/featured/);
+  if (preferred) return href(preferred);
+
+  const entries = toArray(feed.entry).filter((e) => e && typeof e === 'object');
+  const byTitle = (pattern) => entries.find((e) => pattern.test(textOf(e.title)));
+  const entry = byTitle(/\b(new|recent|latest)/i) || byTitle(/\b(popular|hot|top)\b/i);
+  const link = entry && linksOf(entry).find((l) => href(l) && (type(l).includes('atom+xml') || !type(l)));
+  return link ? href(link) : '';
+}
+
+async function fetchFeed(dir, url) {
+  const response = await fetchText(url, directoryFetchOptions(dir, {
+    headers: { Accept: 'application/atom+xml, application/xml;q=0.9, text/xml;q=0.8, */*;q=0.5' },
+    timeoutMs: 9000
+  }));
+  return { feed: parseFeed(response.text), url: response.url };
 }
 
 async function searchCustomOpds(dir, query) {
-  if (!dir.url) return [];
-  let url = dir.url.trim();
-  if (url.includes('{searchTerms}')) {
-    url = url.replaceAll('{searchTerms}', encodeURIComponent(query || ''));
-  } else if (query) {
-    const sep = url.includes('?') ? '&' : '?';
-    url = `${url}${sep}query=${encodeURIComponent(query)}`;
+  const configured = (dir.url || '').trim();
+  if (!configured) return [];
+
+  // The directory URL is itself a search address.
+  if (configured.includes('{searchTerms}')) {
+    const { feed, url } = await fetchFeed(dir, fillSearchTemplate(configured, query || ''));
+    return bookEntries(feed, url, dir);
   }
-  const res = await fetch(url, { headers: buildAuthHeaders(dir), signal: AbortSignal.timeout(9000) });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const text = await res.text();
-  const items = await parseOpdsFeed(text, dir.url, dir);
-  if (!query || dir.url.includes('{searchTerms}')) return items;
+
+  const root = await fetchFeed(dir, configured);
+  const rootBooks = bookEntries(root.feed, root.url, dir);
+
+  if (!query) {
+    if (rootBooks.length > 0) return rootBooks;
+    const browse = resolveUrl(root.url, pickBrowseLink(root.feed));
+    if (!browse) return [];
+    const shelf = await fetchFeed(dir, browse);
+    return bookEntries(shelf.feed, shelf.url, dir);
+  }
+
+  const cacheKey = `${dir.id}|${configured}`;
+  let template = '';
+  const cached = searchTemplates.get(cacheKey);
+  if (cached && Date.now() - cached.at < TEMPLATE_TTL_MS) {
+    template = cached.template;
+  } else {
+    template = await discoverSearchTemplate(dir, root.feed, root.url);
+    searchTemplates.set(cacheKey, { at: Date.now(), template });
+  }
+
+  if (template) {
+    const found = await fetchFeed(dir, fillSearchTemplate(template, query));
+    return bookEntries(found.feed, found.url, dir);
+  }
+
+  // A flat catalog with no search of its own: match its entries locally.
   const q = query.toLowerCase();
-  const matched = items.filter((b) => b.title.toLowerCase().includes(q) || b.author.toLowerCase().includes(q));
-  return matched.length > 0 ? matched : items.slice(0, 12);
+  return rootBooks.filter((b) => b.title.toLowerCase().includes(q) || b.author.toLowerCase().includes(q));
 }
+
+// ── Local folders ──
 
 function searchLocalFolder(dir, query) {
   const folder = dir.url;
@@ -261,107 +492,161 @@ function searchLocalFolder(dir, query) {
       return;
     }
     for (const ent of entries) {
+      if (found.length >= 24) return;
       const full = path.join(current, ent.name);
       if (ent.isDirectory()) {
         walk(full, depth + 1);
-      } else if (/\.(epub|pdf)$/i.test(ent.name)) {
-        const clean = ent.name.replace(/\.(epub|pdf)$/i, '').replace(/[_-]+/g, ' ').trim();
-        if (!q || clean.toLowerCase().includes(q)) {
-          const stat = fs.statSync(full);
-          const ext = path.extname(ent.name).slice(1).toUpperCase();
-          const { spineColor, spineDark } = pickSpineColors(clean);
-          found.push({
-            id: `${dir.id}:${full}`,
-            title: clean,
-            author: path.basename(current) === path.basename(folder) ? 'Local File' : path.basename(current),
-            year: new Date(stat.mtimeMs).getFullYear().toString(),
-            isbn: '',
-            pages: 300,
-            coverUrl: '',
-            downloadUrl: `local://${full}`,
-            format: ext,
-            sourceId: dir.id,
-            sourceName: dir.name,
-            sourceKind: dir.kind,
-            spineColor,
-            spineDark,
-            summary: `${(stat.size / (1024 * 1024)).toFixed(2)} MB local file ready to import.`
-          });
-        }
+        continue;
       }
+      if (!BOOK_FILE.test(ent.name)) continue;
+      const clean = ent.name.replace(BOOK_FILE, '').replace(/[_-]+/g, ' ').trim();
+      if (q && !clean.toLowerCase().includes(q)) continue;
+      let stat;
+      try {
+        stat = fs.statSync(full);
+      } catch {
+        continue; // unreadable file or dangling link
+      }
+      if (!stat.isFile()) continue;
+      const relative = path.relative(folder, full).split(path.sep).join('/');
+      found.push(
+        result(dir, {
+          key: relative,
+          title: clean,
+          author: current === folder ? 'Local File' : path.basename(current),
+          year: new Date(stat.mtimeMs).getFullYear().toString(),
+          pages: 300,
+          downloadUrl: `local://${encodeURIComponent(dir.id)}/${encodeURIComponent(relative)}`,
+          format: path.extname(ent.name).slice(1).toUpperCase(),
+          summary: `${(stat.size / (1024 * 1024)).toFixed(2)} MB local file ready to import.`
+        })
+      );
     }
   }
   walk(folder);
   return found;
 }
 
+/**
+ * Turns a local://<directory id>/<relative path> reference from a search result
+ * back into a file path, refusing anything outside that directory's folder.
+ */
+export function resolveLocalFile(localUrl) {
+  const match = /^local:\/\/([^/]+)\/(.+)$/.exec(String(localUrl || ''));
+  if (!match) throw new UserError('That local file reference is not valid. Search again and retry.', 400);
+  let dirId;
+  let relative;
+  try {
+    dirId = decodeURIComponent(match[1]);
+    relative = decodeURIComponent(match[2]);
+  } catch {
+    throw new UserError('That local file reference is not valid. Search again and retry.', 400);
+  }
+  const dir = db.prepare("SELECT * FROM directories WHERE id = ? AND kind = 'local_folder'").get(dirId);
+  if (!dir || !dir.enabled) throw new UserError('That local folder is no longer an enabled directory.', 400);
+
+  const root = path.resolve(dir.url);
+  const target = path.resolve(root, relative);
+  const inside = path.relative(root, target);
+  if (!inside || inside.startsWith('..') || path.isAbsolute(inside)) {
+    throw new UserError('That file is outside the shared folder.', 400);
+  }
+  if (!BOOK_FILE.test(target)) throw new UserError('Only .epub and .pdf files can be imported.', 400);
+  let stat;
+  try {
+    stat = fs.statSync(target);
+  } catch {
+    throw new UserError('That file is no longer in the folder.', 404);
+  }
+  if (!stat.isFile()) throw new UserError('That file is no longer in the folder.', 404);
+  return target;
+}
+
+// ── Shelfmark / Readarr (search only) ──
+
 async function searchShelfmark(dir, query) {
   if (!dir.url || !query) return [];
   const base = dir.url.replace(/\/+$/, '');
-  const res = await fetch(`${base}/api/search?query=${encodeURIComponent(query)}`, {
-    headers: buildAuthHeaders(dir),
-    signal: AbortSignal.timeout(9000)
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const data = await res.json();
-  const list = Array.isArray(data) ? data : toArray(data.results || data.books);
-  return list.slice(0, 12).map((item, idx) => {
-    const title = item.title || 'Untitled';
-    const { spineColor, spineDark } = pickSpineColors(title);
-    return {
-      id: `${dir.id}:${item.id || idx}`,
-      title,
-      author: item.author || 'Unknown Author',
+  const url = `${base}/api/search?query=${encodeURIComponent(query)}`;
+  const { json: data } = await fetchJson(url, directoryFetchOptions(dir, { timeoutMs: 9000 }));
+  const list = Array.isArray(data) ? data : toArray(data?.results || data?.books);
+  return list.slice(0, RESULTS_PER_SOURCE).map((item, idx) =>
+    result(dir, {
+      key: item.id || idx,
+      title: item.title,
+      author: item.author,
       year: String(item.year || ''),
       isbn: String(item.isbn || ''),
-      pages: 320,
-      coverUrl: item.preview || item.cover || '',
+      coverUrl: resolveUrl(base, item.preview || item.cover),
       downloadUrl: item.id ? `shelfmark://${dir.id}/${encodeURIComponent(item.id)}` : '',
-      format: String(item.format || 'EPUB').toUpperCase(),
-      sourceId: dir.id,
-      sourceName: dir.name,
-      sourceKind: dir.kind,
-      spineColor,
-      spineDark,
+      format: String(item.format || 'EPUB').toUpperCase().slice(0, 12),
       summary: [item.language, item.size, item.publisher].filter(Boolean).join(' · ')
-    };
-  });
+    })
+  );
 }
 
 async function searchReadarr(dir, query) {
   if (!dir.url || !query) return [];
   const base = dir.url.replace(/\/+$/, '');
-  const res = await fetch(`${base}/api/v1/book/lookup?term=${encodeURIComponent(query)}`, {
-    headers: buildAuthHeaders(dir),
-    signal: AbortSignal.timeout(9000)
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const data = await res.json();
-  return toArray(data).slice(0, 12).map((item, idx) => {
-    const title = item.title || 'Untitled';
-    const cover = toArray(item.images).find((img) => img.coverType === 'cover')?.remoteUrl || '';
-    const { spineColor, spineDark } = pickSpineColors(title);
-    return {
-      id: `${dir.id}:${item.foreignBookId || idx}`,
-      title,
-      author: item.authorTitle || item.author?.authorName || 'Unknown Author',
+  const url = `${base}/api/v1/book/lookup?term=${encodeURIComponent(query)}`;
+  const { json: data } = await fetchJson(url, directoryFetchOptions(dir, { timeoutMs: 9000 }));
+  return toArray(data).slice(0, RESULTS_PER_SOURCE).map((item, idx) =>
+    result(dir, {
+      key: item.foreignBookId || idx,
+      title: item.title,
+      author: item.authorTitle || item.author?.authorName,
       year: item.releaseDate ? String(item.releaseDate).slice(0, 4) : '',
       isbn: item.editions?.[0]?.isbn13 || '',
       pages: item.pageCount || 320,
-      coverUrl: cover,
+      coverUrl: resolveUrl(base, toArray(item.images).find((img) => img?.coverType === 'cover')?.remoteUrl),
       downloadUrl: item.foreignBookId ? `readarr://${dir.id}/${encodeURIComponent(item.foreignBookId)}` : '',
       format: 'Readarr',
-      sourceId: dir.id,
-      sourceName: dir.name,
-      sourceKind: dir.kind,
-      spineColor,
-      spineDark,
-      summary: (item.overview || 'Monitored & fetched via Readarr + Prowlarr.').slice(0, 200)
-    };
-  });
+      summary: item.overview || 'Monitored & fetched via Readarr + Prowlarr.'
+    })
+  );
 }
 
-export async function searchDirectory(dir, query) {
+// ── Artwork offered by searches ──
+
+// The page asks Folio for a search result's cover instead of asking the catalog
+// (see fetchOfferedCover in acquire.mjs). Only the links listed here are
+// fetched, so that route cannot be made to fetch an address of someone's choosing.
+const OFFERED_COVERS_MAX = 2000;
+const offeredCovers = new Map(); // cover link -> id of the directory whose search returned it
+
+function offerCovers(items) {
+  for (const item of items) {
+    if (!/^https?:\/\//i.test(item.coverUrl)) continue;
+    // Setting a link again moves it to the young end, so the oldest are dropped first.
+    offeredCovers.delete(item.coverUrl);
+    offeredCovers.set(item.coverUrl, item.sourceId);
+  }
+  while (offeredCovers.size > OFFERED_COVERS_MAX) {
+    offeredCovers.delete(offeredCovers.keys().next().value);
+  }
+  return items;
+}
+
+/** The id of the directory whose search returned this cover link, or undefined when none did. */
+export function coverSource(coverUrl) {
+  return offeredCovers.get(coverUrl);
+}
+
+// ── Dispatch, with a short cache for the public catalogs ──
+
+const CACHEABLE_KINDS = new Set(['standard_ebooks', 'gutenberg', 'openlibrary', 'opds']);
+const SEARCH_TTL_MS = 10 * 60 * 1000;
+const SEARCH_CACHE_MAX = 200;
+const searchCache = new Map();
+
+/** Called whenever the directories change: what was found, and offered, under the old set no longer stands. */
+export function clearSearchCache() {
+  searchCache.clear();
+  searchTemplates.clear();
+  offeredCovers.clear();
+}
+
+function runSearch(dir, query) {
   switch (dir.kind) {
     case 'standard_ebooks':
       return searchStandardEbooks(dir, query);
@@ -382,6 +667,27 @@ export async function searchDirectory(dir, query) {
   }
 }
 
+/**
+ * Searches one directory. Repeating a search of a public catalog within ten
+ * minutes is answered from memory rather than by asking that site again.
+ */
+export async function searchDirectory(dir, query, { fresh = false } = {}) {
+  const q = String(query || '').trim();
+  if (!CACHEABLE_KINDS.has(dir.kind)) return offerCovers(await runSearch(dir, q));
+
+  const key = `${dir.id}|${dir.url}|${dir.username}|${q.toLowerCase()}`;
+  const hit = searchCache.get(key);
+  if (!fresh && hit && Date.now() - hit.at < SEARCH_TTL_MS) return offerCovers(hit.items);
+
+  const items = await runSearch(dir, q);
+  searchCache.delete(key);
+  searchCache.set(key, { at: Date.now(), items });
+  if (searchCache.size > SEARCH_CACHE_MAX) {
+    searchCache.delete(searchCache.keys().next().value);
+  }
+  return offerCovers(items);
+}
+
 export async function testDirectoryConnection(dir) {
   const start = Date.now();
   try {
@@ -389,7 +695,8 @@ export async function testDirectoryConnection(dir) {
       const exists = Boolean(dir.url && fs.existsSync(dir.url));
       return { ok: exists, latencyMs: Date.now() - start, message: exists ? 'Folder accessible' : 'Folder path not found on server' };
     }
-    const items = await searchDirectory(dir, dir.kind === 'readarr' || dir.kind === 'shelfmark' ? 'dune' : 'gatsby');
+    const sample = dir.kind === 'readarr' || dir.kind === 'shelfmark' ? 'dune' : 'gatsby';
+    const items = await searchDirectory(dir, sample, { fresh: true });
     return {
       ok: true,
       latencyMs: Date.now() - start,
@@ -400,31 +707,38 @@ export async function testDirectoryConnection(dir) {
     return {
       ok: false,
       latencyMs: Date.now() - start,
-      message: err instanceof Error ? err.message : String(err)
+      message: errorMessage(err)
     };
   }
 }
 
+// ── ISBN lookup ──
+
 export async function lookupIsbn(rawIsbn) {
-  const isbn = String(rawIsbn || '').replace(/[^0-9Xx]/g, '');
-  if (!isbn) throw new Error('Invalid ISBN');
+  const isbn = String(rawIsbn || '').replace(/[^0-9Xx]/g, '').toUpperCase();
+  if (isbn.length !== 10 && isbn.length !== 13) {
+    throw new UserError('An ISBN has 10 or 13 digits. Check the number on the back cover.', 400);
+  }
   const url = `https://openlibrary.org/api/books?bibkeys=ISBN:${encodeURIComponent(isbn)}&jscmd=data&format=json`;
-  const res = await fetch(url, { headers: { 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(8000) });
-  if (!res.ok) throw new Error(`OpenLibrary HTTP ${res.status}`);
-  const data = await res.json();
-  const book = data[`ISBN:${isbn}`];
+  let data;
+  try {
+    ({ json: data } = await fetchJson(url, { timeoutMs: 8000 }));
+  } catch (err) {
+    throw new UserError(`OpenLibrary could not be reached (${errorMessage(err)}).`, 502);
+  }
+  const book = data?.[`ISBN:${isbn}`];
   if (!book) return null;
-  const title = book.title || 'Untitled';
-  const author = toArray(book.authors).map((a) => a.name).filter(Boolean).join(', ') || 'Unknown Author';
+  const title = clip(book.title || 'Untitled', 300);
   const yearMatch = String(book.publish_date || '').match(/\d{4}/);
   const { spineColor, spineDark } = pickSpineColors(title);
   return {
     title,
-    author,
+    author: clip(toArray(book.authors).map((a) => a?.name).filter(Boolean).join(', ') || 'Unknown Author', 200),
     year: yearMatch ? yearMatch[0] : '',
     isbn,
     pages: Number(book.number_of_pages) || 300,
-    coverUrl: book.cover?.large || book.cover?.medium || `https://covers.openlibrary.org/b/isbn/${isbn}-L.jpg`,
+    // default=false makes OpenLibrary answer 404 instead of a blank placeholder image.
+    coverUrl: book.cover?.large || book.cover?.medium || `https://covers.openlibrary.org/b/isbn/${isbn}-L.jpg?default=false`,
     spineColor,
     spineDark
   };

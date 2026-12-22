@@ -1,4 +1,5 @@
 import React from 'react';
+import { fileKind, fileSizeLabel } from '../format';
 import type { Book } from '../types';
 
 interface LibrarySlipProps {
@@ -7,17 +8,12 @@ interface LibrarySlipProps {
   sending?: boolean;
 }
 
-function formatSize(bytes: number) {
-  if (!bytes) return 'Cataloged';
-  return `EPUB3 · ${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
 export const LibrarySlip: React.FC<LibrarySlipProps> = ({ book, onSendKindle, sending }) => {
   const statusBadge =
     book.kindle_status === 'sent'
       ? 'On Kindle ✓'
       : book.kindle_status === 'ready'
-        ? 'EPUB Ready'
+        ? `${fileKind(book)} Ready`
         : 'Physical';
 
   return (
@@ -54,7 +50,7 @@ export const LibrarySlip: React.FC<LibrarySlipProps> = ({ book, onSendKindle, se
           </div>
           <div className="flex justify-between gap-2">
             <span className="text-[#8c8478] shrink-0">Format</span>
-            <span className="text-right font-medium whitespace-nowrap">{formatSize(book.file_size_bytes)}</span>
+            <span className="text-right font-medium whitespace-nowrap">{fileSizeLabel(book) ?? 'Cataloged'}</span>
           </div>
           <div className="flex justify-between gap-2">
             <span className="text-[#8c8478] shrink-0">Source</span>
@@ -85,13 +81,14 @@ export const LibrarySlip: React.FC<LibrarySlipProps> = ({ book, onSendKindle, se
             type="button"
             onClick={onSendKindle}
             disabled={sending}
+            aria-label={sending ? 'Sending to Kindle' : `${statusBadge}. Send to Kindle`}
             className="inline-flex items-center justify-center whitespace-nowrap shrink-0 bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] font-mono-editorial text-[9px] font-semibold px-2.5 py-1 rounded-full border-0 cursor-pointer transition-colors"
           >
             {sending ? 'Sending…' : statusBadge}
           </button>
         </div>
 
-        <svg className="mt-2 w-full h-3.5 block" viewBox="0 0 200 14" fill="none">
+        <svg className="mt-2 w-full h-3.5 block" viewBox="0 0 200 14" fill="none" aria-hidden="true">
           <path
             d="M2 12 C48 11, 102 9, 146 6 C172 4, 186 2.5, 198 2"
             stroke="#a8385f"

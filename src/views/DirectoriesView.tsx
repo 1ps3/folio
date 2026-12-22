@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { CheckCircle, PlugsConnected, Plus, Trash } from '@phosphor-icons/react';
 import { api } from '../api';
+import { errorText } from '../format';
 import type { AppSettings, DirectoryKind, DirectorySource } from '../types';
 
 interface DirectoriesViewProps {
@@ -11,19 +12,10 @@ interface DirectoriesViewProps {
   onNotify: (msg: string) => void;
 }
 
+// Shortcuts that fill in the form below. Two public presets that used to be
+// here are gone: the Feedbooks catalog address now answers 404, and the
+// ManyBooks feed lists titles without download links, so it found nothing.
 const OPDS_PRESETS: Array<{ name: string; kind: DirectoryKind; url: string; description: string }> = [
-  {
-    name: 'Feedbooks Public Domain',
-    kind: 'opds',
-    url: 'https://catalog.feedbooks.com/publicdomain/browse/top.atom',
-    description: 'Curated public-domain OPDS catalog with direct EPUB downloads.'
-  },
-  {
-    name: 'ManyBooks OPDS',
-    kind: 'opds',
-    url: 'https://manybooks.net/opds/index.php',
-    description: 'Open public-domain & indie OPDS catalog.'
-  },
   {
     name: 'Calibre-Web Local OPDS',
     kind: 'opds',
@@ -60,20 +52,28 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
   const [testingId, setTestingId] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; message: string }>>({});
 
-  const [formSettings, setFormSettings] = useState<AppSettings>(settings);
+  // Only what has been typed is kept here. Everything else shows the saved
+  // settings, also when those arrive after this view has opened.
+  const [settingsDraft, setSettingsDraft] = useState<Partial<AppSettings>>({});
+  const formSettings: AppSettings = { ...settings, ...settingsDraft };
+  const editSettings = (patch: Partial<AppSettings>) => setSettingsDraft((draft) => ({ ...draft, ...patch }));
   const [savingSettings, setSavingSettings] = useState(false);
+  const [addingDirectory, setAddingDirectory] = useState(false);
 
   const handleAddDirectory = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !url.trim()) return;
+    if (!name.trim() || !url.trim() || addingDirectory) return;
+    const usesKey = kind === 'readarr' || kind === 'shelfmark';
+    setAddingDirectory(true);
     try {
       await api.createDirectory({
         name: name.trim(),
         kind,
         url: url.trim(),
-        api_key: apiKey.trim(),
-        username: username.trim(),
-        password: password.trim(),
+        // Only the fields this kind of directory shows are sent.
+        api_key: usesKey ? apiKey.trim() : '',
+        username: kind === 'opds' ? username.trim() : '',
+        password: kind === 'opds' ? password : '',
         description: `Custom ${kind.toUpperCase()} searchable directory.`
       });
       setName('');
@@ -81,10 +81,12 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
       setApiKey('');
       setUsername('');
       setPassword('');
-      await onRefreshDirectories();
       onNotify(`Added directory “${name.trim()}” to Dig Next`);
+      await onRefreshDirectories();
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Failed to add directory');
+      onNotify(errorText(err, 'Failed to add directory'));
+    } finally {
+      setAddingDirectory(false);
     }
   };
 
@@ -95,8 +97,12 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
   };
 
   const handleToggle = async (dir: DirectorySource) => {
-    await api.updateDirectory(dir.id, { enabled: dir.enabled ? 0 : 1 });
-    await onRefreshDirectories();
+    try {
+      await api.updateDirectory(dir.id, { enabled: dir.enabled ? 0 : 1 });
+      await onRefreshDirectories();
+    } catch (err) {
+      onNotify(errorText(err, `Could not change ${dir.name}`));
+    }
   };
 
   const handleTest = async (dir: DirectorySource) => {
@@ -118,17 +124,25 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
   };
 
   const handleDelete = async (dir: DirectorySource) => {
-    await api.deleteDirectory(dir.id);
-    await onRefreshDirectories();
-    onNotify(`Removed ${dir.name}`);
+    try {
+      await api.deleteDirectory(dir.id);
+      onNotify(`Removed ${dir.name}`);
+      await onRefreshDirectories();
+    } catch (err) {
+      onNotify(errorText(err, `Could not remove ${dir.name}`));
+    }
   };
 
   const handleSaveDelivery = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingSettings) return;
     setSavingSettings(true);
     try {
       await onSaveSettings(formSettings);
+      setSettingsDraft({});
       onNotify('Saved Kindle & home server delivery settings');
+    } catch (err) {
+      onNotify(errorText(err, 'Could not save the delivery settings'));
     } finally {
       setSavingSettings(false);
     }
@@ -195,6 +209,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                   <button
                     type="button"
                     onClick={() => handleToggle(dir)}
+                    aria-pressed={Boolean(dir.enabled)}
                     className={`font-mono-editorial text-[10px] px-2.5 py-1.5 rounded-md border cursor-pointer ${
                       dir.enabled
                         ? 'bg-[#e2729b]/15 border-[#e2729b] text-[#f4f1ea]'
@@ -209,6 +224,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                       type="button"
                       onClick={() => handleDelete(dir)}
                       title="Remove directory"
+                      aria-label={`Remove ${dir.name}`}
                       className="p-1.5 rounded-md bg-transparent border border-[#f4f1ea]/10 hover:border-[#f87171] text-[#8f887d] hover:text-[#f87171] cursor-pointer"
                     >
                       <Trash size={13} />
@@ -245,7 +261,9 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="Directory name (e.g. Feedbooks, My OPDS)"
+              placeholder="Directory name (e.g. Calibre-Web, My OPDS)"
+              aria-label="Directory name"
+              maxLength={80}
               required
               className="bg-[#171614] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 text-[12.5px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
             />
@@ -253,6 +271,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
             <select
               value={kind}
               onChange={(e) => setKind(e.target.value as DirectoryKind)}
+              aria-label="Directory kind"
               className="bg-[#171614] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 text-[12.5px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
             >
               <option value="opds">Custom OPDS / Atom Feed URL</option>
@@ -270,8 +289,11 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                   ? '/data/watch or C:\\Books'
                   : kind === 'opds'
                     ? 'https://example.org/opds?q={searchTerms}'
-                    : 'http://shelfmark:8084'
+                    : kind === 'readarr'
+                      ? 'http://readarr:8787'
+                      : 'http://shelfmark:8084'
               }
+              aria-label={kind === 'local_folder' ? 'Folder path on the server' : 'Directory URL'}
               required
               className="sm:col-span-2 bg-[#171614] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 font-mono-editorial text-[11.5px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
             />
@@ -282,6 +304,8 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
                 placeholder="API Key (optional for Shelfmark, required for Readarr)"
+                aria-label="API key"
+                autoComplete="new-password"
                 className="sm:col-span-2 bg-[#171614] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 font-mono-editorial text-[11.5px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
               />
             )}
@@ -293,6 +317,8 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder="OPDS Username (optional)"
+                  aria-label="OPDS username"
+                  autoComplete="off"
                   className="bg-[#171614] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 text-[12px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
                 />
                 <input
@@ -300,6 +326,8 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="OPDS Password (optional)"
+                  aria-label="OPDS password"
+                  autoComplete="new-password"
                   className="bg-[#171614] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 text-[12px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
                 />
               </>
@@ -308,6 +336,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
             <div className="sm:col-span-2 flex justify-end">
               <button
                 type="submit"
+                disabled={addingDirectory}
                 className="inline-flex items-center gap-1.5 bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12.5px] font-medium px-4 py-2 rounded-lg border-0 cursor-pointer"
               >
                 <Plus size={14} /> Add Directory
@@ -330,80 +359,92 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
 
         <form onSubmit={handleSaveDelivery} className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
           <div>
-            <label className="block font-mono-editorial text-[9.5px] uppercase tracking-[0.08em] text-[#8f887d] mb-1">
+            <label htmlFor="settings-kindleEmail" className="block font-mono-editorial text-[9.5px] uppercase tracking-[0.08em] text-[#8f887d] mb-1">
               Kindle Email (@kindle.com)
             </label>
             <input
+              id="settings-kindleEmail"
               type="email"
               value={formSettings.kindleEmail}
-              onChange={(e) => setFormSettings({ ...formSettings, kindleEmail: e.target.value })}
+              onChange={(e) => editSettings({ kindleEmail: e.target.value })}
               placeholder="yourname_xyz@kindle.com"
               className="w-full bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 text-[12.5px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
             />
           </div>
 
           <div>
-            <label className="block font-mono-editorial text-[9.5px] uppercase tracking-[0.08em] text-[#8f887d] mb-1">
+            <label htmlFor="settings-cwaIngestDir" className="block font-mono-editorial text-[9.5px] uppercase tracking-[0.08em] text-[#8f887d] mb-1">
               Calibre-Web-Automated Ingest Folder
             </label>
             <input
+              id="settings-cwaIngestDir"
               type="text"
               value={formSettings.cwaIngestDir}
-              onChange={(e) => setFormSettings({ ...formSettings, cwaIngestDir: e.target.value })}
+              onChange={(e) => editSettings({ cwaIngestDir: e.target.value })}
               placeholder="/data/cwa-ingest"
               className="w-full bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 font-mono-editorial text-[11.5px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
             />
           </div>
 
           <div>
-            <label className="block font-mono-editorial text-[9.5px] uppercase tracking-[0.08em] text-[#8f887d] mb-1">
+            <label htmlFor="settings-smtpHost" className="block font-mono-editorial text-[9.5px] uppercase tracking-[0.08em] text-[#8f887d] mb-1">
               SMTP Host (Direct Send-to-Kindle)
             </label>
             <input
+              id="settings-smtpHost"
               type="text"
               value={formSettings.smtpHost}
-              onChange={(e) => setFormSettings({ ...formSettings, smtpHost: e.target.value })}
+              onChange={(e) => editSettings({ smtpHost: e.target.value })}
               placeholder="smtp.gmail.com"
               className="w-full bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 text-[12.5px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
             />
           </div>
 
           <div>
-            <label className="block font-mono-editorial text-[9.5px] uppercase tracking-[0.08em] text-[#8f887d] mb-1">
+            <label htmlFor="settings-smtpPort" className="block font-mono-editorial text-[9.5px] uppercase tracking-[0.08em] text-[#8f887d] mb-1">
               SMTP Port
             </label>
             <input
+              id="settings-smtpPort"
               type="text"
               value={formSettings.smtpPort}
-              onChange={(e) => setFormSettings({ ...formSettings, smtpPort: e.target.value })}
+              inputMode="numeric"
+              onChange={(e) => editSettings({ smtpPort: e.target.value })}
               placeholder="587"
               className="w-full bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 font-mono-editorial text-[12px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
             />
           </div>
 
           <div>
-            <label className="block font-mono-editorial text-[9.5px] uppercase tracking-[0.08em] text-[#8f887d] mb-1">
+            <label htmlFor="settings-smtpUser" className="block font-mono-editorial text-[9.5px] uppercase tracking-[0.08em] text-[#8f887d] mb-1">
               SMTP Username / Approved Sender Email
             </label>
             <input
+              id="settings-smtpUser"
               type="text"
               value={formSettings.smtpUser}
-              onChange={(e) =>
-                setFormSettings({ ...formSettings, smtpUser: e.target.value, smtpFrom: e.target.value })
-              }
+              onChange={(e) => {
+                const next = e.target.value;
+                // This one field is both the SMTP login and the sender address. A sender
+                // that was set separately (SMTP_FROM) is left as it is.
+                const linked = formSettings.smtpFrom === '' || formSettings.smtpFrom === formSettings.smtpUser;
+                editSettings(linked ? { smtpUser: next, smtpFrom: next } : { smtpUser: next });
+              }}
               placeholder="you@gmail.com"
               className="w-full bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 text-[12.5px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
             />
           </div>
 
           <div>
-            <label className="block font-mono-editorial text-[9.5px] uppercase tracking-[0.08em] text-[#8f887d] mb-1">
+            <label htmlFor="settings-smtpPass" className="block font-mono-editorial text-[9.5px] uppercase tracking-[0.08em] text-[#8f887d] mb-1">
               SMTP App Password
             </label>
             <input
+              id="settings-smtpPass"
               type="password"
               value={formSettings.smtpPass}
-              onChange={(e) => setFormSettings({ ...formSettings, smtpPass: e.target.value })}
+              autoComplete="new-password"
+              onChange={(e) => editSettings({ smtpPass: e.target.value })}
               placeholder="App password"
               className="w-full bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 text-[12.5px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
             />
@@ -414,9 +455,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
               <input
                 type="checkbox"
                 checked={formSettings.autoSendKindle === 'true'}
-                onChange={(e) =>
-                  setFormSettings({ ...formSettings, autoSendKindle: e.target.checked ? 'true' : 'false' })
-                }
+                onChange={(e) => editSettings({ autoSendKindle: e.target.checked ? 'true' : 'false' })}
                 className="accent-[#e2729b]"
               />
               Auto-email fetched EPUBs directly to Kindle

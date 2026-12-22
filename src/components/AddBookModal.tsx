@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Barcode, UploadSimple, X } from '@phosphor-icons/react';
 import { api } from '../api';
+import { errorText } from '../format';
 import type { Book, Shelf } from '../types';
 
 interface AddBookModalProps {
@@ -10,6 +11,9 @@ interface AddBookModalProps {
   onCreated: (book: Book) => void;
   onNotify: (msg: string) => void;
 }
+
+/** The server refuses uploads above this size. */
+const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 
 export const AddBookModal: React.FC<AddBookModalProps> = ({
   open,
@@ -26,15 +30,28 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
   const [year, setYear] = useState('');
   const [pages, setPages] = useState('320');
   const [coverUrl, setCoverUrl] = useState('');
-  const [shelfId, setShelfId] = useState(shelves[0]?.id || '');
+  const [shelfId, setShelfId] = useState('');
   const [marginalia, setMarginalia] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const [saving, setSaving] = useState(false);
 
+  // Escape closes the dialog, like tapping outside it.
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
 
+  // The shelf picked earlier may have been removed since; fall back to the first one.
+  const chosenShelfId = shelves.some((s) => s.id === shelfId) ? shelfId : shelves[0]?.id || '';
+
   const handleLookupIsbn = async () => {
-    if (!isbn.trim()) return;
+    if (!isbn.trim() || lookingUp) return;
     setLookingUp(true);
     try {
       const info = await api.lookupIsbn(isbn.trim());
@@ -45,23 +62,45 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
       setCoverUrl(info.coverUrl);
       onNotify(`Found “${info.title}” via OpenLibrary`);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'ISBN not found');
+      onNotify(errorText(err, 'ISBN not found'));
     } finally {
       setLookingUp(false);
     }
   };
 
+  const resetForm = () => {
+    setIsbn('');
+    setTitle('');
+    setAuthor('');
+    setYear('');
+    setPages('320');
+    setCoverUrl('');
+    setMarginalia('');
+    setFile(null);
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
+    if (tab === 'upload') {
+      if (!file) {
+        onNotify('Choose an .epub or .pdf file first');
+        return;
+      }
+      if (file.size > MAX_UPLOAD_BYTES) {
+        onNotify('That file is larger than the 100 MB upload limit.');
+        return;
+      }
+    }
     setSaving(true);
     try {
       let created: Book;
       if (tab === 'upload' && file) {
         const fd = new FormData();
+        if (title.trim()) fd.append('title', title.trim());
+        if (author.trim()) fd.append('author', author.trim());
+        if (chosenShelfId) fd.append('shelf_id', chosenShelfId);
         fd.append('file', file);
-        if (title) fd.append('title', title);
-        if (author) fd.append('author', author);
-        if (shelfId) fd.append('shelf_id', shelfId);
         created = await api.uploadBook(fd);
       } else {
         created = await api.createBook({
@@ -71,35 +110,43 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
           isbn,
           pages: Number(pages) || 320,
           cover_url: coverUrl || '/covers/gatsby.jpg',
-          shelf_id: shelfId || shelves[0]?.id || null,
+          shelf_id: chosenShelfId || null,
           marginalia,
           source_name: isbn ? 'ISBN Physical Shelf' : 'Personal Library'
         });
       }
       onCreated(created);
-      setTitle('');
-      setAuthor('');
-      setIsbn('');
-      setMarginalia('');
-      setFile(null);
+      resetForm();
       onClose();
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Could not add book');
+      onNotify(errorText(err, 'Could not add book'));
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="w-full sm:max-w-[460px] bg-[#171614] border border-[#f4f1ea]/15 rounded-t-2xl sm:rounded-2xl p-5 shadow-2xl">
+    <div
+      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+      onMouseDown={(e) => {
+        // A press on the dimmed backdrop itself, not one that started inside the dialog.
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="add-book-title"
+        className="w-full sm:max-w-[460px] max-h-full overflow-y-auto bg-[#171614] border border-[#f4f1ea]/15 rounded-t-2xl sm:rounded-2xl p-5 shadow-2xl"
+      >
         <div className="flex items-center justify-between pb-3 mb-4 border-b border-[#f4f1ea]/10">
-          <h3 className="font-serif-editorial italic text-[22px] text-[#f4f1ea] m-0">
+          <h3 id="add-book-title" className="font-serif-editorial italic text-[22px] text-[#f4f1ea] m-0">
             Add to your shelf
           </h3>
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close"
             className="bg-transparent border-0 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer p-1"
           >
             <X size={18} />
@@ -110,6 +157,7 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
           <button
             type="button"
             onClick={() => setTab('isbn')}
+            aria-pressed={tab === 'isbn'}
             className={`flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-lg font-mono-editorial text-[10px] uppercase border cursor-pointer ${
               tab === 'isbn'
                 ? 'bg-[#e2729b]/15 border-[#e2729b] text-[#f4f1ea]'
@@ -121,6 +169,7 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
           <button
             type="button"
             onClick={() => setTab('upload')}
+            aria-pressed={tab === 'upload'}
             className={`flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-lg font-mono-editorial text-[10px] uppercase border cursor-pointer ${
               tab === 'upload'
                 ? 'bg-[#e2729b]/15 border-[#e2729b] text-[#f4f1ea]'
@@ -138,7 +187,17 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
                 type="text"
                 value={isbn}
                 onChange={(e) => setIsbn(e.target.value)}
+                onKeyDown={(e) => {
+                  // Enter in this box looks the number up; it does not submit a half-filled form.
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleLookupIsbn();
+                  }
+                }}
                 placeholder="13-digit ISBN (e.g. 9780140449266)"
+                aria-label="ISBN"
+                enterKeyHint="search"
+                maxLength={20}
                 className="flex-1 bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 font-mono-editorial text-[12px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
               />
               <button
@@ -154,7 +213,7 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
             <label className="block border border-dashed border-[#f4f1ea]/20 hover:border-[#e2729b] rounded-lg p-4 text-center cursor-pointer bg-[#12110f]">
               <input
                 type="file"
-                accept=".epub,.pdf"
+                accept=".epub,.pdf,application/epub+zip,application/pdf"
                 onChange={(e) => setFile(e.target.files?.[0] || null)}
                 className="hidden"
               />
@@ -169,6 +228,8 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="Book title"
+            aria-label="Book title"
+            maxLength={300}
             required={tab === 'isbn'}
             className="bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 text-[13px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
           />
@@ -179,11 +240,14 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
               value={author}
               onChange={(e) => setAuthor(e.target.value)}
               placeholder="Author"
+              aria-label="Author"
+              maxLength={200}
               className="bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 text-[12.5px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
             />
             <select
-              value={shelfId || shelves[0]?.id || ''}
+              value={chosenShelfId}
               onChange={(e) => setShelfId(e.target.value)}
+              aria-label="Shelf"
               className="bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 text-[12px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
             >
               {shelves.map((s) => (
@@ -200,6 +264,8 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
               value={marginalia}
               onChange={(e) => setMarginalia(e.target.value)}
               placeholder="Optional memory or marginalia note…"
+              aria-label="Marginalia note"
+              maxLength={4000}
               className="bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 font-serif-editorial italic text-[13.5px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
             />
           )}

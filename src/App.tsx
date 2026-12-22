@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
   Books,
@@ -15,6 +15,8 @@ import { LibraryView } from './views/LibraryView';
 import { DigView } from './views/DigView';
 import { SlipView } from './views/SlipView';
 import { DirectoriesView } from './views/DirectoriesView';
+import { errorText } from './format';
+import { VIEW_IDS } from './types';
 import type {
   AppSettings,
   Book,
@@ -25,8 +27,17 @@ import type {
   ViewId
 } from './types';
 
+/** The view named in the address bar (#/library), so a reload or the back button keeps your place. */
+function viewFromHash(): ViewId {
+  const name = window.location.hash.replace(/^#\/?/, '');
+  return (VIEW_IDS as readonly string[]).includes(name) ? (name as ViewId) : 'journal';
+}
+
+const isActiveJob = (job: QueueJob) =>
+  job.status === 'queued' || job.status === 'downloading' || job.status === 'processing';
+
 export const App: React.FC = () => {
-  const [view, setView] = useState<ViewId>('journal');
+  const [view, setView] = useState<ViewId>(viewFromHash);
   const [books, setBooks] = useState<Book[]>([]);
   const [shelves, setShelves] = useState<Shelf[]>([]);
   const [directories, setDirectories] = useState<DirectorySource[]>([]);
@@ -39,8 +50,7 @@ export const App: React.FC = () => {
     smtpPass: '',
     smtpFrom: '',
     cwaIngestDir: '',
-    autoSendKindle: 'false',
-    deliveryMode: 'cwa_ingest'
+    autoSendKindle: 'false'
   });
 
   const [activeBookId, setActiveBookId] = useState<string | null>(null);
@@ -49,12 +59,14 @@ export const App: React.FC = () => {
   const [addOpen, setAddOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
+  const toastTimer = useRef<number | undefined>(undefined);
   const notify = useCallback((msg: string) => {
+    window.clearTimeout(toastTimer.current);
     setToast(msg);
-    setTimeout(() => {
-      setToast((cur) => (cur === msg ? null : cur));
-    }, 3400);
+    // Longer messages (mostly errors) stay up long enough to be read.
+    toastTimer.current = window.setTimeout(() => setToast(null), Math.min(9000, Math.max(3400, msg.length * 70)));
   }, []);
+  useEffect(() => () => window.clearTimeout(toastTimer.current), []);
 
   const refreshAll = useCallback(async () => {
     const [b, s, d, q, cfg] = await Promise.all([
@@ -72,21 +84,66 @@ export const App: React.FC = () => {
     setActiveBookId((cur) => cur || b[0]?.id || null);
   }, []);
 
+  // First load. If the server is not up yet, say so once and keep trying.
   useEffect(() => {
-    refreshAll().catch(() => notify('Could not reach Folio server'));
+    let cancelled = false;
+    let retry: number | undefined;
+    let warned = false;
+    const load = async () => {
+      try {
+        await refreshAll();
+      } catch (err) {
+        if (cancelled) return;
+        if (!warned) notify(errorText(err, 'Could not reach the Folio server'));
+        warned = true;
+        retry = window.setTimeout(load, 5000);
+      }
+    };
+    load();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(retry);
+    };
   }, [refreshAll, notify]);
 
-  // Poll queue while any acquisition job is active
   useEffect(() => {
-    const hasActive = queue.some((j) => j.status === 'queued' || j.status === 'downloading' || j.status === 'processing');
-    if (!hasActive) return;
-    const t = setInterval(async () => {
-      const [q, b] = await Promise.all([api.getQueue(), api.getBooks()]);
-      setQueue(q);
-      setBooks(b);
-    }, 1800);
-    return () => clearInterval(t);
-  }, [queue]);
+    const onHashChange = () => setView(viewFromHash());
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  // While a download is running, refresh the ledger and the shelves. One request
+  // at a time: the next is scheduled only after the previous has answered.
+  const hasActiveJob = queue.some(isActiveJob);
+  useEffect(() => {
+    if (!hasActiveJob) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    const tick = async () => {
+      try {
+        const [q, b] = await Promise.all([api.getQueue(), api.getBooks()]);
+        if (cancelled) return;
+        setQueue(q);
+        setBooks(b);
+      } catch {
+        // The server may be restarting; try again on the next tick.
+      }
+      if (!cancelled) timer = window.setTimeout(tick, 1800);
+    };
+    timer = window.setTimeout(tick, 1800);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [hasActiveJob]);
+
+  // A shelf filter that points at a shelf which no longer exists falls back to everything.
+  useEffect(() => {
+    const isShelf = selectedShelfId !== 'all' && selectedShelfId !== 'kindle';
+    if (isShelf && shelves.length > 0 && !shelves.some((s) => s.id === selectedShelfId)) {
+      setSelectedShelfId('all');
+    }
+  }, [shelves, selectedShelfId]);
 
   const activeBook = books.find((b) => b.id === activeBookId) || books[0] || null;
 
@@ -97,28 +154,52 @@ export const App: React.FC = () => {
       setBooks((prev) => prev.map((b) => (b.id === book.id ? { ...b, kindle_status: 'sent' } : b)));
       notify(res.message);
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Kindle delivery failed');
+      notify(errorText(err, 'Kindle delivery failed'));
     } finally {
       setSendingId(null);
     }
   };
 
+  /** Resolves to true once the note is saved. */
   const handleUpdateMarginalia = async (book: Book, note: string) => {
-    const updated = await api.updateBook(book.id, { marginalia: note });
-    setBooks((prev) => prev.map((b) => (b.id === book.id ? updated : b)));
-    notify('Saved marginalia note');
+    try {
+      const updated = await api.updateBook(book.id, { marginalia: note });
+      setBooks((prev) => prev.map((b) => (b.id === book.id ? updated : b)));
+      notify('Saved marginalia note');
+      return true;
+    } catch (err) {
+      notify(errorText(err, 'Could not save the note'));
+      return false;
+    }
   };
 
-  const handleUpdateProgress = async (book: Book, progress: number) => {
+  // The slider moves the number at once; the server hears about it when the dragging pauses.
+  const progressTimers = useRef(new Map<string, number>());
+  const handleUpdateProgress = (book: Book, progress: number) => {
     setBooks((prev) => prev.map((b) => (b.id === book.id ? { ...b, reading_progress: progress } : b)));
-    await api.updateBook(book.id, { reading_progress: progress });
+    const timers = progressTimers.current;
+    window.clearTimeout(timers.get(book.id));
+    timers.set(
+      book.id,
+      window.setTimeout(() => {
+        timers.delete(book.id);
+        api.updateBook(book.id, { reading_progress: progress }).catch((err) => {
+          notify(errorText(err, 'Could not save reading progress'));
+        });
+      }, 350)
+    );
   };
 
   const handleMoveBookShelf = async (book: Book, shelfId: string) => {
-    const updated = await api.updateBook(book.id, { shelf_id: shelfId });
-    setBooks((prev) => prev.map((b) => (b.id === book.id ? updated : b)));
-    setShelves(await api.getShelves());
-    notify(`Moved “${book.title}” to ${updated.shelf_name || 'shelf'}`);
+    if (!shelfId || shelfId === book.shelf_id) return;
+    try {
+      const updated = await api.updateBook(book.id, { shelf_id: shelfId });
+      // The books left behind close the gap, so take the whole list again.
+      setBooks(await api.getBooks());
+      notify(`Moved “${book.title}” to ${updated.shelf_name || 'shelf'}`);
+    } catch (err) {
+      notify(errorText(err, 'Could not move that book'));
+    }
   };
 
   const handleReorderBook = async (book: Book, delta: -1 | 1) => {
@@ -128,28 +209,69 @@ export const App: React.FC = () => {
     const pos = sameShelf.findIndex((b) => b.id === book.id);
     const targetPos = pos + delta;
     if (pos < 0 || targetPos < 0 || targetPos >= sameShelf.length) return;
-    const neighbor = sameShelf[targetPos];
-    await Promise.all([
-      api.updateBook(book.id, { slot_index: neighbor.slot_index }),
-      api.updateBook(neighbor.id, { slot_index: book.slot_index })
-    ]);
-    setBooks(await api.getBooks());
+    try {
+      await api.reorderBook(book.id, delta);
+      setBooks(await api.getBooks());
+    } catch (err) {
+      notify(errorText(err, 'Could not move that book'));
+    }
   };
 
+  const handleDeleteBook = async (book: Book) => {
+    try {
+      await api.deleteBook(book.id);
+      setBooks(await api.getBooks());
+      notify(`Removed “${book.title}” from your shelves`);
+    } catch (err) {
+      notify(errorText(err, 'Could not remove that book'));
+    }
+  };
+
+  /** Resolves to true once the shelf exists. */
   const handleCreateShelf = async (name: string, room: string) => {
-    const created = await api.createShelf({ name, room });
-    setShelves((prev) => [...prev, created]);
-    setSelectedShelfId(created.id);
-    notify(`Created shelf “${created.name}”`);
+    try {
+      const created = await api.createShelf({ name, room });
+      setShelves((prev) => [...prev, created]);
+      setSelectedShelfId(created.id);
+      notify(`Created shelf “${created.name}”`);
+      return true;
+    } catch (err) {
+      notify(errorText(err, 'Could not create that shelf'));
+      return false;
+    }
   };
 
+  const handleDeleteShelf = async (shelf: Shelf) => {
+    try {
+      await api.deleteShelf(shelf.id);
+      setShelves(await api.getShelves());
+      setSelectedShelfId('all');
+      notify(`Removed shelf “${shelf.name}”`);
+    } catch (err) {
+      notify(errorText(err, 'Could not remove that shelf'));
+    }
+  };
+
+  /** Resolves to true once the request is in the queue. */
   const handleAcquire = async (item: SearchResult) => {
-    const job = await api.acquire(item);
-    setQueue((prev) => [job, ...prev]);
-    notify(`Fetching “${item.title}” from ${item.sourceName}`);
+    try {
+      const job = await api.acquire(item);
+      // Asking twice for a download that is still running returns the same job.
+      setQueue((prev) => [job, ...prev.filter((j) => j.id !== job.id)]);
+      notify(
+        /^(https?|local):/i.test(item.downloadUrl)
+          ? `Fetching “${item.title}” from ${item.sourceName}`
+          : `Adding “${item.title}” to your shelf`
+      );
+      return true;
+    } catch (err) {
+      notify(errorText(err, 'Could not start that request'));
+      return false;
+    }
   };
 
   const goToView = (v: ViewId) => {
+    if (viewFromHash() !== v) window.location.hash = `/${v}`;
     setView(v);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -170,7 +292,7 @@ export const App: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-[#171614] text-[#f4f1ea]">
-      {/* Mobile Sticky Header (< 720px) */}
+      {/* Mobile Sticky Header (below 768px) */}
       <header className="md:hidden sticky top-0 z-40 flex items-center justify-between px-4 py-3 bg-[#171614]/90 backdrop-blur-md border-b border-[#f4f1ea]/10">
         <div className="flex items-center gap-2 font-semibold text-[15px] tracking-[-0.025em]">
           <span className="w-5 h-5 rounded-[4px] bg-[#f4f1ea] text-[#12110f] grid place-items-center">
@@ -205,13 +327,14 @@ export const App: React.FC = () => {
                 type="button"
                 onClick={() => setAddOpen(true)}
                 title="Add book by ISBN or upload EPUB"
+                aria-label="Add book by ISBN or upload EPUB"
                 className="w-6 h-6 rounded-md bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/10 text-[#c9c4ba] grid place-items-center cursor-pointer"
               >
                 <Plus size={13} />
               </button>
             </div>
 
-            <nav className="flex flex-col gap-0.5">
+            <nav aria-label="Primary navigation" className="flex flex-col gap-0.5">
               {navItems.map((item) => {
                 const active = view === item.id;
                 return (
@@ -219,6 +342,7 @@ export const App: React.FC = () => {
                     key={item.id}
                     type="button"
                     onClick={() => goToView(item.id)}
+                    aria-current={active ? 'page' : undefined}
                     className={`flex items-center gap-2.5 px-2.5 py-2 rounded-[7px] text-[13px] border-0 cursor-pointer text-left transition-colors ${
                       active
                         ? 'bg-[#1e1d1b] text-[#f4f1ea] font-medium'
@@ -354,7 +478,9 @@ export const App: React.FC = () => {
               onSendKindle={handleSendKindle}
               onMoveBookShelf={handleMoveBookShelf}
               onReorderBook={handleReorderBook}
+              onDeleteBook={handleDeleteBook}
               onCreateShelf={handleCreateShelf}
+              onDeleteShelf={handleDeleteShelf}
               sendingId={sendingId}
             />
           )}
@@ -390,7 +516,7 @@ export const App: React.FC = () => {
         </main>
       </div>
 
-      {/* Mobile Fixed Bottom Navigation (< 720px) */}
+      {/* Mobile Fixed Bottom Navigation (below 768px) */}
       <nav
         aria-label="Primary navigation"
         className="md:hidden fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 bg-[#12110f]/95 backdrop-blur-md border-t border-[#f4f1ea]/10 pt-2 pb-[calc(10px+env(safe-area-inset-bottom,0px))] px-1"
@@ -402,6 +528,7 @@ export const App: React.FC = () => {
               key={item.id}
               type="button"
               onClick={() => goToView(item.id)}
+              aria-current={active ? 'page' : undefined}
               className={`bg-transparent border-0 flex flex-col items-center gap-1 font-mono-editorial text-[8.5px] tracking-[0.03em] cursor-pointer ${
                 active ? 'text-[#f4f1ea]' : 'text-[#6f6a62]'
               }`}
@@ -419,17 +546,25 @@ export const App: React.FC = () => {
         shelves={shelves}
         onClose={() => setAddOpen(false)}
         onCreated={async (created) => {
-          setBooks(await api.getBooks());
-          setShelves(await api.getShelves());
           setActiveBookId(created.id);
           notify(`Shelved “${created.title}”`);
+          try {
+            setBooks(await api.getBooks());
+          } catch {
+            // The book is saved; the list catches up on the next refresh.
+            setBooks((prev) => (prev.some((b) => b.id === created.id) ? prev : [...prev, created]));
+          }
         }}
         onNotify={notify}
       />
 
-      {/* Quiet Editorial Toast */}
+      {/* Quiet Editorial Toast. It never takes a tap: buttons underneath it (Save, bottom nav) stay usable. */}
       {toast && (
-        <div className="fixed bottom-20 md:bottom-6 right-4 z-50 max-w-[320px] bg-[#f3efe8] text-[#171614] px-3.5 py-2.5 rounded-lg shadow-2xl font-mono-editorial text-[10.5px] border border-[#171614]/15">
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed bottom-20 md:bottom-6 right-4 z-50 max-w-[320px] bg-[#f3efe8] text-[#171614] px-3.5 py-2.5 rounded-lg shadow-2xl font-mono-editorial text-[10.5px] border border-[#171614]/15"
+        >
           {toast}
         </div>
       )}

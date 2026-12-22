@@ -6,16 +6,16 @@ import type { Book } from '../types';
 interface SlipViewProps {
   book: Book | null;
   onSendKindle: (book: Book) => Promise<void>;
-  onUpdateProgress: (book: Book, progress: number) => Promise<void>;
+  onUpdateProgress: (book: Book, progress: number) => void;
   sendingId: string | null;
 }
 
 const STEPS = [
   {
     num: '01',
-    label: 'Scan an ISBN or search public directories',
+    label: 'Look up an ISBN or search public directories',
     detail:
-      'Point your phone camera at any physical spine or search Standard Ebooks, Project Gutenberg, OpenLibrary, and custom OPDS catalogs out of the box.'
+      'Type the ISBN from the back of any physical book, or search Standard Ebooks, Project Gutenberg, OpenLibrary, and custom OPDS catalogs out of the box.'
   },
   {
     num: '02',
@@ -75,6 +75,7 @@ export const SlipView: React.FC<SlipViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setActiveStep(i)}
+                    aria-expanded={on}
                     className={`bg-transparent border-0 text-left cursor-pointer flex items-baseline gap-3 transition-colors ${
                       on ? 'text-[#f4f1ea]' : 'text-[#6f6a62] hover:text-[#c9c4ba]'
                     }`}
@@ -141,6 +142,7 @@ export const SlipView: React.FC<SlipViewProps> = ({
                 max={100}
                 value={book.reading_progress}
                 onChange={(e) => onUpdateProgress(book, Number(e.target.value))}
+                aria-label="Reading progress"
                 className="flex-1 accent-[#e2729b] cursor-pointer"
               />
               <span className="font-mono-editorial text-[11px] text-[#f4f1ea] w-9 text-right">

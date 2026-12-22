@@ -1,0 +1,683 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import Fastify from 'fastify';
+import multipart from '@fastify/multipart';
+import fastifyStatic from '@fastify/static';
+import {
+  COVER_CACHE_DIR,
+  CWA_INGEST_DIR,
+  EPUB_DIR,
+  ROOT_DIR,
+  SETTING_KEYS,
+  db,
+  effectiveCwaIngestDir,
+  getBook,
+  getBookRow,
+  getSettingsMap,
+  insertBook,
+  internalSecret,
+  listBooks,
+  moveBookToPosition,
+  newId,
+  nextSlotIndex,
+  normalizeSlots,
+  resolveBookFile,
+  setSettingsMap,
+  shelfExists,
+  transaction
+} from './db.mjs';
+import {
+  USER_DIRECTORY_KINDS,
+  clearSearchCache,
+  lookupIsbn,
+  searchDirectory,
+  testDirectoryConnection,
+  validateDirectoryLocation
+} from './directories.mjs';
+import { cacheCover, enqueueAcquisition, fetchOfferedCover, removeStaleDownloads, sniffBookFile } from './acquire.mjs';
+import { parseAllowedOrigins, registerSecurity } from './auth.mjs';
+import { UserError, errorMessage } from './errors.mjs';
+import { deliverBookToKindle, safeFileBase } from './kindle.mjs';
+
+const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
+const SECRET_MASK = '••••••••';
+const DEFAULT_COVER = '/covers/gatsby.jpg';
+const DEFAULT_UPLOAD_COVER = '/covers/dalloway.jpg';
+const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
+const LOCAL_COVER = /^\/(covers|data\/covers)\/[A-Za-z0-9._-]+$/;
+const KINDLE_STATUSES = ['none', 'ready', 'sent'];
+
+// ── Input helpers ──
+
+function bodyOf(req) {
+  const body = req.body;
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    throw new UserError('Send a JSON object.', 400);
+  }
+  return body;
+}
+
+/** A trimmed string no longer than max. Throws when the value is not text at all. */
+function text(value, max, label) {
+  if (value === undefined || value === null) return '';
+  if (typeof value !== 'string' && typeof value !== 'number') {
+    throw new UserError(`${label} must be text.`, 400);
+  }
+  return String(value).trim().slice(0, max);
+}
+
+function wholeNumber(value, min, max, label) {
+  const n = Number(value);
+  if (typeof value === 'boolean' || value === '' || value === null || !Number.isFinite(n)) {
+    throw new UserError(`${label} must be a number.`, 400);
+  }
+  return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+function hexColor(value, label) {
+  if (typeof value !== 'string' || !HEX_COLOR.test(value)) {
+    throw new UserError(`${label} must be a colour like #7d1d1c.`, 400);
+  }
+  return value.toLowerCase();
+}
+
+/** '' for no cover, a local cover path, or an http(s) URL to be cached. Throws on anything else. */
+function coverReference(value) {
+  const ref = text(value, 2000, 'Cover');
+  if (!ref) return '';
+  if (LOCAL_COVER.test(ref) || /^https?:\/\/\S+$/i.test(ref)) return ref;
+  throw new UserError('Cover must be an http(s) image URL.', 400);
+}
+
+function existingShelf(value) {
+  if (typeof value !== 'string' || !shelfExists(value)) throw new UserError('That shelf does not exist.', 400);
+  return value;
+}
+
+function isBlank(value) {
+  return value === undefined || value === null || value === '';
+}
+
+// ── Output helpers ──
+
+function publicDirectory(row) {
+  return row && { ...row, api_key: row.api_key ? SECRET_MASK : '', password: row.password ? SECRET_MASK : '' };
+}
+
+function publicSettings() {
+  const settings = getSettingsMap();
+  return {
+    ...settings,
+    cwaIngestDir: effectiveCwaIngestDir(settings),
+    smtpPass: settings.smtpPass ? SECRET_MASK : ''
+  };
+}
+
+/**
+ * Content-Disposition with a plain-ASCII name for old clients (accents are
+ * folded: "Čapek" becomes "Capek") and the real name for modern browsers.
+ */
+function attachmentHeader(fileName) {
+  const ext = path.extname(fileName);
+  const asciiBase = fileName
+    .slice(0, fileName.length - ext.length)
+    .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
+    .replace(/[^\x20-\x7e]/g, '')
+    .replace(/["\\]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const encoded = encodeURIComponent(fileName).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `attachment; filename="${asciiBase || 'book'}${ext}"; filename*=UTF-8''${encoded}`;
+}
+
+/**
+ * A title for an upload that came without one: "field_guide-to_moss.pdf" reads
+ * as "field guide to moss", while "Jane Austen - Emma.epub" keeps its dash.
+ */
+function titleFromFileName(fileName) {
+  return fileName
+    .replace(/\.(epub|pdf)$/i, '')
+    .replace(/(?<=[^\s_-])[_-]+(?=[^\s_-])/g, ' ')
+    .replace(/[\s_]+/g, ' ')
+    .replace(/^[\s-]+|[\s-]+$/g, '')
+    .slice(0, 300);
+}
+
+/**
+ * Builds the Fastify app.
+ *
+ * options:
+ *   distDir         folder holding the built front end (default: dist/ next to server/)
+ *   auth            { username, password }; an empty password leaves sign-in off
+ *   allowedOrigins  a Set of extra origins whose pages may send writes (reverse proxies)
+ *   logLevel        pino level, or 'silent'
+ */
+export async function buildApp(options = {}) {
+  const {
+    distDir = path.join(ROOT_DIR, 'dist'),
+    auth = { username: process.env.FOLIO_USER || 'folio', password: process.env.FOLIO_PASSWORD || '' },
+    allowedOrigins = parseAllowedOrigins(process.env.FOLIO_ALLOWED_ORIGINS),
+    logLevel = process.env.LOG_LEVEL || 'warn'
+  } = options;
+
+  const app = Fastify({ logger: logLevel === 'silent' ? false : { level: logLevel } });
+  const { authEnabled } = registerSecurity(app, {
+    username: auth.username || 'folio',
+    password: auth.password || '',
+    sessionSecret: auth.password ? internalSecret('session') : '',
+    allowedOrigins
+  });
+  app.decorate('authEnabled', authEnabled);
+
+  // A JSON content type on a request that has no body (older builds of the
+  // front end sent that on every DELETE) is a request without a body, not an error.
+  app.addHook('onRequest', async (req) => {
+    if (!String(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) return;
+    const length = req.headers['content-length'];
+    if (req.headers['transfer-encoding'] === undefined && (length === undefined || length === '0')) {
+      delete req.headers['content-type'];
+    }
+  });
+
+  removeStaleDownloads();
+
+  await app.register(multipart, {
+    limits: { fileSize: MAX_UPLOAD_BYTES, files: 1, fields: 10, fieldSize: 20 * 1024 }
+  });
+
+  await app.register(fastifyStatic, {
+    root: COVER_CACHE_DIR,
+    prefix: '/data/covers/',
+    decorateReply: false
+  });
+
+  const hasFrontEnd = fs.existsSync(path.join(distDir, 'index.html'));
+  if (hasFrontEnd) {
+    await app.register(fastifyStatic, {
+      root: distDir,
+      prefix: '/',
+      setHeaders(reply, filePath) {
+        // Vite fingerprints everything under /assets, so those never change.
+        if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+          reply.header('Cache-Control', 'public, max-age=31536000, immutable');
+        } else if (filePath.endsWith('.html')) {
+          reply.header('Cache-Control', 'no-cache');
+        }
+      }
+    });
+  }
+
+  app.setErrorHandler((err, req, reply) => {
+    if (err instanceof UserError) {
+      return reply.code(err.statusCode).send({ error: err.message });
+    }
+    if (err?.code === 'FST_REQ_FILE_TOO_LARGE') {
+      return reply.code(413).send({ error: 'That file is larger than the 100 MB upload limit.' });
+    }
+    const status = Number(err?.statusCode);
+    if (status >= 400 && status < 500) {
+      return reply.code(status).send({ error: errorMessage(err) });
+    }
+    req.log.error({ err }, 'request failed');
+    return reply.code(500).send({ error: 'Something went wrong on the Folio server.' });
+  });
+
+  // ── Health ──
+  app.get('/api/health', async () => {
+    const settings = getSettingsMap();
+    return {
+      ok: true,
+      books: db.prepare('SELECT COUNT(*) as c FROM books').get().c,
+      activeDirectories: db.prepare('SELECT COUNT(*) as c FROM directories WHERE enabled = 1').get().c,
+      smtpConfigured: Boolean(settings.smtpHost && settings.kindleEmail)
+    };
+  });
+
+  // ── Shelves ──
+  app.get('/api/shelves', async () => {
+    return db.prepare(`
+      SELECT s.*, (SELECT COUNT(*) FROM books b WHERE b.shelf_id = s.id) as book_count
+      FROM shelves s
+      ORDER BY s.sort_order ASC, s.created_at ASC
+    `).all();
+  });
+
+  app.post('/api/shelves', async (req) => {
+    const body = bodyOf(req);
+    const name = text(body.name, 80, 'Shelf name');
+    if (!name) throw new UserError('Shelf name is required', 400);
+    const room = text(body.room, 80, 'Room') || name;
+    const color = isBlank(body.color) ? '#e2729b' : hexColor(body.color, 'Shelf colour');
+    const id = newId('shelf', 4);
+    const maxOrder = db.prepare('SELECT COALESCE(MAX(sort_order), 0) as m FROM shelves').get().m;
+    db.prepare('INSERT INTO shelves (id, name, room, color, sort_order) VALUES (?, ?, ?, ?, ?)')
+      .run(id, name, room, color, maxOrder + 1);
+    return db.prepare('SELECT *, 0 as book_count FROM shelves WHERE id = ?').get(id);
+  });
+
+  // Only an empty shelf can go, and never the last one: every book sits on a
+  // shelf, and the Library view has nowhere to show a book that does not.
+  app.delete('/api/shelves/:id', async (req) => {
+    if (!shelfExists(req.params.id)) throw new UserError('Shelf not found', 404);
+    const held = db.prepare('SELECT COUNT(*) AS c FROM books WHERE shelf_id = ?').get(req.params.id).c;
+    if (held > 0) {
+      throw new UserError(`Move or remove the ${held} ${held === 1 ? 'book' : 'books'} on this shelf first.`, 409);
+    }
+    if (db.prepare('SELECT COUNT(*) AS c FROM shelves').get().c <= 1) {
+      throw new UserError('Folio needs at least one shelf. Add another before removing this one.', 409);
+    }
+    db.prepare('DELETE FROM shelves WHERE id = ?').run(req.params.id);
+    return { ok: true };
+  });
+
+  // ── Books ──
+  app.get('/api/books', async () => listBooks());
+
+  app.post('/api/books', async (req) => {
+    const b = bodyOf(req);
+    const title = text(b.title, 300, 'Title');
+    if (!title) throw new UserError('Title is required', 400);
+    const cover = coverReference(b.cover_url);
+
+    const id = newId('bk');
+    const localCover = cover ? await cacheCover(cover, id) : '';
+    insertBook({
+      id,
+      title,
+      author: text(b.author, 200, 'Author'),
+      year: text(b.year, 12, 'Year'),
+      isbn: text(b.isbn, 20, 'ISBN').replace(/[^0-9Xx-]/g, ''),
+      pages: isBlank(b.pages) ? 300 : wholeNumber(b.pages, 1, 20000, 'Pages'),
+      shelf_id: isBlank(b.shelf_id) ? undefined : existingShelf(b.shelf_id),
+      cover_url: localCover || DEFAULT_COVER,
+      spine_color: isBlank(b.spine_color) ? '' : hexColor(b.spine_color, 'Spine colour'),
+      spine_dark: isBlank(b.spine_dark) ? '' : hexColor(b.spine_dark, 'Spine colour'),
+      source_name: text(b.source_name, 80, 'Source'),
+      marginalia: text(b.marginalia, 4000, 'Marginalia'),
+      reading_progress: isBlank(b.reading_progress) ? 0 : wholeNumber(b.reading_progress, 0, 100, 'Reading progress'),
+      edition_label: text(b.edition_label, 80, 'Edition')
+    });
+    return getBook(id);
+  });
+
+  app.patch('/api/books/:id', async (req) => {
+    const existing = getBookRow(req.params.id);
+    if (!existing) throw new UserError('Book not found', 404);
+    const p = bodyOf(req);
+    const changes = {};
+
+    if ('title' in p) {
+      changes.title = text(p.title, 300, 'Title');
+      if (!changes.title) throw new UserError('Title is required', 400);
+    }
+    if ('author' in p) changes.author = text(p.author, 200, 'Author') || 'Unknown Author';
+    if ('year' in p) changes.year = text(p.year, 12, 'Year');
+    if ('isbn' in p) changes.isbn = text(p.isbn, 20, 'ISBN').replace(/[^0-9Xx-]/g, '');
+    if ('pages' in p) changes.pages = wholeNumber(p.pages, 1, 20000, 'Pages');
+    if ('spine_color' in p) changes.spine_color = hexColor(p.spine_color, 'Spine colour');
+    if ('spine_dark' in p) changes.spine_dark = hexColor(p.spine_dark, 'Spine colour');
+    if ('marginalia' in p) changes.marginalia = text(p.marginalia, 4000, 'Marginalia');
+    if ('edition_label' in p) changes.edition_label = text(p.edition_label, 80, 'Edition') || 'Hardcover';
+    if ('reading_progress' in p) changes.reading_progress = wholeNumber(p.reading_progress, 0, 100, 'Reading progress');
+    if ('kindle_status' in p) {
+      if (!KINDLE_STATUSES.includes(p.kindle_status)) throw new UserError('Unknown Kindle status.', 400);
+      changes.kindle_status = p.kindle_status;
+    }
+    if ('cover_url' in p) {
+      // Blank resets to the stock cover. An image that cannot be fetched leaves the current cover alone.
+      const cover = coverReference(p.cover_url);
+      changes.cover_url = cover ? (await cacheCover(cover, existing.id)) || existing.cover_url : DEFAULT_COVER;
+    }
+
+    const movesShelf = 'shelf_id' in p;
+    const newShelf = movesShelf ? existingShelf(p.shelf_id) : existing.shelf_id;
+    const position = 'slot_index' in p ? wholeNumber(p.slot_index, 0, 100000, 'Slot') : null;
+
+    transaction(() => {
+      const keys = Object.keys(changes);
+      if (keys.length > 0) {
+        db.prepare(`UPDATE books SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`)
+          .run(...keys.map((k) => changes[k]), existing.id);
+      }
+      if (movesShelf && newShelf !== existing.shelf_id) {
+        // A book that changes shelf goes to the end of its new shelf.
+        db.prepare('UPDATE books SET shelf_id = ?, slot_index = ? WHERE id = ?')
+          .run(newShelf, nextSlotIndex(newShelf), existing.id);
+        normalizeSlots(existing.shelf_id);
+      }
+    });
+    if (position !== null) moveBookToPosition(existing.id, position);
+
+    return getBook(existing.id);
+  });
+
+  // Move a book along its shelf: { delta: -1 | 1 } or { position: n }.
+  app.post('/api/books/:id/reorder', async (req) => {
+    const existing = getBookRow(req.params.id);
+    if (!existing) throw new UserError('Book not found', 404);
+    const body = bodyOf(req);
+    let position;
+    if ('position' in body) {
+      position = wholeNumber(body.position, 0, 100000, 'Position');
+    } else if ('delta' in body) {
+      const delta = wholeNumber(body.delta, -100000, 100000, 'Delta');
+      const order = transaction(() => normalizeSlots(existing.shelf_id));
+      position = order.indexOf(existing.id) + delta;
+    } else {
+      throw new UserError('Send either delta or position.', 400);
+    }
+    moveBookToPosition(existing.id, position);
+    return getBook(existing.id);
+  });
+
+  app.delete('/api/books/:id', async (req) => {
+    const existing = getBookRow(req.params.id);
+    if (!existing) throw new UserError('Book not found', 404);
+    const file = resolveBookFile(existing);
+    transaction(() => {
+      db.prepare('DELETE FROM books WHERE id = ?').run(existing.id);
+      normalizeSlots(existing.shelf_id);
+    });
+    if (file) fs.rmSync(file, { force: true });
+    if (existing.cover_url.startsWith('/data/covers/')) {
+      const stillUsed = db.prepare('SELECT 1 FROM books WHERE cover_url = ? LIMIT 1').get(existing.cover_url);
+      if (!stillUsed) fs.rmSync(path.join(COVER_CACHE_DIR, path.basename(existing.cover_url)), { force: true });
+    }
+    return { ok: true };
+  });
+
+  // Upload an EPUB or PDF straight from a phone or desktop
+  app.post('/api/books/upload', async (req) => {
+    if (!req.isMultipart()) throw new UserError('Send the file as multipart form data.', 400);
+    const id = newId('bk');
+    const partPath = path.join(EPUB_DIR, `${id}.part`);
+    const fields = {};
+    let originalName = '';
+    let received = false;
+
+    try {
+      // Read every part, so text fields count wherever they sit relative to the file.
+      for await (const part of req.parts()) {
+        if (part.type === 'file') {
+          if (received) {
+            part.file.resume();
+            continue;
+          }
+          received = true;
+          originalName = path.win32.basename(part.filename || '');
+          await pipeline(part.file, fs.createWriteStream(partPath));
+          if (part.file.truncated) {
+            throw new UserError('That file is larger than the 100 MB upload limit.', 413);
+          }
+        } else if (typeof part.value === 'string') {
+          fields[part.fieldname] = part.value;
+        }
+      }
+      if (!received) throw new UserError('Choose an .epub or .pdf file to upload.', 400);
+
+      const kind = sniffBookFile(partPath);
+      if (kind !== 'epub' && kind !== 'pdf') {
+        throw new UserError('That file is not an EPUB or a PDF.', 415);
+      }
+      const shelfId = isBlank(fields.shelf_id) ? undefined : existingShelf(fields.shelf_id);
+      const title = text(fields.title, 300, 'Title') || titleFromFileName(originalName) || 'Untitled upload';
+
+      const finalPath = path.join(EPUB_DIR, `${id}.${kind}`);
+      fs.renameSync(partPath, finalPath);
+      insertBook({
+        id,
+        title,
+        author: text(fields.author, 200, 'Author') || 'Uploaded Edition',
+        pages: 320,
+        shelf_id: shelfId,
+        cover_url: DEFAULT_UPLOAD_COVER,
+        epub_path: path.basename(finalPath),
+        file_size_bytes: fs.statSync(finalPath).size,
+        source_name: kind === 'pdf' ? 'Uploaded PDF' : 'Uploaded EPUB',
+        kindle_status: 'ready',
+        edition_label: kind === 'pdf' ? 'Digital PDF' : 'Digital EPUB'
+      });
+      return getBook(id);
+    } catch (err) {
+      fs.rmSync(partPath, { force: true });
+      if (!getBookRow(id)) {
+        fs.rmSync(path.join(EPUB_DIR, `${id}.epub`), { force: true });
+        fs.rmSync(path.join(EPUB_DIR, `${id}.pdf`), { force: true });
+      }
+      throw err;
+    }
+  });
+
+  app.get('/api/books/:id/download', async (req, reply) => {
+    const book = getBookRow(req.params.id);
+    const file = resolveBookFile(book);
+    if (!file) throw new UserError('No local EPUB stored for this book yet', 404);
+    const ext = path.extname(file).toLowerCase();
+    reply.header('Content-Disposition', attachmentHeader(`${safeFileBase(book.title)}${ext}`));
+    reply.header('Content-Type', ext === '.pdf' ? 'application/pdf' : 'application/epub+zip');
+    reply.header('Content-Length', fs.statSync(file).size);
+    return reply.send(fs.createReadStream(file));
+  });
+
+  app.post('/api/books/:id/send-kindle', async (req) => {
+    const book = getBookRow(req.params.id);
+    if (!book) throw new UserError('Book not found', 404);
+    const result = await deliverBookToKindle(book);
+    db.prepare("UPDATE books SET kindle_status = 'sent' WHERE id = ?").run(book.id);
+    return { ok: true, ...result };
+  });
+
+  // ── ISBN lookup ──
+  app.get('/api/isbn/:isbn', async (req) => {
+    const found = await lookupIsbn(req.params.isbn);
+    if (!found) throw new UserError('No book matched that ISBN on OpenLibrary', 404);
+    return found;
+  });
+
+  // ── Directories (built-in + custom OPDS / folders / Shelfmark / Readarr) ──
+  app.get('/api/directories', async () => {
+    return db.prepare('SELECT * FROM directories ORDER BY built_in DESC, created_at ASC').all().map(publicDirectory);
+  });
+
+  app.post('/api/directories', async (req) => {
+    const body = bodyOf(req);
+    const name = text(body.name, 80, 'Directory name');
+    const kind = text(body.kind, 40, 'Directory kind');
+    if (!name || !kind) throw new UserError('Directory name and kind are required', 400);
+    if (!USER_DIRECTORY_KINDS.includes(kind)) throw new UserError('That kind of directory cannot be added.', 400);
+    const url = validateDirectoryLocation(kind, body.url);
+
+    const id = newId('dir', 4);
+    db.prepare(`
+      INSERT INTO directories (id, name, kind, url, api_key, username, password, enabled, built_in, description)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, ?)
+    `).run(
+      id,
+      name,
+      kind,
+      url,
+      text(body.api_key, 500, 'API key'),
+      text(body.username, 200, 'Username'),
+      isBlank(body.password) ? '' : String(body.password).slice(0, 500),
+      text(body.description, 300, 'Description')
+    );
+    clearSearchCache();
+    return publicDirectory(db.prepare('SELECT * FROM directories WHERE id = ?').get(id));
+  });
+
+  app.patch('/api/directories/:id', async (req) => {
+    const existing = db.prepare('SELECT * FROM directories WHERE id = ?').get(req.params.id);
+    if (!existing) throw new UserError('Directory not found', 404);
+    const p = bodyOf(req);
+    const changes = {};
+
+    if ('enabled' in p) changes.enabled = p.enabled && p.enabled !== '0' && p.enabled !== 'false' ? 1 : 0;
+
+    // Built-in sources can be paused, nothing more.
+    if (!existing.built_in) {
+      if ('name' in p) {
+        changes.name = text(p.name, 80, 'Directory name');
+        if (!changes.name) throw new UserError('Directory name is required', 400);
+      }
+      if ('url' in p) changes.url = validateDirectoryLocation(existing.kind, p.url);
+      if ('username' in p) changes.username = text(p.username, 200, 'Username');
+      if ('description' in p) changes.description = text(p.description, 300, 'Description');
+      // The masked placeholder means "unchanged".
+      if ('api_key' in p && p.api_key !== SECRET_MASK) changes.api_key = text(p.api_key, 500, 'API key');
+      if ('password' in p && p.password !== SECRET_MASK) {
+        changes.password = isBlank(p.password) ? '' : String(p.password).slice(0, 500);
+      }
+    }
+
+    const keys = Object.keys(changes);
+    if (keys.length > 0) {
+      db.prepare(`UPDATE directories SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`)
+        .run(...keys.map((k) => changes[k]), existing.id);
+      clearSearchCache();
+    }
+    return publicDirectory(db.prepare('SELECT * FROM directories WHERE id = ?').get(existing.id));
+  });
+
+  app.delete('/api/directories/:id', async (req) => {
+    const existing = db.prepare('SELECT * FROM directories WHERE id = ?').get(req.params.id);
+    if (!existing) throw new UserError('Directory not found', 404);
+    if (existing.built_in) throw new UserError('Disable built-in directories instead of deleting them', 400);
+    db.prepare('DELETE FROM directories WHERE id = ?').run(existing.id);
+    clearSearchCache();
+    return { ok: true };
+  });
+
+  app.post('/api/directories/:id/test', async (req) => {
+    const dir = db.prepare('SELECT * FROM directories WHERE id = ?').get(req.params.id);
+    if (!dir) throw new UserError('Directory not found', 404);
+    return testDirectoryConnection(dir);
+  });
+
+  // ── Unified multi-directory search ──
+  app.get('/api/search', async (req) => {
+    const query = String(req.query?.q ?? '').trim().slice(0, 200);
+    const sourceFilter = String(req.query?.source ?? 'all');
+
+    const dirs =
+      sourceFilter === 'all'
+        ? db.prepare('SELECT * FROM directories WHERE enabled = 1 ORDER BY built_in DESC, created_at ASC').all()
+        : db.prepare('SELECT * FROM directories WHERE id = ? AND enabled = 1').all(sourceFilter);
+
+    const settled = await Promise.all(
+      dirs.map(async (dir) => {
+        try {
+          const items = await searchDirectory(dir, query);
+          return { sourceId: dir.id, sourceName: dir.name, ok: true, error: null, items };
+        } catch (err) {
+          return {
+            sourceId: dir.id,
+            sourceName: dir.name,
+            ok: false,
+            error: errorMessage(err).slice(0, 160),
+            items: []
+          };
+        }
+      })
+    );
+
+    // Deal the sources out in turn so that no single catalog fills the first screen.
+    const results = [];
+    const longest = Math.max(0, ...settled.map((s) => s.items.length));
+    for (let i = 0; i < longest; i++) {
+      for (const source of settled) {
+        if (i < source.items.length) results.push(source.items[i]);
+      }
+    }
+
+    const sources = settled.map(({ sourceId, sourceName, ok, error, items }) => ({
+      sourceId,
+      sourceName,
+      ok,
+      count: items.length,
+      error
+    }));
+
+    return { query, results, sources };
+  });
+
+  // Artwork for a search result, fetched here so the page never has to ask the
+  // catalog itself. Only links that a search handed out are fetched.
+  app.get('/api/search/cover', async (req, reply) => {
+    const image = await fetchOfferedCover(typeof req.query?.url === 'string' ? req.query.url : '');
+    reply.header('Content-Type', image.type);
+    reply.header('Cache-Control', 'private, max-age=86400');
+    return reply.send(image.body);
+  });
+
+  // ── Acquisition queue ──
+  app.get('/api/queue', async () => {
+    return db.prepare('SELECT * FROM queue_jobs ORDER BY created_at DESC, rowid DESC LIMIT 40').all();
+  });
+
+  app.post('/api/acquire', async (req) => enqueueAcquisition(req.body));
+
+  // ── Settings ──
+  app.get('/api/settings', async () => publicSettings());
+
+  app.put('/api/settings', async (req) => {
+    const body = bodyOf(req);
+    const patch = {};
+
+    for (const key of SETTING_KEYS) {
+      if (!(key in body)) continue;
+      const value = body[key];
+      if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') {
+        throw new UserError(`${key} must be text.`, 400);
+      }
+      patch[key] = key === 'smtpPass' ? String(value) : String(value).trim();
+    }
+
+    if (patch.smtpPass === SECRET_MASK) delete patch.smtpPass;
+    if (patch.kindleEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(patch.kindleEmail)) {
+      throw new UserError('That Kindle address does not look like an email address.', 400);
+    }
+    if ('smtpHost' in patch && /[\s/]/.test(patch.smtpHost)) {
+      throw new UserError('SMTP host should be a server name such as smtp.gmail.com.', 400);
+    }
+    if ('smtpPort' in patch) {
+      const port = patch.smtpPort === '' ? 587 : Number(patch.smtpPort);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        throw new UserError('SMTP port must be a number between 1 and 65535.', 400);
+      }
+      patch.smtpPort = String(port);
+    }
+    if ('autoSendKindle' in patch) {
+      patch.autoSendKindle = patch.autoSendKindle === 'true' ? 'true' : 'false';
+    }
+    if ('cwaIngestDir' in patch && patch.cwaIngestDir) {
+      if (patch.cwaIngestDir.includes('\0') || !path.isAbsolute(patch.cwaIngestDir)) {
+        throw new UserError('The ingest folder must be a full path on the server.', 400);
+      }
+      // Saving the default back stores nothing, so the folder keeps following CWA_INGEST_DIR.
+      if (path.resolve(patch.cwaIngestDir) === CWA_INGEST_DIR) patch.cwaIngestDir = '';
+    }
+
+    setSettingsMap(patch);
+    return publicSettings();
+  });
+
+  // ── Everything else: the single-page app, or a plain 404 ──
+  app.setNotFoundHandler((req, reply) => {
+    const pathname = req.url.split('?')[0];
+    if (pathname.startsWith('/api/')) {
+      return reply.code(404).send({ error: 'API route not found' });
+    }
+    // Only page navigations fall back to the app shell. A missing script or
+    // image stays a 404 instead of answering with HTML.
+    const isPage = req.method === 'GET' && !path.extname(pathname) && !pathname.startsWith('/data/');
+    if (!isPage) return reply.code(404).type('text/plain').send('Not found');
+    if (!hasFrontEnd) {
+      return reply.code(503).type('text/plain').send('Folio has not been built yet. Run "npm run build" first.');
+    }
+    return reply.header('Cache-Control', 'no-cache').sendFile('index.html');
+  });
+
+  return app;
+}

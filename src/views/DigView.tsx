@@ -1,16 +1,22 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Barcode, Plus, SlidersHorizontal } from '@phosphor-icons/react';
 import { api } from '../api';
 import { Book3D } from '../components/Book3D';
+import { errorText } from '../format';
 import type { DirectorySource, QueueJob, SearchResult, SearchSourceStatus } from '../types';
 
 interface DigViewProps {
   directories: DirectorySource[];
   queue: QueueJob[];
-  onAcquire: (item: SearchResult) => Promise<void>;
+  /** Resolves to true once the request is in the queue. */
+  onAcquire: (item: SearchResult) => Promise<boolean>;
   onOpenDirectories: () => void;
   onOpenScanner: () => void;
 }
+
+/** Folio downloads http(s) links and copies local files; anything else is shelved as a catalog record. */
+const isFetchable = (item: SearchResult) => /^(https?|local):/i.test(item.downloadUrl);
+const formatWord = (format: string) => (/pdf/i.test(format) ? 'PDF' : 'EPUB');
 
 export const DigView: React.FC<DigViewProps> = ({
   directories,
@@ -24,25 +30,39 @@ export const DigView: React.FC<DigViewProps> = ({
   const [results, setResults] = useState<SearchResult[]>([]);
   const [sourceStats, setSourceStats] = useState<SearchSourceStatus[]>([]);
   const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
   const [requestedIds, setRequestedIds] = useState<Record<string, boolean>>({});
 
   const enabledDirs = directories.filter((d) => d.enabled);
 
+  // Searches can overlap (typing, then tapping a source). Only the newest one may fill the page.
+  const latestSearch = useRef(0);
+
   const runSearch = async (q = query, src = selectedSource) => {
+    const ticket = ++latestSearch.current;
     setSearching(true);
+    setSearchError(null);
     try {
       const data = await api.search(q, src);
+      if (ticket !== latestSearch.current) return;
       setResults(data.results);
       setSourceStats(data.sources);
-    } catch {
+    } catch (err) {
+      if (ticket !== latestSearch.current) return;
       setResults([]);
+      setSourceStats([]);
+      setSearchError(errorText(err, 'The search did not complete'));
     } finally {
-      setSearching(false);
+      if (ticket === latestSearch.current) setSearching(false);
     }
   };
 
   useEffect(() => {
     runSearch('', 'all');
+    // An answer that arrives after leaving this view is ignored.
+    return () => {
+      latestSearch.current += 1;
+    };
   }, []);
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -50,9 +70,14 @@ export const DigView: React.FC<DigViewProps> = ({
     runSearch(query, selectedSource);
   };
 
+  /** True when the last fetch of this result failed, so it can be tried again. */
+  const fetchFailed = (item: SearchResult) =>
+    Boolean(item.downloadUrl) && queue.find((job) => job.download_url === item.downloadUrl)?.status === 'failed';
+
   const handleAcquire = async (item: SearchResult) => {
     setRequestedIds((prev) => ({ ...prev, [item.id]: true }));
-    await onAcquire(item);
+    const queued = await onAcquire(item);
+    if (!queued) setRequestedIds((prev) => ({ ...prev, [item.id]: false }));
   };
 
   return (
@@ -83,12 +108,16 @@ export const DigView: React.FC<DigViewProps> = ({
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Search title, author, or ISBN across your directories…"
+          aria-label="Search your directories"
+          maxLength={200}
+          enterKeyHint="search"
           className="flex-1 min-w-0 bg-[#f3efe8] text-[#171614] placeholder:text-[#8c8478] border-0 rounded-lg px-3.5 py-2.5 text-[13px] focus:outline-none focus:ring-2 focus:ring-[#e2729b]"
         />
         <button
           type="button"
           onClick={onOpenScanner}
-          title="Scan physical book ISBN barcode"
+          title="Add a physical book by its ISBN"
+          aria-label="Add a physical book by its ISBN"
           className="w-10 h-10 rounded-lg border border-[#f4f1ea]/15 bg-[#1e1d1b] hover:bg-[#262421] text-[#c9c4ba] grid place-items-center cursor-pointer shrink-0"
         >
           <Barcode size={18} />
@@ -165,6 +194,10 @@ export const DigView: React.FC<DigViewProps> = ({
         <div className="py-14 text-center font-serif-editorial italic text-[#8f887d]">
           Searching your connected book directories…
         </div>
+      ) : searchError ? (
+        <div role="alert" className="py-12 text-center font-serif-editorial italic text-[#8f887d]">
+          {searchError}
+        </div>
       ) : results.length === 0 ? (
         <div className="py-12 text-center font-serif-editorial italic text-[#8f887d]">
           No matches yet. Try searching an author like “Jane Austen”, “Verne”, or “Dumas”, or add another OPDS directory.
@@ -172,12 +205,12 @@ export const DigView: React.FC<DigViewProps> = ({
       ) : (
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-x-5 gap-y-7 mb-8">
           {results.slice(0, 16).map((item) => {
-            const done = requestedIds[item.id];
+            const done = Boolean(requestedIds[item.id]) && !fetchFailed(item);
             return (
               <div key={item.id} className="flex flex-col items-center text-center gap-1.5">
                 <Book3D
                   title={item.title}
-                  coverUrl={item.coverUrl}
+                  coverUrl={api.searchCoverSrc(item.coverUrl)}
                   spineColor={item.spineColor}
                   spineDark={item.spineDark}
                   pages={item.pages}
@@ -203,8 +236,8 @@ export const DigView: React.FC<DigViewProps> = ({
                 >
                   {done
                     ? 'Queued ✓'
-                    : item.downloadUrl
-                      ? '+ Fetch EPUB →'
+                    : isFetchable(item)
+                      ? `+ Fetch ${formatWord(item.format)} →`
                       : '+ Add to Shelf →'}
                 </button>
               </div>
@@ -231,9 +264,16 @@ export const DigView: React.FC<DigViewProps> = ({
                 key={job.id}
                 className="grid grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[minmax(0,1.5fr)_130px_130px_54px] gap-2 items-center py-2.5 border-t border-[#f4f1ea]/10 text-[12.5px]"
               >
-                <div className="min-w-0 truncate">
-                  <strong className="font-medium text-[#f4f1ea]">{job.title}</strong>{' '}
-                  <span className="text-[11px] text-[#8f887d]">· {job.author}</span>
+                <div className="min-w-0">
+                  <div className="truncate">
+                    <strong className="font-medium text-[#f4f1ea]">{job.title}</strong>{' '}
+                    <span className="text-[11px] text-[#8f887d]">· {job.author}</span>
+                  </div>
+                  {job.error && (
+                    <div className="font-mono-editorial text-[10px] text-[#f87171] mt-0.5 break-words">
+                      {job.error}
+                    </div>
+                  )}
                 </div>
                 <span className="hidden sm:inline font-mono-editorial text-[10px] text-[#8f887d] truncate">
                   {job.source_name}
@@ -250,7 +290,7 @@ export const DigView: React.FC<DigViewProps> = ({
                   {job.status === 'sent_to_kindle'
                     ? '● Sent to Kindle'
                     : job.status === 'ready'
-                      ? '● EPUB Saved'
+                      ? `● ${formatWord(job.format)} Saved`
                       : job.status === 'cataloged'
                         ? '● Added to Shelf'
                         : job.status === 'failed'

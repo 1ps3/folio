@@ -1,0 +1,368 @@
+// The acquisition queue: download or copy a book file, check that it really is
+// a book, cache its cover, shelve it, and hand it to the Kindle pipeline.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  COVER_CACHE_DIR,
+  EPUB_DIR,
+  db,
+  getBookRow,
+  getSettingsMap,
+  insertBook,
+  newId,
+  shelfExists
+} from './db.mjs';
+import { coverSource, directoryFetchOptions, findDirectory, privateHostPolicy, resolveLocalFile } from './directories.mjs';
+import { UserError, errorMessage } from './errors.mjs';
+import { copyToCwaIngest, deliverBookToKindle } from './kindle.mjs';
+import { downloadToFile, fetchBuffer, parseHttpUrl } from './net.mjs';
+
+export const DEFAULT_COVER = '/covers/gatsby.jpg';
+const MAX_BOOK_BYTES = 200 * 1024 * 1024;
+const MAX_COVER_BYTES = 8 * 1024 * 1024;
+const MAX_SEARCH_COVER_BYTES = 4 * 1024 * 1024;
+const IMAGE_TYPES = { '.jpg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif' };
+const MAX_INTERSTITIAL_BYTES = 512 * 1024;
+const MAX_CONCURRENT_JOBS = 2;
+const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
+const LOCAL_COVER = /^\/(covers|data\/covers)\/[A-Za-z0-9._-]+$/;
+
+// ── File checks ──
+
+/** 'epub' | 'pdf' | 'html' | 'unknown', judged by the file's first bytes rather than its name. */
+export function sniffBookFile(filePath) {
+  const head = Buffer.alloc(1024);
+  let length = 0;
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    length = fs.readSync(fd, head, 0, head.length, 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+  const bytes = head.subarray(0, length);
+  if (bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04) return 'epub';
+  if (bytes.subarray(0, 5).toString('latin1') === '%PDF-') return 'pdf';
+  const text = bytes.toString('utf8').replace(/^\uFEFF/, '').trimStart().toLowerCase();
+  if (text.startsWith('<!doctype') || text.startsWith('<html') || text.startsWith('<?xml') || text.includes('<html')) return 'html';
+  return 'unknown';
+}
+
+function imageExtension(buf) {
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return '.jpg';
+  if (buf.length >= 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return '.png';
+  if (buf.length >= 12 && buf.toString('latin1', 0, 4) === 'RIFF' && buf.toString('latin1', 8, 12) === 'WEBP') return '.webp';
+  if (buf.length >= 6 && (buf.toString('latin1', 0, 6) === 'GIF87a' || buf.toString('latin1', 0, 6) === 'GIF89a')) return '.gif';
+  return '';
+}
+
+/**
+ * Some catalogs answer a download link with a small "your download has started"
+ * page that forwards to the real file. Returns that same-site target, if any.
+ */
+export function findInterstitialTarget(html, pageUrl) {
+  const tag = html.match(/<meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>/i)?.[0];
+  const content = tag?.match(/\bcontent\s*=\s*"([^"]*)"/i)?.[1] ?? tag?.match(/\bcontent\s*=\s*'([^']*)'/i)?.[1];
+  const target = content?.match(/url\s*=\s*['"]?\s*([^'"\s]+)/i)?.[1];
+  if (!target) return '';
+  try {
+    const page = new URL(pageUrl);
+    const next = new URL(target.replaceAll('&amp;', '&'), page);
+    return next.protocol === page.protocol && next.host === page.host ? next.toString() : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Downloads a book to destPath and returns its kind ('epub' or 'pdf').
+ * A web page in place of the file fails with a clear message.
+ */
+async function fetchBookFile(url, destPath, fetchOptions) {
+  let download = await downloadToFile(url, destPath, { ...fetchOptions, maxBytes: MAX_BOOK_BYTES });
+  let kind = sniffBookFile(destPath);
+
+  if (kind === 'html' && download.bytes <= MAX_INTERSTITIAL_BYTES) {
+    const next = findInterstitialTarget(fs.readFileSync(destPath, 'utf8'), download.url);
+    if (next) {
+      download = await downloadToFile(next, destPath, { ...fetchOptions, maxBytes: MAX_BOOK_BYTES });
+      kind = sniffBookFile(destPath);
+    }
+  }
+
+  if (kind !== 'epub' && kind !== 'pdf') {
+    removeQuietly(destPath);
+    throw new UserError(
+      kind === 'html'
+        ? 'The source sent a web page instead of a book file. It may need a sign-in or a manual download.'
+        : 'The downloaded file is not an EPUB or a PDF.',
+      502
+    );
+  }
+  return kind;
+}
+
+/**
+ * Stores a cover image under the cover cache and returns its local URL.
+ * Returns '' when there is no usable image, so the caller can fall back.
+ */
+export async function cacheCover(coverUrl, bookId, fetchOptions = {}) {
+  const ref = String(coverUrl || '').trim();
+  if (!ref) return '';
+  if (LOCAL_COVER.test(ref)) return ref;
+  if (!/^https?:\/\//i.test(ref)) return '';
+  try {
+    const { body } = await fetchBuffer(ref, {
+      allowPrivateHost: privateHostPolicy(),
+      ...fetchOptions,
+      headers: { Accept: 'image/*' },
+      maxBytes: MAX_COVER_BYTES,
+      timeoutMs: 6000
+    });
+    const ext = imageExtension(body);
+    // Anything this small is a 1x1 "no cover" placeholder, not artwork.
+    if (!ext || body.length < 256) return '';
+    for (const old of ['.jpg', '.png', '.webp', '.gif']) {
+      if (old !== ext) fs.rmSync(path.join(COVER_CACHE_DIR, `${bookId}${old}`), { force: true });
+    }
+    fs.writeFileSync(path.join(COVER_CACHE_DIR, `${bookId}${ext}`), body);
+    return `/data/covers/${bookId}${ext}`;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Fetches a search result's artwork on the page's behalf. Some catalogs refuse
+ * an image that another site's page asks for, and a private catalog wants its
+ * password, which only the server holds. Only a link that a search handed out
+ * is fetched, and only an image is passed on. Resolves to { body, type }.
+ */
+export async function fetchOfferedCover(coverUrl) {
+  const sourceId = coverSource(coverUrl);
+  if (sourceId === undefined) throw new UserError('That cover is not part of a recent search.', 404);
+
+  let body;
+  try {
+    ({ body } = await fetchBuffer(coverUrl, {
+      ...fetchOptionsFor({ sourceId }),
+      headers: { Accept: 'image/*' },
+      maxBytes: MAX_SEARCH_COVER_BYTES,
+      timeoutMs: 8000
+    }));
+  } catch (err) {
+    throw new UserError(`The cover could not be fetched: ${errorMessage(err)}`, 502);
+  }
+  const ext = imageExtension(body);
+  // As in cacheCover, anything tiny is a "no cover" placeholder.
+  if (!ext || body.length < 256) throw new UserError('The catalog has no usable image for that cover.', 502);
+  return { body, type: IMAGE_TYPES[ext] };
+}
+
+// ── Request validation ──
+
+function text(value, max) {
+  return typeof value === 'string' || typeof value === 'number' ? String(value).replace(/\s+/g, ' ').trim().slice(0, max) : '';
+}
+
+function schemeOf(downloadUrl) {
+  if (!downloadUrl) return 'none';
+  const scheme = downloadUrl.match(/^([a-z][a-z0-9+.-]*):\/\//i)?.[1]?.toLowerCase();
+  if (scheme === 'http' || scheme === 'https') return 'http';
+  if (scheme === 'local') return 'local';
+  // Search results from these two are catalog records: Folio shelves the
+  // metadata and leaves the download to those apps.
+  if (scheme === 'shelfmark' || scheme === 'readarr') return 'handoff';
+  return 'unsupported';
+}
+
+function parseRequest(raw, settings) {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new UserError('Send the search result as a JSON object.', 400);
+  }
+  const title = text(raw.title, 300);
+  if (!title) throw new UserError('Book title is required', 400);
+
+  const downloadUrl = typeof raw.downloadUrl === 'string' ? raw.downloadUrl.trim() : '';
+  if (downloadUrl.length > 2000) throw new UserError('That download link is too long.', 400);
+  const scheme = schemeOf(downloadUrl);
+  if (scheme === 'unsupported') throw new UserError('That download link is not one Folio can fetch.', 400);
+  if (scheme === 'http') parseHttpUrl(downloadUrl);
+
+  let shelfId;
+  if (raw.shelfId !== undefined && raw.shelfId !== null && raw.shelfId !== '') {
+    if (typeof raw.shelfId !== 'string' || !shelfExists(raw.shelfId)) throw new UserError('That shelf does not exist.', 400);
+    shelfId = raw.shelfId;
+  }
+
+  const pages = Math.round(Number(raw.pages));
+  return {
+    title,
+    author: text(raw.author, 200) || 'Unknown Author',
+    year: text(raw.year, 12),
+    isbn: text(raw.isbn, 20).replace(/[^0-9Xx-]/g, ''),
+    pages: Number.isFinite(pages) && pages > 0 ? Math.min(pages, 20000) : 320,
+    coverUrl: typeof raw.coverUrl === 'string' ? raw.coverUrl.trim().slice(0, 2000) : '',
+    downloadUrl,
+    scheme,
+    format: text(raw.format, 20) || 'EPUB3',
+    sourceId: text(raw.sourceId, 80),
+    sourceName: text(raw.sourceName, 80) || 'Public Directory',
+    spineColor: typeof raw.spineColor === 'string' && HEX_COLOR.test(raw.spineColor) ? raw.spineColor : '',
+    spineDark: typeof raw.spineDark === 'string' && HEX_COLOR.test(raw.spineDark) ? raw.spineDark : '',
+    shelfId,
+    autoKindle: typeof raw.autoKindle === 'boolean' ? raw.autoKindle : settings.autoSendKindle === 'true'
+  };
+}
+
+// ── Queue ──
+
+const waiting = [];
+let running = 0;
+
+function setJob(jobId, status, progress, error = '') {
+  db.prepare("UPDATE queue_jobs SET status = ?, progress = ?, error = ?, updated_at = datetime('now') WHERE id = ?")
+    .run(status, progress, error, jobId);
+}
+
+function pump() {
+  while (running < MAX_CONCURRENT_JOBS && waiting.length > 0) {
+    const next = waiting.shift();
+    running += 1;
+    runJob(next)
+      // runJob reports its own failures; this only keeps a bug in that
+      // reporting from becoming an unhandled rejection that stops the server.
+      .catch((err) => console.error(`[folio] queue job ${next.jobId} ended abnormally:`, err))
+      .finally(() => {
+        running -= 1;
+        pump();
+      });
+  }
+}
+
+/** Deletes a file if it is there. A file another program still holds open (antivirus, indexer) is left for the next start. */
+function removeQuietly(filePath) {
+  try {
+    fs.rmSync(filePath, { force: true });
+  } catch {
+    // Not worth failing a job over.
+  }
+}
+
+/** Resolves once every queued job has finished. Used on shutdown and by the tests. */
+export async function whenQueueIdle() {
+  while (running > 0 || waiting.length > 0) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+/** A link from one of the user's own catalogs is fetched as that catalog, while it is switched on. */
+function fetchOptionsFor(item) {
+  const dir = findDirectory(item.sourceId);
+  if (dir && dir.enabled && !dir.built_in && dir.kind === 'opds') return directoryFetchOptions(dir);
+  return { allowPrivateHost: privateHostPolicy() };
+}
+
+async function runJob({ jobId, bookId, item }) {
+  const partPath = path.join(EPUB_DIR, `${bookId}.part`);
+  let filePath = '';
+  try {
+    setJob(jobId, 'downloading', 15);
+
+    if (item.scheme === 'local') {
+      const source = resolveLocalFile(item.downloadUrl);
+      await fs.promises.copyFile(source, partPath);
+      // Judged by its contents like any download: a renamed file is not a book.
+      const kind = sniffBookFile(partPath);
+      if (kind !== 'epub' && kind !== 'pdf') throw new UserError('That file is not an EPUB or a PDF.', 415);
+      filePath = path.join(EPUB_DIR, `${bookId}.${kind}`);
+      fs.renameSync(partPath, filePath);
+    } else if (item.scheme === 'http') {
+      const kind = await fetchBookFile(item.downloadUrl, partPath, fetchOptionsFor(item));
+      filePath = path.join(EPUB_DIR, `${bookId}.${kind}`);
+      fs.renameSync(partPath, filePath);
+    }
+
+    setJob(jobId, 'processing', 76);
+    const fileSize = filePath ? fs.statSync(filePath).size : 0;
+    const isPdf = filePath.endsWith('.pdf');
+    const cover = await cacheCover(item.coverUrl, bookId, fetchOptionsFor(item));
+
+    insertBook({
+      id: bookId,
+      title: item.title,
+      author: item.author,
+      year: item.year,
+      isbn: item.isbn,
+      pages: item.pages,
+      // The shelf was checked when the job was queued; it may have been removed since.
+      shelf_id: shelfExists(item.shelfId) ? item.shelfId : undefined,
+      cover_url: cover || DEFAULT_COVER,
+      spine_color: item.spineColor,
+      spine_dark: item.spineDark,
+      epub_path: filePath ? path.basename(filePath) : '',
+      file_size_bytes: fileSize,
+      source_name: item.sourceName,
+      kindle_status: filePath ? 'ready' : 'none',
+      edition_label: item.year ? `${item.year} · Digital` : isPdf ? 'Digital PDF' : 'Digital EPUB'
+    });
+
+    if (!filePath) {
+      setJob(jobId, 'cataloged', 100);
+      return;
+    }
+
+    if (item.autoKindle) {
+      try {
+        await deliverBookToKindle(getBookRow(bookId));
+        db.prepare("UPDATE books SET kindle_status = 'sent' WHERE id = ?").run(bookId);
+        setJob(jobId, 'sent_to_kindle', 100);
+      } catch (err) {
+        // The book is safely on the shelf; only the delivery needs another try.
+        setJob(jobId, 'ready', 100, `Saved, but Kindle delivery failed: ${errorMessage(err)}`);
+      }
+      return;
+    }
+
+    try {
+      copyToCwaIngest(filePath, `${item.title} - ${item.author}`);
+    } catch {
+      // The ingest copy is a convenience; the book is already saved.
+    }
+    setJob(jobId, 'ready', 100);
+  } catch (err) {
+    removeQuietly(partPath);
+    if (filePath && !getBookRow(bookId)) removeQuietly(filePath);
+    setJob(jobId, 'failed', 0, errorMessage(err).slice(0, 300));
+  }
+}
+
+/** Validates a search result, records a queue job for it and starts work. Returns the job row. */
+export function enqueueAcquisition(raw) {
+  const item = parseRequest(raw, getSettingsMap());
+
+  if (item.downloadUrl) {
+    const active = db
+      .prepare("SELECT * FROM queue_jobs WHERE download_url = ? AND status IN ('queued', 'downloading', 'processing') LIMIT 1")
+      .get(item.downloadUrl);
+    if (active) return active;
+  }
+
+  const jobId = newId('job');
+  const bookId = newId('bk');
+  db.prepare(`
+    INSERT INTO queue_jobs (id, book_id, title, author, source_name, download_url, format, status, progress, auto_kindle)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?)
+  `).run(jobId, bookId, item.title, item.author, item.sourceName, item.downloadUrl, item.format, item.autoKindle ? 1 : 0);
+
+  waiting.push({ jobId, bookId, item });
+  pump();
+  return db.prepare('SELECT * FROM queue_jobs WHERE id = ?').get(jobId);
+}
+
+/** Removes half-written downloads left behind by a crash or restart. */
+export function removeStaleDownloads() {
+  for (const name of fs.readdirSync(EPUB_DIR)) {
+    if (name.endsWith('.part')) removeQuietly(path.join(EPUB_DIR, name));
+  }
+}

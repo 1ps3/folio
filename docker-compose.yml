@@ -11,6 +11,13 @@ services:
       - DATA_DIR=/data
       - WATCH_DIR=/watch
       - CWA_INGEST_DIR=/cwa-ingest
+      # Optional sign-in: set FOLIO_PASSWORD in .env to require it. Empty leaves Folio open to your network.
+      - FOLIO_USER=${FOLIO_USER:-folio}
+      - FOLIO_PASSWORD=${FOLIO_PASSWORD:-}
+      # Only for a reverse proxy that does not pass the Host header through (e.g. https://books.example.com)
+      - FOLIO_ALLOWED_ORIGINS=${FOLIO_ALLOWED_ORIGINS:-}
+      # false = start with one empty shelf instead of the sample library (first start only)
+      - FOLIO_SEED_DEMO=${FOLIO_SEED_DEMO:-true}
       - KINDLE_EMAIL=${KINDLE_EMAIL:-}
       - SMTP_HOST=${SMTP_HOST:-}
       - SMTP_PORT=${SMTP_PORT:-587}
@@ -19,6 +26,7 @@ services:
       - SMTP_FROM=${SMTP_FROM:-}
       # Optional companion URLs (auto-registered on first start if set; or add anytime in Folio -> Directories)
       - SHELFMARK_URL=${SHELFMARK_URL:-}
+      - SHELFMARK_API_KEY=${SHELFMARK_API_KEY:-}
       - READARR_URL=${READARR_URL:-}
       - READARR_API_KEY=${READARR_API_KEY:-}
     volumes:

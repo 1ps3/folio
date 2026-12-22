@@ -1,0 +1,223 @@
+// Request guards shared by every route:
+//
+//   * an optional sign-in, switched on by setting FOLIO_PASSWORD
+//   * refusal of writes that another website triggered in the visitor's browser
+//   * a few response headers that cost nothing
+//
+// Folio serves its own front end, so it deliberately sends no CORS headers:
+// other origins cannot read the API from a browser.
+//
+// Sign-in uses the browser's own HTTP Basic prompt, so the app needs no login
+// screen. A successful sign-in also sets a signed, HttpOnly session cookie: a
+// phone that runs Folio from its home screen is then not asked again every
+// time the app is reopened.
+
+import crypto from 'node:crypto';
+
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+// Reachable without signing in: the container health check, and the files a
+// phone fetches without credentials when it installs the app to a home screen.
+const PUBLIC_PATHS = new Set([
+  '/api/health',
+  '/manifest.webmanifest',
+  '/icon.svg',
+  '/icon-192.png',
+  '/icon-512.png',
+  '/icon-maskable-512.png',
+  '/apple-touch-icon.png',
+  '/favicon.ico'
+]);
+
+const MAX_FAILURES = 20;
+const FAILURE_WINDOW_MS = 10 * 60 * 1000;
+const SESSION_COOKIE = 'folio_session';
+const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
+
+function sameSecret(given, expected) {
+  const a = crypto.createHash('sha256').update(String(given)).digest();
+  const b = crypto.createHash('sha256').update(String(expected)).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+function parseBasic(header) {
+  const match = /^Basic\s+([A-Za-z0-9+/=]+)\s*$/i.exec(header || '');
+  if (!match) return null;
+  const decoded = Buffer.from(match[1], 'base64').toString('utf8');
+  const split = decoded.indexOf(':');
+  if (split < 0) return null;
+  return { username: decoded.slice(0, split), password: decoded.slice(split + 1) };
+}
+
+function readCookie(header, name) {
+  for (const part of String(header || '').split(';')) {
+    const eq = part.indexOf('=');
+    if (eq > 0 && part.slice(0, eq).trim() === name) return part.slice(eq + 1).trim();
+  }
+  return '';
+}
+
+function firstValue(header) {
+  return String(Array.isArray(header) ? header[0] : header || '').split(',')[0].trim().toLowerCase();
+}
+
+/** "https://folio.example, http://nas.lan:8080" -> a set of normalised origins. */
+export function parseAllowedOrigins(raw) {
+  const origins = new Set();
+  for (const entry of String(raw || '').split(',')) {
+    try {
+      const origin = new URL(entry.trim()).origin;
+      if (origin !== 'null') origins.add(origin);
+    } catch {
+      // Not a URL; ignore it.
+    }
+  }
+  return origins;
+}
+
+/**
+ * True when a state-changing request was started by a page on another origin.
+ *
+ * Browsers describe that in Sec-Fetch-Site, but only when the server is reached
+ * over https or on localhost. On a plain http://192.168.x.x address that header
+ * is absent, so the Origin header is compared with the host the browser asked
+ * for instead. A request that carries neither did not come from a web page
+ * (curl, a script), and no browser will attach a visitor's sign-in to it.
+ */
+export function isCrossSiteWrite(req, allowedOrigins = new Set()) {
+  if (SAFE_METHODS.has(req.method)) return false;
+  const origin = String(req.headers.origin || '').trim();
+
+  let originUrl = null;
+  if (origin && origin !== 'null') {
+    try {
+      originUrl = new URL(origin);
+    } catch {
+      return true;
+    }
+    if (allowedOrigins.has(originUrl.origin)) return false;
+  }
+
+  // "same-site" is still another origin (a different port or subdomain), so only
+  // the page's own origin and direct user actions ("none") pass.
+  const site = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+  if (site) return site !== 'same-origin' && site !== 'none';
+
+  if (!origin) return false;
+  if (!originUrl) return true; // "null": a sandboxed frame, a file:// page, a redirect chain
+  const asked = [firstValue(req.headers.host), firstValue(req.headers['x-forwarded-host'])].filter(Boolean);
+  return !asked.includes(originUrl.host.toLowerCase());
+}
+
+/**
+ * options:
+ *   username, password   an empty password leaves sign-in off
+ *   sessionSecret        signs the session cookie; without it no cookie is set
+ *   allowedOrigins       a Set of extra origins whose pages may send writes
+ */
+export function registerSecurity(app, options = {}) {
+  const { username = 'folio', password = '', sessionSecret = '', allowedOrigins = new Set() } = options;
+  const authEnabled = Boolean(password);
+  const failures = new Map(); // ip -> { count, resetAt }
+
+  // Changing the user name or the password changes the key, which signs everyone out.
+  const sessionKey =
+    authEnabled && sessionSecret
+      ? crypto.createHmac('sha256', String(sessionSecret)).update(`folio-session\n${username}\n${password}`).digest()
+      : null;
+
+  function sign(expires) {
+    return crypto.createHmac('sha256', sessionKey).update(String(expires)).digest('hex');
+  }
+
+  function hasSession(req) {
+    if (!sessionKey) return false;
+    const token = readCookie(req.headers.cookie, SESSION_COOKIE);
+    const dot = token.indexOf('.');
+    if (dot < 1) return false;
+    const expires = token.slice(0, dot);
+    const given = token.slice(dot + 1);
+    if (!/^\d{1,16}$/.test(expires) || !/^[0-9a-f]{64}$/.test(given) || Number(expires) < Date.now()) return false;
+    return crypto.timingSafeEqual(Buffer.from(given), Buffer.from(sign(expires)));
+  }
+
+  function startSession(req, reply) {
+    if (!sessionKey) return;
+    const expires = Date.now() + SESSION_MS;
+    const secure = req.protocol === 'https' || firstValue(req.headers['x-forwarded-proto']) === 'https';
+    reply.header(
+      'Set-Cookie',
+      `${SESSION_COOKIE}=${expires}.${sign(expires)}; Path=/; Max-Age=${Math.floor(SESSION_MS / 1000)}; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`
+    );
+  }
+
+  function recordFailure(ip) {
+    const now = Date.now();
+    if (failures.size > 1000) {
+      for (const [key, entry] of failures) if (entry.resetAt <= now) failures.delete(key);
+    }
+    const entry = failures.get(ip);
+    if (!entry || entry.resetAt <= now) failures.set(ip, { count: 1, resetAt: now + FAILURE_WINDOW_MS });
+    else entry.count += 1;
+  }
+
+  function lockedOutFor(ip) {
+    const entry = failures.get(ip);
+    if (!entry || entry.resetAt <= Date.now() || entry.count < MAX_FAILURES) return 0;
+    return Math.ceil((entry.resetAt - Date.now()) / 1000);
+  }
+
+  app.addHook('onRequest', async (req, reply) => {
+    if (isCrossSiteWrite(req, allowedOrigins)) {
+      reply.code(403).send({
+        error:
+          'Folio refused this request because it came from another website. Behind a reverse proxy, forward the Host header or list the public address in FOLIO_ALLOWED_ORIGINS.'
+      });
+      return reply;
+    }
+
+    if (!authEnabled) return undefined;
+    const pathname = req.url.split('?')[0];
+    if (PUBLIC_PATHS.has(pathname)) return undefined;
+
+    // Someone already signed in is not affected by another device's failed guesses.
+    if (hasSession(req)) return undefined;
+
+    const retryAfter = lockedOutFor(req.ip);
+    if (retryAfter > 0) {
+      reply.code(429).header('Retry-After', String(retryAfter)).send({ error: 'Too many failed sign-in attempts. Try again later.' });
+      return reply;
+    }
+
+    const given = parseBasic(req.headers.authorization);
+    if (given) {
+      // Compare both parts every time so the timing says nothing about which one was wrong.
+      const userOk = sameSecret(given.username, username);
+      const passOk = sameSecret(given.password, password);
+      if (userOk && passOk) {
+        failures.delete(req.ip);
+        startSession(req, reply);
+        return undefined;
+      }
+      recordFailure(req.ip);
+    }
+
+    reply
+      .code(401)
+      .header('WWW-Authenticate', 'Basic realm="folio", charset="UTF-8"')
+      .send({ error: 'Sign in to Folio.' });
+    return reply;
+  });
+
+  app.addHook('onSend', async (req, reply, payload) => {
+    reply.header('X-Content-Type-Options', 'nosniff');
+    // Cover art is loaded from other sites; do not tell them this server's address.
+    reply.header('Referrer-Policy', 'same-origin');
+    if (req.url.startsWith('/api/') && !reply.hasHeader('Cache-Control')) {
+      reply.header('Cache-Control', 'no-store');
+    }
+    return payload;
+  });
+
+  return { authEnabled };
+}
