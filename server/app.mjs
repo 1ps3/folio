@@ -37,13 +37,24 @@ import {
 } from './directories.mjs';
 import { cacheCover, enqueueAcquisition, fetchOfferedCover, removeStaleDownloads, sniffBookFile } from './acquire.mjs';
 import { parseAllowedOrigins, registerSecurity } from './auth.mjs';
+import { readEpubChapter, readEpubInfo } from './epub.mjs';
 import { UserError, errorMessage } from './errors.mjs';
 import { deliverBookToKindle, safeFileBase } from './kindle.mjs';
+import {
+  DEFAULT_COVER,
+  DEFAULT_UPLOAD_COVER,
+  MAX_COVER_BYTES,
+  dropUnusedCover,
+  enrichShelvedBook,
+  epubDetails,
+  findFilelessTwin,
+  hasStandInCover,
+  storeBookFile,
+  storeCoverImage
+} from './library.mjs';
 
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 const SECRET_MASK = '••••••••';
-const DEFAULT_COVER = '/covers/gatsby.jpg';
-const DEFAULT_UPLOAD_COVER = '/covers/dalloway.jpg';
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
 const LOCAL_COVER = /^\/(covers|data\/covers)\/[A-Za-z0-9._-]+$/;
 const KINDLE_STATUSES = ['none', 'ready', 'sent'];
@@ -118,7 +129,7 @@ function publicSettings() {
  * Content-Disposition with a plain-ASCII name for old clients (accents are
  * folded: "Čapek" becomes "Capek") and the real name for modern browsers.
  */
-function attachmentHeader(fileName) {
+function dispositionHeader(fileName, disposition = 'attachment') {
   const ext = path.extname(fileName);
   const asciiBase = fileName
     .slice(0, fileName.length - ext.length)
@@ -129,7 +140,7 @@ function attachmentHeader(fileName) {
     .replace(/\s+/g, ' ')
     .trim();
   const encoded = encodeURIComponent(fileName).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
-  return `attachment; filename="${asciiBase || 'book'}${ext}"; filename*=UTF-8''${encoded}`;
+  return `${disposition}; filename="${asciiBase || 'book'}${ext}"; filename*=UTF-8''${encoded}`;
 }
 
 /**
@@ -143,6 +154,44 @@ function titleFromFileName(fileName) {
     .replace(/[\s_]+/g, ' ')
     .replace(/^[\s-]+|[\s-]+$/g, '')
     .slice(0, 300);
+}
+
+/** Streams the one file of a multipart request to destPath and gathers the text fields sent with it. */
+async function receiveBookFile(req, destPath) {
+  const fields = {};
+  let originalName = '';
+  let received = false;
+  // Read every part, so text fields count wherever they sit relative to the file.
+  for await (const part of req.parts()) {
+    if (part.type === 'file') {
+      if (received) {
+        part.file.resume();
+        continue;
+      }
+      received = true;
+      originalName = path.win32.basename(part.filename || '');
+      await pipeline(part.file, fs.createWriteStream(destPath));
+      if (part.file.truncated) {
+        throw new UserError('That file is larger than the 100 MB upload limit.', 413);
+      }
+    } else if (typeof part.value === 'string') {
+      fields[part.fieldname] = part.value;
+    }
+  }
+  if (!received) throw new UserError('Choose an .epub or .pdf file to upload.', 400);
+  return { fields, originalName };
+}
+
+/** The stored EPUB of a book, for the in-app preview. Throws when there is nothing to preview. */
+function previewFile(bookId) {
+  const book = getBookRow(bookId);
+  if (!book) throw new UserError('Book not found', 404);
+  const file = resolveBookFile(book);
+  if (!file) throw new UserError('Folio holds no file for this book yet.', 404);
+  if (path.extname(file).toLowerCase() !== '.epub') {
+    throw new UserError('Only an EPUB can be previewed here. Open the PDF instead.', 415);
+  }
+  return file;
 }
 
 /**
@@ -202,7 +251,7 @@ export async function buildApp(options = {}) {
         // Vite fingerprints everything under /assets, so those never change.
         if (filePath.includes(`${path.sep}assets${path.sep}`)) {
           reply.header('Cache-Control', 'public, max-age=31536000, immutable');
-        } else if (filePath.endsWith('.html')) {
+        } else if (filePath.endsWith('.html') || filePath.endsWith(`${path.sep}sw.js`)) {
           reply.header('Cache-Control', 'no-cache');
         }
       }
@@ -349,6 +398,7 @@ export async function buildApp(options = {}) {
       }
     });
     if (position !== null) moveBookToPosition(existing.id, position);
+    if ('cover_url' in changes && changes.cover_url !== existing.cover_url) dropUnusedCover(existing.cover_url);
 
     return getBook(existing.id);
   });
@@ -381,10 +431,7 @@ export async function buildApp(options = {}) {
       normalizeSlots(existing.shelf_id);
     });
     if (file) fs.rmSync(file, { force: true });
-    if (existing.cover_url.startsWith('/data/covers/')) {
-      const stillUsed = db.prepare('SELECT 1 FROM books WHERE cover_url = ? LIMIT 1').get(existing.cover_url);
-      if (!stillUsed) fs.rmSync(path.join(COVER_CACHE_DIR, path.basename(existing.cover_url)), { force: true });
-    }
+    dropUnusedCover(existing.cover_url);
     return { ok: true };
   });
 
@@ -393,61 +440,131 @@ export async function buildApp(options = {}) {
     if (!req.isMultipart()) throw new UserError('Send the file as multipart form data.', 400);
     const id = newId('bk');
     const partPath = path.join(EPUB_DIR, `${id}.part`);
-    const fields = {};
-    let originalName = '';
-    let received = false;
+    let coverUrl = '';
+    let shelved = false;
 
     try {
-      // Read every part, so text fields count wherever they sit relative to the file.
-      for await (const part of req.parts()) {
-        if (part.type === 'file') {
-          if (received) {
-            part.file.resume();
-            continue;
-          }
-          received = true;
-          originalName = path.win32.basename(part.filename || '');
-          await pipeline(part.file, fs.createWriteStream(partPath));
-          if (part.file.truncated) {
-            throw new UserError('That file is larger than the 100 MB upload limit.', 413);
-          }
-        } else if (typeof part.value === 'string') {
-          fields[part.fieldname] = part.value;
-        }
-      }
-      if (!received) throw new UserError('Choose an .epub or .pdf file to upload.', 400);
-
+      const { fields, originalName } = await receiveBookFile(req, partPath);
       const kind = sniffBookFile(partPath);
       if (kind !== 'epub' && kind !== 'pdf') {
         throw new UserError('That file is not an EPUB or a PDF.', 415);
       }
       const shelfId = isBlank(fields.shelf_id) ? undefined : existingShelf(fields.shelf_id);
-      const title = text(fields.title, 300, 'Title') || titleFromFileName(originalName) || 'Untitled upload';
+
+      // What the book says about itself fills in whatever the form left blank.
+      const inside = kind === 'epub' ? await epubDetails(partPath) : null;
+      const title = text(fields.title, 300, 'Title') || inside?.title || titleFromFileName(originalName) || 'Untitled upload';
+      const author = text(fields.author, 200, 'Author') || inside?.author || '';
+      const sourceName = kind === 'pdf' ? 'Uploaded PDF' : 'Uploaded EPUB';
+
+      // The same book, shelved earlier without a file (added by ISBN, say),
+      // gets this file. No second copy is shelved.
+      const twin = findFilelessTwin({ title, author, isbn: inside?.isbn });
+      // The file's own cover is kept unless that book already has real artwork.
+      if (inside?.cover && (!twin || hasStandInCover(twin))) coverUrl = storeCoverImage(twin?.id ?? id, inside.cover);
+      if (twin) {
+        storeBookFile(twin, partPath, kind, sourceName);
+        shelved = true;
+        enrichShelvedBook(twin, { year: inside?.year, isbn: inside?.isbn, coverUrl });
+        return { ...getBook(twin.id), filled_existing: true };
+      }
 
       const finalPath = path.join(EPUB_DIR, `${id}.${kind}`);
       fs.renameSync(partPath, finalPath);
       insertBook({
         id,
         title,
-        author: text(fields.author, 200, 'Author') || 'Uploaded Edition',
+        author: author || 'Uploaded Edition',
+        year: inside?.year,
+        isbn: inside?.isbn,
         pages: 320,
         shelf_id: shelfId,
-        cover_url: DEFAULT_UPLOAD_COVER,
+        cover_url: coverUrl || DEFAULT_UPLOAD_COVER,
         epub_path: path.basename(finalPath),
         file_size_bytes: fs.statSync(finalPath).size,
-        source_name: kind === 'pdf' ? 'Uploaded PDF' : 'Uploaded EPUB',
+        source_name: sourceName,
         kindle_status: 'ready',
         edition_label: kind === 'pdf' ? 'Digital PDF' : 'Digital EPUB'
       });
+      shelved = true;
       return getBook(id);
     } catch (err) {
       fs.rmSync(partPath, { force: true });
-      if (!getBookRow(id)) {
+      if (!shelved) {
         fs.rmSync(path.join(EPUB_DIR, `${id}.epub`), { force: true });
         fs.rmSync(path.join(EPUB_DIR, `${id}.pdf`), { force: true });
+        dropUnusedCover(coverUrl);
       }
       throw err;
     }
+  });
+
+  // Give a shelved book its file, or replace the one it has.
+  app.post('/api/books/:id/file', async (req) => {
+    if (!getBookRow(req.params.id)) throw new UserError('Book not found', 404);
+    if (!req.isMultipart()) throw new UserError('Send the file as multipart form data.', 400);
+    const partPath = path.join(EPUB_DIR, `${newId('up')}.part`);
+    let coverUrl = '';
+
+    try {
+      await receiveBookFile(req, partPath);
+      const kind = sniffBookFile(partPath);
+      if (kind !== 'epub' && kind !== 'pdf') {
+        throw new UserError('That file is not an EPUB or a PDF.', 415);
+      }
+      const inside = kind === 'epub' ? await epubDetails(partPath) : null;
+
+      // Looked up again here: the book may have been removed while the file was arriving.
+      const book = getBookRow(req.params.id);
+      if (!book) throw new UserError('Book not found', 404);
+      if (inside?.cover && hasStandInCover(book)) coverUrl = storeCoverImage(book.id, inside.cover);
+      storeBookFile(book, partPath, kind, kind === 'pdf' ? 'Uploaded PDF' : 'Uploaded EPUB');
+      enrichShelvedBook(book, { year: inside?.year, isbn: inside?.isbn, coverUrl });
+      return getBook(book.id);
+    } catch (err) {
+      fs.rmSync(partPath, { force: true });
+      dropUnusedCover(coverUrl);
+      throw err;
+    }
+  });
+
+  // A new cover picture for a book, sent as a file.
+  app.post('/api/books/:id/cover', async (req) => {
+    const existing = getBookRow(req.params.id);
+    if (!existing) throw new UserError('Book not found', 404);
+    if (!req.isMultipart()) throw new UserError('Send the picture as multipart form data.', 400);
+
+    const part = await req.file({ limits: { fileSize: MAX_COVER_BYTES, files: 1 } });
+    if (!part) throw new UserError('Choose a picture to upload.', 400);
+    let body;
+    try {
+      body = await part.toBuffer();
+    } catch (err) {
+      if (err?.code === 'FST_REQ_FILE_TOO_LARGE') throw new UserError('That picture is larger than 8 MB.', 413);
+      throw err;
+    }
+    // Judged by its first bytes. An SVG, which can carry scripts, is not accepted.
+    const coverUrl = storeCoverImage(existing.id, body);
+    if (!coverUrl) throw new UserError('That file is not a JPEG, PNG, WebP or GIF picture.', 415);
+
+    const changed = db.prepare('UPDATE books SET cover_url = ? WHERE id = ?').run(coverUrl, existing.id).changes;
+    if (!changed) {
+      // The book was removed while the picture was arriving.
+      dropUnusedCover(coverUrl);
+      throw new UserError('Book not found', 404);
+    }
+    if (coverUrl !== existing.cover_url) dropUnusedCover(existing.cover_url);
+    return getBook(existing.id);
+  });
+
+  // ── Preview: an EPUB's details and chapters as plain text ──
+  // The book's own HTML, styles and scripts never reach the browser.
+  app.get('/api/books/:id/preview', async (req) => readEpubInfo(previewFile(req.params.id)));
+
+  app.get('/api/books/:id/preview/:index', async (req) => {
+    const file = previewFile(req.params.id);
+    if (!/^\d{1,6}$/.test(req.params.index)) throw new UserError('That chapter does not exist.', 404);
+    return readEpubChapter(file, Number(req.params.index));
   });
 
   app.get('/api/books/:id/download', async (req, reply) => {
@@ -455,7 +572,9 @@ export async function buildApp(options = {}) {
     const file = resolveBookFile(book);
     if (!file) throw new UserError('No local EPUB stored for this book yet', 404);
     const ext = path.extname(file).toLowerCase();
-    reply.header('Content-Disposition', attachmentHeader(`${safeFileBase(book.title)}${ext}`));
+    // ?inline=1 opens a PDF in the browser's own reader. An EPUB is always a download.
+    const inline = ext === '.pdf' && req.query?.inline === '1';
+    reply.header('Content-Disposition', dispositionHeader(`${safeFileBase(book.title)}${ext}`, inline ? 'inline' : 'attachment'));
     reply.header('Content-Type', ext === '.pdf' ? 'application/pdf' : 'application/epub+zip');
     reply.header('Content-Length', fs.statSync(file).size);
     return reply.send(fs.createReadStream(file));

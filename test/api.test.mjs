@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
-import { mockUpstream, multipart, opdsFeed, removeDir, tinyEpub, tinyJpeg, tinyPdf, useTempDataDir } from './helpers.mjs';
+import { bookEpub, mockUpstream, multipart, opdsFeed, removeDir, tinyEpub, tinyJpeg, tinyPdf, useTempDataDir } from './helpers.mjs';
 
 const dataDir = useTempDataDir();
 const distDir = path.join(dataDir, 'dist');
@@ -296,9 +296,60 @@ describe('uploads and downloads', () => {
       return book.title;
     };
     assert.equal(await titleFor('Jane Austen - Emma.epub'), 'Jane Austen - Emma');
-    assert.equal(await titleFor('  _the__great--gatsby_ .EPUB'), 'the great gatsby');
+    assert.equal(await titleFor('  _the__small--gatsby_ .EPUB'), 'the small gatsby');
     assert.equal(await titleFor('---.epub'), 'Untitled upload');
     assert.equal(await titleFor('.epub'), 'Untitled upload');
+  });
+
+  test('an upload fills in the book that is already shelved without a file', async () => {
+    const before = (await get('/api/books')).json();
+    const paper = before.find((b) => b.id === 'bk-wuthering');
+    const send = () => app.inject({ method: 'POST', url: '/api/books/upload', ...multipart([
+      { name: 'title', value: 'wuthering heights' },
+      { name: 'author', value: 'Bronte, Emily' },
+      { name: 'shelf_id', value: 'bedside' },
+      { name: 'file', filename: 'wh.epub', content: epub }
+    ]) });
+
+    const res = await send();
+    assert.equal(res.statusCode, 200, res.body);
+    const filled = res.json();
+    assert.equal(filled.id, 'bk-wuthering');
+    assert.equal(filled.filled_existing, true);
+    assert.equal(filled.epub_path, 'bk-wuthering.epub');
+    assert.equal(filled.file_size_bytes, epub.length);
+    assert.equal(filled.kindle_status, 'ready');
+    assert.equal(filled.source_name, 'Uploaded EPUB');
+    // Everything the owner had stays, the shelf included.
+    for (const key of ['title', 'author', 'shelf_id', 'slot_index', 'cover_url', 'marginalia', 'edition_label', 'catalog_no', 'year', 'isbn', 'pages']) {
+      assert.equal(filled[key], paper[key], key);
+    }
+    assert.equal((await get('/api/books')).json().length, before.length, 'no second copy');
+    assert.ok((await get('/api/books/bk-wuthering/download')).rawPayload.equals(epub));
+
+    // It has its file now, so the same upload again is a book of its own.
+    const again = (await send()).json();
+    assert.notEqual(again.id, 'bk-wuthering');
+    assert.equal(again.filled_existing, undefined);
+    assert.equal(again.shelf_id, 'bedside');
+    await app.inject({ method: 'DELETE', url: `/api/books/${again.id}` });
+  });
+
+  test('a file name is enough when it points at exactly one book', async () => {
+    const upload = async (filename) => (await app.inject({ method: 'POST', url: '/api/books/upload', ...multipart([{ name: 'file', filename, content: epub }]) })).json();
+
+    const gatsby = await upload('The_Great_Gatsby.epub');
+    assert.equal(gatsby.id, 'bk-gatsby');
+    assert.equal(gatsby.title, 'The Great Gatsby');
+    assert.equal(gatsby.author, 'F. Scott Fitzgerald');
+
+    // Two shelved books share this title, so nothing is guessed.
+    const first = (await json('POST', '/api/books', { title: 'Collected Letters', author: 'One Writer' })).json();
+    const second = (await json('POST', '/api/books', { title: 'Collected Letters', author: 'Another Writer' })).json();
+    const letters = await upload('collected-letters.epub');
+    assert.ok(![first.id, second.id].includes(letters.id));
+    assert.equal(letters.filled_existing, undefined);
+    for (const id of [first.id, second.id, letters.id]) await app.inject({ method: 'DELETE', url: `/api/books/${id}` });
   });
 
   test('refuses files that are not books, and leaves nothing behind', async () => {
@@ -346,6 +397,252 @@ describe('uploads and downloads', () => {
     const res = await get('/api/books/bk-pride/download');
     assert.equal(res.statusCode, 200);
     assert.equal((await get('/api/books')).json().find((b) => b.id === 'bk-pride').epub_path, 'bk-pride.epub');
+  });
+});
+
+describe('giving a shelved book its file', () => {
+  const epub = tinyEpub();
+  const attach = (id, content, filename = 'book.epub') =>
+    app.inject({ method: 'POST', url: `/api/books/${id}/file`, ...multipart([{ name: 'file', filename, content }]) });
+
+  test('a book that had none gets one', async () => {
+    const res = await attach('bk-mobydick', epub);
+    assert.equal(res.statusCode, 200, res.body);
+    const book = res.json();
+    assert.equal(book.epub_path, 'bk-mobydick.epub');
+    assert.equal(book.file_size_bytes, epub.length);
+    assert.equal(book.kindle_status, 'ready');
+    assert.equal(book.source_name, 'Uploaded EPUB');
+    assert.equal(book.title, 'Moby Dick');
+    assert.equal(book.cover_url, '/covers/mobydick.jpg');
+    assert.ok((await get('/api/books/bk-mobydick/download')).rawPayload.equals(epub));
+  });
+
+  test('a PDF replaces the EPUB, and the old file goes', async () => {
+    const res = await attach('bk-mobydick', tinyPdf(), 'scan.pdf');
+    assert.equal(res.statusCode, 200, res.body);
+    assert.equal(res.json().epub_path, 'bk-mobydick.pdf');
+    assert.equal(res.json().source_name, 'Uploaded PDF');
+    assert.equal(fs.existsSync(path.join(EPUB_DIR, 'bk-mobydick.epub')), false);
+    assert.equal((await get('/api/books/bk-mobydick/download')).headers['content-type'], 'application/pdf');
+  });
+
+  test('a PDF can be opened in the browser; an EPUB is always a download', async () => {
+    const inline = await get('/api/books/bk-mobydick/download?inline=1');
+    assert.match(inline.headers['content-disposition'], /^inline; filename="Moby Dick\.pdf"/);
+    assert.match((await get('/api/books/bk-mobydick/download')).headers['content-disposition'], /^attachment; /);
+    assert.match((await get('/api/books/bk-wuthering/download?inline=1')).headers['content-disposition'], /^attachment; /);
+  });
+
+  test('what is not a book is refused and the current file stays', async () => {
+    const before = fs.readdirSync(EPUB_DIR).sort();
+    const res = await attach('bk-mobydick', '<html><body>sign in</body></html>');
+    assert.equal(res.statusCode, 415);
+    assert.match(res.json().error, /not an EPUB or a PDF/);
+    assert.equal((await attach('bk-nope', epub)).statusCode, 404);
+    assert.equal((await json('POST', '/api/books/bk-mobydick/file', { file: 'x' })).statusCode, 400);
+    assert.equal((await app.inject({ method: 'POST', url: '/api/books/bk-mobydick/file', ...multipart([{ name: 'title', value: 'no file' }]) })).statusCode, 400);
+    assert.deepEqual(fs.readdirSync(EPUB_DIR).sort(), before, 'nothing added, nothing lost');
+    assert.equal((await get('/api/books')).json().find((b) => b.id === 'bk-mobydick').epub_path, 'bk-mobydick.pdf');
+  });
+});
+
+describe('cover pictures', () => {
+  const jpeg = tinyJpeg();
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(600, 3)]);
+  const coverDir = path.join(dataDir, 'covers');
+  const send = (id, content, filename = 'cover.jpg', type = 'image/jpeg') =>
+    app.inject({ method: 'POST', url: `/api/books/${id}/cover`, ...multipart([{ name: 'cover', filename, content, type }]) });
+
+  test('an uploaded picture becomes the cover, at an address of its own', async () => {
+    const res = await send('bk-dracula', jpeg);
+    assert.equal(res.statusCode, 200, res.body);
+    const first = res.json().cover_url;
+    assert.match(first, /^\/data\/covers\/bk-dracula-[0-9a-f]{10}\.jpg$/);
+    const served = await get(first);
+    assert.equal(served.statusCode, 200);
+    assert.equal(served.headers['content-type'], 'image/jpeg');
+    assert.ok(served.rawPayload.equals(jpeg));
+
+    // Another picture has another address, so no browser shows the old one, and the old file goes.
+    const second = (await send('bk-dracula', png, 'cover.png', 'image/png')).json().cover_url;
+    assert.match(second, /^\/data\/covers\/bk-dracula-[0-9a-f]{10}\.png$/);
+    assert.equal((await get(first)).statusCode, 404);
+    assert.deepEqual(fs.readdirSync(coverDir), [path.basename(second)]);
+  });
+
+  test('a cover two books share stays until neither shows it', async () => {
+    const shared = (await get('/api/books')).json().find((b) => b.id === 'bk-dracula').cover_url;
+    assert.equal((await json('PATCH', '/api/books/bk-doriangray', { cover_url: shared })).json().cover_url, shared);
+
+    // Clearing the cover puts the stock picture back.
+    assert.equal((await json('PATCH', '/api/books/bk-dracula', { cover_url: '' })).json().cover_url, '/covers/gatsby.jpg');
+    assert.equal((await get(shared)).statusCode, 200, 'Dorian Gray still shows it');
+    assert.equal((await json('PATCH', '/api/books/bk-doriangray', { cover_url: '/covers/doriangray.jpg' })).json().cover_url, '/covers/doriangray.jpg');
+    assert.equal((await get(shared)).statusCode, 404);
+    assert.deepEqual(fs.readdirSync(coverDir), []);
+    await json('PATCH', '/api/books/bk-dracula', { cover_url: '/covers/dracula.jpg' });
+  });
+
+  test('refuses what is not a picture, and keeps the cover the book had', async () => {
+    const cases = [
+      [Buffer.from('<html>not a picture</html>'.padEnd(600)), 415, /not a JPEG, PNG, WebP or GIF/],
+      [Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'.padEnd(600)), 415, /not a JPEG, PNG, WebP or GIF/],
+      [Buffer.from([0xff, 0xd8, 0xff, 0xd9]), 415, /not a JPEG, PNG, WebP or GIF/],
+      [Buffer.concat([jpeg, Buffer.alloc(8 * 1024 * 1024)]), 413, /larger than 8 MB/]
+    ];
+    for (const [content, status, message] of cases) {
+      const res = await send('bk-dracula', content);
+      assert.equal(res.statusCode, status, res.body.slice(0, 120));
+      assert.match(res.json().error, message);
+    }
+    assert.equal((await send('bk-nope', jpeg)).statusCode, 404);
+    assert.equal((await json('POST', '/api/books/bk-dracula/cover', { cover: 'x' })).statusCode, 400);
+    assert.equal((await app.inject({ method: 'POST', url: '/api/books/bk-dracula/cover', ...multipart([{ name: 'note', value: 'no picture' }]) })).statusCode, 400);
+    assert.equal((await get('/api/books')).json().find((b) => b.id === 'bk-dracula').cover_url, '/covers/dracula.jpg');
+    assert.deepEqual(fs.readdirSync(coverDir), []);
+  });
+
+  test('removing a book removes its stored cover', async () => {
+    const book = (await json('POST', '/api/books', { title: 'Short Stay' })).json();
+    const cover = (await send(book.id, jpeg)).json().cover_url;
+    assert.equal((await get(cover)).statusCode, 200);
+    await app.inject({ method: 'DELETE', url: `/api/books/${book.id}` });
+    assert.equal((await get(cover)).statusCode, 404);
+  });
+});
+
+describe('what an EPUB says about itself', () => {
+  const cover = tinyJpeg();
+  const voyage = bookEpub({
+    title: 'The Voyage Out',
+    author: 'Virginia Woolf',
+    year: '1915',
+    isbn: '9780199539307',
+    cover,
+    chapters: [
+      { title: 'The Thames', html: '<p>As the streets that lead from the Strand are very narrow, it is better not to walk down them arm-in-arm.</p><p>Second paragraph.</p>' },
+      { title: 'At Sea', html: '<p>Plain <em>and</em> simple.<script>alert(1)</script></p><blockquote><p>A letter, quoted.</p></blockquote><hr/><p>After the break,<br/>a new line.</p>' }
+    ]
+  });
+  const upload = (parts) => app.inject({ method: 'POST', url: '/api/books/upload', ...multipart(parts) });
+  const remove = (id) => app.inject({ method: 'DELETE', url: `/api/books/${id}` });
+  let shelved;
+
+  test('an upload with nothing typed takes its title, author, year, ISBN and cover from the file', async () => {
+    const res = await upload([{ name: 'file', filename: 'download (3).epub', content: voyage }]);
+    assert.equal(res.statusCode, 200, res.body);
+    shelved = res.json();
+    assert.equal(shelved.title, 'The Voyage Out');
+    assert.equal(shelved.author, 'Virginia Woolf');
+    assert.equal(shelved.year, '1915');
+    assert.equal(shelved.isbn, '9780199539307');
+    assert.equal(shelved.filled_existing, undefined);
+    assert.match(shelved.cover_url, new RegExp(`^/data/covers/${shelved.id}-[0-9a-f]{10}\\.jpg$`));
+    assert.ok((await get(shelved.cover_url)).rawPayload.equals(cover));
+  });
+
+  test('what was typed wins over what the file says', async () => {
+    const res = await upload([{ name: 'title', value: 'My Own Name For It' }, { name: 'file', filename: 'x.epub', content: voyage }]);
+    const book = res.json();
+    assert.equal(book.title, 'My Own Name For It');
+    assert.equal(book.author, 'Virginia Woolf');
+    await remove(book.id);
+  });
+
+  test('the preview lists the chapters and gives one as plain text', async () => {
+    const info = await get(`/api/books/${shelved.id}/preview`);
+    assert.equal(info.statusCode, 200, info.body);
+    assert.deepEqual(info.json(), {
+      title: 'The Voyage Out',
+      author: 'Virginia Woolf',
+      language: 'en',
+      publisher: '',
+      year: '1915',
+      isbn: '9780199539307',
+      description: '',
+      chapters: [{ index: 0, title: 'The Thames' }, { index: 1, title: 'At Sea' }],
+      hasCover: true
+    });
+
+    const chapter = await get(`/api/books/${shelved.id}/preview/1`);
+    assert.equal(chapter.statusCode, 200, chapter.body);
+    assert.deepEqual(chapter.json(), {
+      index: 1,
+      title: 'At Sea',
+      chapterCount: 2,
+      blocks: [
+        { type: 'heading', text: 'At Sea' },
+        { type: 'paragraph', text: 'Plain and simple.' },
+        { type: 'quote', text: 'A letter, quoted.' },
+        { type: 'break', text: '' },
+        { type: 'paragraph', text: 'After the break,\na new line.' }
+      ],
+      truncated: false
+    });
+  });
+
+  test('a preview that cannot be given says why', async () => {
+    const cases = [
+      [`/api/books/${shelved.id}/preview/2`, 404, /^That chapter does not exist\.$/],
+      [`/api/books/${shelved.id}/preview/-1`, 404, /^That chapter does not exist\.$/],
+      [`/api/books/${shelved.id}/preview/first`, 404, /^That chapter does not exist\.$/],
+      [`/api/books/${shelved.id}/preview/1e0`, 404, /^That chapter does not exist\.$/],
+      ['/api/books/bk-nope/preview', 404, /^Book not found$/],
+      ['/api/books/bk-dracula/preview', 404, /holds no file for this book yet/],
+      ['/api/books/bk-dracula/preview/0', 404, /holds no file for this book yet/],
+      ['/api/books/bk-mobydick/preview', 415, /Only an EPUB can be previewed here/],
+      // A ZIP with the EPUB marker and no book inside.
+      ['/api/books/bk-wuthering/preview', 422, /^This file is not a readable EPUB\.$/],
+      ['/api/books/bk-wuthering/preview/0', 422, /^This file is not a readable EPUB\.$/]
+    ];
+    for (const [url, status, message] of cases) {
+      const res = await get(url);
+      assert.equal(res.statusCode, status, url);
+      assert.match(res.json().error, message, url);
+    }
+  });
+
+  test('the ISBN inside the file finds the book already on the shelf, whatever it is called there', async () => {
+    const paper = (await json('POST', '/api/books', { title: 'Woolf, first novel', author: 'V. Woolf', isbn: '0-19-953930-8', shelf_id: 'bedside' })).json();
+    const res = await upload([{ name: 'file', filename: 'voyage.epub', content: voyage }]);
+    assert.equal(res.statusCode, 200, res.body);
+    const filled = res.json();
+    assert.equal(filled.id, paper.id);
+    assert.equal(filled.filled_existing, true);
+    assert.equal(filled.title, 'Woolf, first novel');
+    assert.equal(filled.author, 'V. Woolf');
+    assert.equal(filled.isbn, '0-19-953930-8');
+    assert.equal(filled.year, '1915', 'a blank year is filled in');
+    assert.equal(filled.epub_path, `${paper.id}.epub`);
+    // It had only the stock picture, so the file's own cover is shown.
+    assert.match(filled.cover_url, new RegExp(`^/data/covers/${paper.id}-[0-9a-f]{10}\\.jpg$`));
+    assert.ok((await get(filled.cover_url)).rawPayload.equals(cover));
+    await remove(paper.id);
+    assert.equal((await get(filled.cover_url)).statusCode, 404);
+    assert.equal((await get(shelved.cover_url)).statusCode, 200, 'the first upload keeps its own copy of the picture');
+  });
+
+  test('a file given to a shelved book fills in only what was blank', async () => {
+    const plain = (await json('POST', '/api/books', { title: 'Blank Slate' })).json();
+    assert.equal(plain.cover_url, '/covers/gatsby.jpg');
+    const res = await app.inject({ method: 'POST', url: `/api/books/${plain.id}/file`, ...multipart([{ name: 'file', filename: 'v.epub', content: voyage }]) });
+    assert.equal(res.statusCode, 200, res.body);
+    const book = res.json();
+    assert.equal(book.title, 'Blank Slate');
+    assert.equal(book.year, '1915');
+    assert.equal(book.isbn, '9780199539307');
+    assert.match(book.cover_url, new RegExp(`^/data/covers/${plain.id}-[0-9a-f]{10}\\.jpg$`));
+
+    // A book with artwork of its own keeps it.
+    const dracula = await app.inject({ method: 'POST', url: '/api/books/bk-dracula/file', ...multipart([{ name: 'file', filename: 'v.epub', content: voyage }]) });
+    assert.equal(dracula.json().cover_url, '/covers/dracula.jpg');
+    assert.equal((await get('/api/books/bk-dracula/preview')).json().title, 'The Voyage Out');
+
+    await remove(plain.id);
+    await remove(shelved.id);
+    assert.equal((await get(shelved.cover_url)).statusCode, 404, 'the last book showing that picture is gone');
+    assert.deepEqual(fs.readdirSync(path.join(dataDir, 'covers')), []);
   });
 });
 

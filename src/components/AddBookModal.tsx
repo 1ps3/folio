@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Barcode, UploadSimple, X } from '@phosphor-icons/react';
 import { api } from '../api';
-import { errorText } from '../format';
+import { BOOK_FILE_TYPES, MAX_UPLOAD_BYTES, errorText } from '../format';
 import type { Book, Shelf } from '../types';
+import { BarcodeScanner } from './BarcodeScanner';
 
 interface AddBookModalProps {
   open: boolean;
@@ -11,9 +12,6 @@ interface AddBookModalProps {
   onCreated: (book: Book) => void;
   onNotify: (msg: string) => void;
 }
-
-/** The server refuses uploads above this size. */
-const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 
 export const AddBookModal: React.FC<AddBookModalProps> = ({
   open,
@@ -25,6 +23,8 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
   const [tab, setTab] = useState<'isbn' | 'upload'>('isbn');
   const [isbn, setIsbn] = useState('');
   const [lookingUp, setLookingUp] = useState(false);
+  const [scanning, setScanning] = useState(false);
+  const scanButtonRef = useRef<HTMLButtonElement>(null);
   const [title, setTitle] = useState('');
   const [author, setAuthor] = useState('');
   const [year, setYear] = useState('');
@@ -45,16 +45,23 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
+  // The dialog stays mounted while closed; without this it would reopen with the camera on.
+  useEffect(() => {
+    if (!open) setScanning(false);
+  }, [open]);
+
   if (!open) return null;
 
   // The shelf picked earlier may have been removed since; fall back to the first one.
   const chosenShelfId = shelves.some((s) => s.id === shelfId) ? shelfId : shelves[0]?.id || '';
 
-  const handleLookupIsbn = async () => {
-    if (!isbn.trim() || lookingUp) return;
+  const lookUp = async (number: string) => {
+    if (!number || lookingUp) return;
+    // A number is on its way, typed or scanned, so the camera has nothing left to do.
+    setScanning(false);
     setLookingUp(true);
     try {
-      const info = await api.lookupIsbn(isbn.trim());
+      const info = await api.lookupIsbn(number);
       setTitle(info.title);
       setAuthor(info.author);
       setYear(info.year);
@@ -66,6 +73,13 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
     } finally {
       setLookingUp(false);
     }
+  };
+
+  const handleLookupIsbn = () => lookUp(isbn.trim());
+
+  const handleScanned = (scanned: string) => {
+    setIsbn(scanned);
+    lookUp(scanned);
   };
 
   const resetForm = () => {
@@ -168,7 +182,10 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => setTab('upload')}
+            onClick={() => {
+              setTab('upload');
+              setScanning(false);
+            }}
             aria-pressed={tab === 'upload'}
             className={`flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-lg font-mono-editorial text-[10px] uppercase border cursor-pointer ${
               tab === 'upload'
@@ -194,12 +211,27 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
                     handleLookupIsbn();
                   }
                 }}
-                placeholder="13-digit ISBN (e.g. 9780140449266)"
+                placeholder="13-digit ISBN"
                 aria-label="ISBN"
                 enterKeyHint="search"
                 maxLength={20}
-                className="flex-1 bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 font-mono-editorial text-[12px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
+                className="flex-1 min-w-0 bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 font-mono-editorial text-[12px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
               />
+              <button
+                ref={scanButtonRef}
+                type="button"
+                onClick={() => setScanning(!scanning)}
+                disabled={lookingUp}
+                aria-expanded={scanning}
+                aria-label="Scan the barcode"
+                className={`min-h-10 inline-flex items-center gap-1.5 font-mono-editorial text-[10px] px-3 rounded-lg border cursor-pointer ${
+                  scanning
+                    ? 'bg-[#e2729b]/15 border-[#e2729b] text-[#f4f1ea]'
+                    : 'bg-[#262421] hover:bg-[#312e2a] border-[#f4f1ea]/10 text-[#f4f1ea]'
+                }`}
+              >
+                <Barcode size={14} /> Scan
+              </button>
               <button
                 type="button"
                 onClick={handleLookupIsbn}
@@ -213,7 +245,7 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
             <label className="block border border-dashed border-[#f4f1ea]/20 hover:border-[#e2729b] rounded-lg p-4 text-center cursor-pointer bg-[#12110f]">
               <input
                 type="file"
-                accept=".epub,.pdf,application/epub+zip,application/pdf"
+                accept={BOOK_FILE_TYPES}
                 onChange={(e) => setFile(e.target.files?.[0] || null)}
                 className="hidden"
               />
@@ -221,6 +253,16 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
                 {file ? `Selected: ${file.name}` : 'Tap to choose an .epub or .pdf file'}
               </span>
             </label>
+          )}
+
+          {tab === 'isbn' && scanning && (
+            <BarcodeScanner
+              onDetected={handleScanned}
+              onClose={() => {
+                setScanning(false);
+                scanButtonRef.current?.focus();
+              }}
+            />
           )}
 
           <input

@@ -1,13 +1,16 @@
 import type {
   AppSettings,
   Book,
+  BookPreview,
   DirectorySource,
   HealthInfo,
+  PreviewChapter,
   QueueJob,
   SearchResult,
   SearchSourceStatus,
   Shelf
 } from './types';
+import { noticeAnswer } from './offline';
 
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   let res: Response;
@@ -21,8 +24,10 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
       }
     });
   } catch {
+    noticeAnswer(url, init?.method, 0);
     throw new Error('Could not reach the Folio server. Check that it is running.');
   }
+  noticeAnswer(url, init?.method, res.status);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error((data && data.error) || `Request failed (${res.status})`);
@@ -50,9 +55,29 @@ export const api = {
   /** Moves a book one place along its own shelf. */
   reorderBook: (bookId: string, delta: -1 | 1) =>
     jsonFetch<Book>(`/api/books/${enc(bookId)}/reorder`, { method: 'POST', body: JSON.stringify({ delta }) }),
+  /** Puts a book at a 0-based place on its own shelf. */
+  placeBook: (bookId: string, position: number) =>
+    jsonFetch<Book>(`/api/books/${enc(bookId)}/reorder`, { method: 'POST', body: JSON.stringify({ position }) }),
   /** Removes the book and its stored file. */
   deleteBook: (bookId: string) => jsonFetch<{ ok: boolean }>(`/api/books/${enc(bookId)}`, { method: 'DELETE' }),
   uploadBook: (form: FormData) => jsonFetch<Book>('/api/books/upload', { method: 'POST', body: form }),
+  /** Gives a shelved book its EPUB or PDF, in place of any file it had. */
+  attachFile: (bookId: string, file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    return jsonFetch<Book>(`/api/books/${enc(bookId)}/file`, { method: 'POST', body: form });
+  },
+  /** Replaces the cover with a picture from this device. */
+  uploadCover: (bookId: string, picture: Blob) => {
+    const form = new FormData();
+    form.append('cover', picture, 'cover.jpg');
+    return jsonFetch<Book>(`/api/books/${enc(bookId)}/cover`, { method: 'POST', body: form });
+  },
+  /** The stored file. A PDF can be opened in the browser's own reader instead of saved. */
+  fileUrl: (bookId: string, open = false) => `/api/books/${enc(bookId)}/download${open ? '?inline=1' : ''}`,
+  getPreview: (bookId: string) => jsonFetch<BookPreview>(`/api/books/${enc(bookId)}/preview`),
+  getPreviewChapter: (bookId: string, index: number) =>
+    jsonFetch<PreviewChapter>(`/api/books/${enc(bookId)}/preview/${index}`),
   sendToKindle: (bookId: string) =>
     jsonFetch<{ ok: boolean; mode: string; message: string }>(`/api/books/${enc(bookId)}/send-kindle`, { method: 'POST', body: '{}' }),
 

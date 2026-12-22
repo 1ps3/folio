@@ -31,6 +31,31 @@ export interface Book {
   edition_label: string;
   catalog_no: string;
   created_at: string;
+  /** Only in the answer to an upload: true when the file went to a book that was already shelved. */
+  filled_existing?: boolean;
+}
+
+/** What an EPUB says about itself, and its chapters in reading order. */
+export interface BookPreview {
+  title: string;
+  author: string;
+  language: string;
+  publisher: string;
+  year: string;
+  isbn: string;
+  description: string;
+  hasCover: boolean;
+  chapters: Array<{ index: number; title: string }>;
+}
+
+/** One chapter of an EPUB as plain text. The book's own markup never reaches the page. */
+export interface PreviewChapter {
+  index: number;
+  title: string;
+  chapterCount: number;
+  blocks: Array<{ type: 'heading' | 'paragraph' | 'quote' | 'break'; text: string }>;
+  /** True when a very long chapter was cut short. */
+  truncated: boolean;
 }
 
 export type DirectoryKind =

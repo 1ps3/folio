@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, ArrowRight, Plus, Trash } from '@phosphor-icons/react';
+import { api } from '../api';
 import { Book3D, getBook3DDimensions } from '../components/Book3D';
+import { ShelfDragLayer, ShelfSpine } from '../components/ShelfDragLayer';
 import { fileKind, fileSizeLabel } from '../format';
+import type { DropTarget } from '../shelfOrder';
 import type { Book, Shelf } from '../types';
 
 interface LibraryViewProps {
@@ -16,7 +19,13 @@ interface LibraryViewProps {
   onSendKindle: (book: Book) => Promise<void>;
   onMoveBookShelf: (book: Book, shelfId: string) => Promise<void>;
   onReorderBook: (book: Book, delta: -1 | 1) => Promise<void>;
-  onDeleteBook: (book: Book) => Promise<void>;
+  /** A spine was dropped right before or after another one. */
+  onPlaceBook: (book: Book, target: DropTarget) => void;
+  /** Resolves to true once the book is gone. */
+  onDeleteBook: (book: Book) => Promise<boolean>;
+  onEditBook: (book: Book) => void;
+  /** Opens the book's EPUB for reading. */
+  onPreviewBook: (book: Book) => void;
   /** Resolves to true once the shelf exists. */
   onCreateShelf: (name: string, room: string) => Promise<boolean>;
   onDeleteShelf: (shelf: Shelf) => Promise<void>;
@@ -35,7 +44,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onSendKindle,
   onMoveBookShelf,
   onReorderBook,
+  onPlaceBook,
   onDeleteBook,
+  onEditBook,
+  onPreviewBook,
   onCreateShelf,
   onDeleteShelf,
   sendingId
@@ -325,33 +337,21 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           >
             <div className="flex justify-between items-center font-mono-editorial text-[9px] tracking-[0.1em] text-[#6f6a62] px-4 mb-2 gap-2">
               <span className="truncate">{bayHeading}</span>
-              <span className="shrink-0 hidden sm:inline">TAP ANY SPINE TO PULL OFF SHELF</span>
+              <span className="shrink-0 hidden sm:inline">TAP A SPINE TO PULL · DRAG TO REARRANGE</span>
             </div>
 
-            {shelfRows.map((rowBooks, rowIndex) => (
-              <div key={rowIndex} className={rowIndex > 0 ? 'pt-2' : ''}>
-                <div className="flex items-end gap-[7px] px-5 pt-7 min-h-[218px]">
-                  {rowBooks.map((b) => {
-                    const isPulled = pulledBook?.id === b.id;
-                    return (
-                      <Book3D
-                        key={b.id}
-                        title={b.title}
-                        coverUrl={b.cover_url}
-                        spineColor={b.spine_color}
-                        spineDark={b.spine_dark}
-                        pages={b.pages}
-                        size="shelf"
-                        pose="spine"
-                        pulled={isPulled}
-                        onClick={() => onSelectBook(b)}
-                      />
-                    );
-                  })}
+            <ShelfDragLayer bookcase={bookcaseEl} books={filtered} pulledId={pulledId} onPlaceBook={onPlaceBook}>
+              {shelfRows.map((rowBooks, rowIndex) => (
+                <div key={rowIndex} data-shelf-tier="" className={rowIndex > 0 ? 'pt-2' : ''}>
+                  <div className="flex items-end gap-[7px] px-5 pt-7 min-h-[218px]">
+                    {rowBooks.map((b) => (
+                      <ShelfSpine key={b.id} book={b} pulled={b.id === pulledId} onClick={() => onSelectBook(b)} />
+                    ))}
+                  </div>
+                  <div className="walnut-plank" />
                 </div>
-                <div className="walnut-plank" />
-              </div>
-            ))}
+              ))}
+            </ShelfDragLayer>
           </div>
 
           {/* Pulled-from-Shelf Focal 3D Inspector */}
@@ -401,6 +401,32 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     className="bg-transparent border-0 border-b border-[#f4f1ea]/20 pb-0.5 text-[12.5px] text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer"
                   >
                     View library slip
+                  </button>
+                  {pulledBook.epub_path &&
+                    (fileKind(pulledBook) === 'PDF' ? (
+                      <a
+                        href={api.fileUrl(pulledBook.id, true)}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="border-b border-[#f4f1ea]/20 pb-0.5 text-[12.5px] text-[#8f887d] hover:text-[#f4f1ea] no-underline"
+                      >
+                        Open PDF
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onPreviewBook(pulledBook)}
+                        className="bg-transparent border-0 border-b border-[#f4f1ea]/20 pb-0.5 text-[12.5px] text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer"
+                      >
+                        Preview
+                      </button>
+                    ))}
+                  <button
+                    type="button"
+                    onClick={() => onEditBook(pulledBook)}
+                    className="bg-transparent border-0 border-b border-[#f4f1ea]/20 pb-0.5 text-[12.5px] text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer"
+                  >
+                    Edit details
                   </button>
                 </div>
 

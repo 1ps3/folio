@@ -10,12 +10,17 @@ import {
 } from '@phosphor-icons/react';
 import { api } from './api';
 import { AddBookModal } from './components/AddBookModal';
+import { EditBookSheet } from './components/EditBookSheet';
+import { PreviewSheet } from './components/PreviewSheet';
 import { JournalView } from './views/JournalView';
 import { LibraryView } from './views/LibraryView';
 import { DigView } from './views/DigView';
 import { SlipView } from './views/SlipView';
 import { DirectoriesView } from './views/DirectoriesView';
 import { errorText } from './format';
+import { startOffline, useOffline } from './offline';
+import { placeBeside } from './shelfOrder';
+import type { DropTarget } from './shelfOrder';
 import { VIEW_IDS } from './types';
 import type {
   AppSettings,
@@ -32,6 +37,8 @@ function viewFromHash(): ViewId {
   const name = window.location.hash.replace(/^#\/?/, '');
   return (VIEW_IDS as readonly string[]).includes(name) ? (name as ViewId) : 'journal';
 }
+
+startOffline();
 
 const isActiveJob = (job: QueueJob) =>
   job.status === 'queued' || job.status === 'downloading' || job.status === 'processing';
@@ -57,7 +64,10 @@ export const App: React.FC = () => {
   const [selectedShelfId, setSelectedShelfId] = useState<string>('all');
   const [sendingId, setSendingId] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [previewId, setPreviewId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const { offline, returns } = useOffline();
 
   const toastTimer = useRef<number | undefined>(undefined);
   const notify = useCallback((msg: string) => {
@@ -68,23 +78,34 @@ export const App: React.FC = () => {
   }, []);
   useEffect(() => () => window.clearTimeout(toastTimer.current), []);
 
-  const refreshAll = useCallback(async () => {
-    const [b, s, d, q, cfg] = await Promise.all([
-      api.getBooks(),
-      api.getShelves(),
-      api.getDirectories(),
-      api.getQueue(),
-      api.getSettings()
-    ]);
-    setBooks(b);
-    setShelves(s);
-    setDirectories(d);
-    setQueue(q);
-    setSettings(cfg);
-    setActiveBookId((cur) => cur || b[0]?.id || null);
+  // A change made on this device is ahead of the server for a moment. A background
+  // refresh that overlaps one would put the older list back, so it is dropped:
+  // `changes` counts every such change, `unanswered` those the server has yet to confirm.
+  const local = useRef({ changes: 0, unanswered: 0 });
+  /** Shows a book list that a change on this device produced. */
+  const commitBooks = useCallback((next: React.SetStateAction<Book[]>) => {
+    local.current.changes += 1;
+    setBooks(next);
   }, []);
 
-  // First load. If the server is not up yet, say so once and keep trying.
+  const refreshAll = useCallback(async () => {
+    // Offline only the books and shelves are answered. The rest keeps the values it
+    // has, and does not hold up the shelves while it waits for a silent server.
+    const rest = Promise.allSettled([
+      api.getDirectories().then(setDirectories),
+      api.getQueue().then(setQueue),
+      api.getSettings().then(setSettings)
+    ]);
+    const seen = local.current.changes;
+    const [b, s] = await Promise.all([api.getBooks(), api.getShelves()]);
+    // A change made here while the list was on its way is newer than the list.
+    if (local.current.unanswered === 0 && local.current.changes === seen) setBooks(b);
+    setShelves(s);
+    setActiveBookId((cur) => cur || b[0]?.id || null);
+    await rest;
+  }, []);
+
+  // First load, and again each time the server comes back. If it is not up yet, say so once and keep trying.
   useEffect(() => {
     let cancelled = false;
     let retry: number | undefined;
@@ -104,7 +125,24 @@ export const App: React.FC = () => {
       cancelled = true;
       window.clearTimeout(retry);
     };
-  }, [refreshAll, notify]);
+  }, [refreshAll, notify, returns]);
+
+  // The shelves change from other devices too. Coming back to this page (another
+  // tab, a phone unlocked again, the installed app reopened) reads them again,
+  // quietly: if that fails, the page keeps what it shows.
+  useEffect(() => {
+    // Out of reach there is nothing new to read, and the server's return starts a full load above.
+    if (offline) return;
+    let reading = false;
+    const onReturn = async () => {
+      if (document.visibilityState !== 'visible' || reading) return;
+      reading = true;
+      await refreshAll().catch(() => {});
+      reading = false;
+    };
+    document.addEventListener('visibilitychange', onReturn);
+    return () => document.removeEventListener('visibilitychange', onReturn);
+  }, [refreshAll, offline]);
 
   useEffect(() => {
     const onHashChange = () => setView(viewFromHash());
@@ -121,10 +159,15 @@ export const App: React.FC = () => {
     let timer: number | undefined;
     const tick = async () => {
       try {
-        const [q, b] = await Promise.all([api.getQueue(), api.getBooks()]);
+        // The ledger first, the shelves second: a job seen finished in the one has its book in the other.
+        const q = await api.getQueue();
+        const seen = local.current.changes;
+        const b = await api.getBooks();
         if (cancelled) return;
-        setQueue(q);
-        setBooks(b);
+        const fresh = local.current.unanswered === 0 && local.current.changes === seen;
+        if (fresh) setBooks(b);
+        // Without a fresh list the ledger is not allowed to end the refreshing yet.
+        if (fresh || q.some(isActiveJob)) setQueue(q);
       } catch {
         // The server may be restarting; try again on the next tick.
       }
@@ -145,13 +188,19 @@ export const App: React.FC = () => {
     }
   }, [shelves, selectedShelfId]);
 
+  const offlineLabel = books.length > 0 ? 'Offline · saved copy' : 'Offline';
+
   const activeBook = books.find((b) => b.id === activeBookId) || books[0] || null;
+  const editingBook = (editingId && books.find((b) => b.id === editingId)) || null;
+  const previewBook = (previewId && books.find((b) => b.id === previewId)) || null;
+  const closeEdit = useCallback(() => setEditingId(null), []);
+  const closePreview = useCallback(() => setPreviewId(null), []);
 
   const handleSendKindle = async (book: Book) => {
     setSendingId(book.id);
     try {
       const res = await api.sendToKindle(book.id);
-      setBooks((prev) => prev.map((b) => (b.id === book.id ? { ...b, kindle_status: 'sent' } : b)));
+      commitBooks((prev) => prev.map((b) => (b.id === book.id ? { ...b, kindle_status: 'sent' } : b)));
       notify(res.message);
     } catch (err) {
       notify(errorText(err, 'Kindle delivery failed'));
@@ -164,7 +213,7 @@ export const App: React.FC = () => {
   const handleUpdateMarginalia = async (book: Book, note: string) => {
     try {
       const updated = await api.updateBook(book.id, { marginalia: note });
-      setBooks((prev) => prev.map((b) => (b.id === book.id ? updated : b)));
+      commitBooks((prev) => prev.map((b) => (b.id === book.id ? updated : b)));
       notify('Saved marginalia note');
       return true;
     } catch (err) {
@@ -176,16 +225,22 @@ export const App: React.FC = () => {
   // The slider moves the number at once; the server hears about it when the dragging pauses.
   const progressTimers = useRef(new Map<string, number>());
   const handleUpdateProgress = (book: Book, progress: number) => {
-    setBooks((prev) => prev.map((b) => (b.id === book.id ? { ...b, reading_progress: progress } : b)));
+    commitBooks((prev) => prev.map((b) => (b.id === book.id ? { ...b, reading_progress: progress } : b)));
     const timers = progressTimers.current;
-    window.clearTimeout(timers.get(book.id));
+    const waiting = timers.get(book.id);
+    if (waiting === undefined) local.current.unanswered += 1;
+    else window.clearTimeout(waiting);
     timers.set(
       book.id,
       window.setTimeout(() => {
         timers.delete(book.id);
-        api.updateBook(book.id, { reading_progress: progress }).catch((err) => {
-          notify(errorText(err, 'Could not save reading progress'));
-        });
+        api
+          .updateBook(book.id, { reading_progress: progress })
+          .catch((err) => notify(errorText(err, 'Could not save reading progress')))
+          .finally(() => {
+            local.current.unanswered -= 1;
+            local.current.changes += 1;
+          });
       }, 350)
     );
   };
@@ -195,7 +250,7 @@ export const App: React.FC = () => {
     try {
       const updated = await api.updateBook(book.id, { shelf_id: shelfId });
       // The books left behind close the gap, so take the whole list again.
-      setBooks(await api.getBooks());
+      commitBooks(await api.getBooks());
       notify(`Moved “${book.title}” to ${updated.shelf_name || 'shelf'}`);
     } catch (err) {
       notify(errorText(err, 'Could not move that book'));
@@ -211,19 +266,78 @@ export const App: React.FC = () => {
     if (pos < 0 || targetPos < 0 || targetPos >= sameShelf.length) return;
     try {
       await api.reorderBook(book.id, delta);
-      setBooks(await api.getBooks());
+      commitBooks(await api.getBooks());
     } catch (err) {
       notify(errorText(err, 'Could not move that book'));
     }
   };
 
+  // A dropped book stays where it was put while the server hears about it. Drops
+  // are sent one at a time, in order, and the last one takes the server's list.
+  const placing = useRef({ last: Promise.resolve(), pending: 0, failed: false, before: books });
+  const handlePlaceBook = (book: Book, target: DropTarget) => {
+    const placement = placeBeside(books, book.id, target);
+    if (!placement) return;
+    const { shelf_id, shelf_name, slot_index } = placement.book;
+    const drops = placing.current;
+    if (drops.pending === 0) {
+      drops.failed = false;
+      drops.before = books;
+    }
+    drops.pending += 1;
+    local.current.unanswered += 1;
+    commitBooks(placement.books);
+    drops.last = drops.last.then(async () => {
+      try {
+        if (placement.changesShelf) {
+          await api.updateBook(book.id, { shelf_id, slot_index });
+          notify(`Moved “${book.title}” to ${shelf_name || 'shelf'}`);
+        } else {
+          await api.placeBook(book.id, slot_index);
+        }
+      } catch (err) {
+        drops.failed = true;
+        notify(errorText(err, 'Could not move that book'));
+      }
+      drops.pending -= 1;
+      if (drops.pending === 0) {
+        try {
+          const latest = await api.getBooks();
+          if (drops.pending === 0) commitBooks(latest);
+        } catch {
+          // The server is out of reach. After a failed move, at least put the books back.
+          if (drops.failed && drops.pending === 0) commitBooks(drops.before);
+        }
+      }
+      local.current.unanswered -= 1;
+    });
+  };
+
+  /** Resolves to true once the book is gone. */
   const handleDeleteBook = async (book: Book) => {
     try {
       await api.deleteBook(book.id);
-      setBooks(await api.getBooks());
-      notify(`Removed “${book.title}” from your shelves`);
     } catch (err) {
       notify(errorText(err, 'Could not remove that book'));
+      return false;
+    }
+    notify(`Removed “${book.title}” from your shelves`);
+    try {
+      commitBooks(await api.getBooks());
+    } catch {
+      // It is gone on the server; drop it here until the list can be taken again.
+      commitBooks((prev) => prev.filter((b) => b.id !== book.id));
+    }
+    return true;
+  };
+
+  /** The edit sheet saved a change. The book may have changed shelf, so the whole list is taken again. */
+  const handleBookChanged = async (updated: Book) => {
+    commitBooks((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+    try {
+      commitBooks(await api.getBooks());
+    } catch {
+      // The change is saved; the list catches up on the next refresh.
     }
   };
 
@@ -302,6 +416,11 @@ export const App: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2">
+          {offline && (
+            <span className="font-mono-editorial text-[9px] uppercase tracking-[0.08em] text-[#8f887d] whitespace-nowrap">
+              {offlineLabel}
+            </span>
+          )}
           <button
             type="button"
             onClick={() => setAddOpen(true)}
@@ -440,8 +559,8 @@ export const App: React.FC = () => {
             <div className="min-w-0">
               <div className="text-[12px] font-medium truncate">Home Server</div>
               <div className="font-mono-editorial text-[9px] text-[#6f6a62] flex items-center gap-1.5">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#86efac]" />
-                {directories.filter((d) => d.enabled).length} sources live
+                <span className={`w-1.5 h-1.5 rounded-full ${offline ? 'bg-[#6f6a62]' : 'bg-[#86efac]'}`} />
+                {offline ? <span className="whitespace-nowrap tracking-[-0.02em]">{offlineLabel}</span> : `${directories.filter((d) => d.enabled).length} sources live`}
               </div>
             </div>
           </div>
@@ -458,6 +577,8 @@ export const App: React.FC = () => {
               onUpdateMarginalia={handleUpdateMarginalia}
               onOpenSlip={() => goToView('slip')}
               onOpenAdd={() => setAddOpen(true)}
+              onEditBook={(b) => setEditingId(b.id)}
+              onPreviewBook={(b) => setPreviewId(b.id)}
               sendingId={sendingId}
             />
           )}
@@ -478,7 +599,10 @@ export const App: React.FC = () => {
               onSendKindle={handleSendKindle}
               onMoveBookShelf={handleMoveBookShelf}
               onReorderBook={handleReorderBook}
+              onPlaceBook={handlePlaceBook}
               onDeleteBook={handleDeleteBook}
+              onEditBook={(b) => setEditingId(b.id)}
+              onPreviewBook={(b) => setPreviewId(b.id)}
               onCreateShelf={handleCreateShelf}
               onDeleteShelf={handleDeleteShelf}
               sendingId={sendingId}
@@ -547,23 +671,47 @@ export const App: React.FC = () => {
         onClose={() => setAddOpen(false)}
         onCreated={async (created) => {
           setActiveBookId(created.id);
-          notify(`Shelved “${created.title}”`);
+          // An upload that matched a book already on a shelf went to that book.
+          notify(
+            created.filled_existing
+              ? `Added the file to “${created.title}”, already on your shelf`
+              : `Shelved “${created.title}”`
+          );
           try {
-            setBooks(await api.getBooks());
+            commitBooks(await api.getBooks());
           } catch {
             // The book is saved; the list catches up on the next refresh.
-            setBooks((prev) => (prev.some((b) => b.id === created.id) ? prev : [...prev, created]));
+            commitBooks((prev) =>
+              prev.some((b) => b.id === created.id)
+                ? prev.map((b) => (b.id === created.id ? created : b))
+                : [...prev, created]
+            );
           }
         }}
         onNotify={notify}
       />
+
+      {/* Edit sheet for one book, and the EPUB preview that can lie on top of it */}
+      {editingBook && (
+        <EditBookSheet
+          key={editingBook.id}
+          book={editingBook}
+          shelves={shelves}
+          onClose={closeEdit}
+          onChanged={handleBookChanged}
+          onDelete={handleDeleteBook}
+          onPreview={(b) => setPreviewId(b.id)}
+          onNotify={notify}
+        />
+      )}
+      {previewBook && <PreviewSheet key={previewBook.id} book={previewBook} onClose={closePreview} />}
 
       {/* Quiet Editorial Toast. It never takes a tap: buttons underneath it (Save, bottom nav) stay usable. */}
       {toast && (
         <div
           role="status"
           aria-live="polite"
-          className="pointer-events-none fixed bottom-20 md:bottom-6 right-4 z-50 max-w-[320px] bg-[#f3efe8] text-[#171614] px-3.5 py-2.5 rounded-lg shadow-2xl font-mono-editorial text-[10.5px] border border-[#171614]/15"
+          className="pointer-events-none fixed bottom-20 md:bottom-6 right-4 z-[70] max-w-[320px] bg-[#f3efe8] text-[#171614] px-3.5 py-2.5 rounded-lg shadow-2xl font-mono-editorial text-[10.5px] border border-[#171614]/15"
         >
           {toast}
         </div>

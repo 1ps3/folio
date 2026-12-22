@@ -15,7 +15,7 @@ const STEPS = [
     num: '01',
     label: 'Look up an ISBN or search public directories',
     detail:
-      'Type the ISBN from the back of any physical book, or search Standard Ebooks, Project Gutenberg, OpenLibrary, and custom OPDS catalogs out of the box.'
+      'Scan or type the ISBN on the back of any physical book, or search Standard Ebooks, Project Gutenberg, OpenLibrary, and custom OPDS catalogs out of the box.'
   },
   {
     num: '02',

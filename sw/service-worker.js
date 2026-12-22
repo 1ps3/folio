@@ -1,0 +1,265 @@
+// Folio's service worker: opens the app, with the shelves as they were last
+// seen, when the home server cannot be reached.
+//
+// The build (sw/build-plugin.mjs) writes this file to dist/sw.js with a BUILD
+// constant in front of it:
+//
+//   version   changes whenever any built file or this file changes
+//   shell     the page, and the scripts and styles it needs to start
+//   extras    the manifest and icons
+//   assets    every file under /assets/ in this build
+//
+// The server stays in charge. Anything it answers reaches the page untouched;
+// saved copies are used only when it gives no answer at all.
+
+/* global BUILD */
+
+const SHELL_CACHE = `folio-shell-${BUILD.version}`;
+// These three outlive a new build: fonts, covers and shelves rarely change with it.
+const ASSET_CACHE = 'folio-assets';
+const COVER_CACHE = 'folio-covers';
+const LIBRARY_CACHE = 'folio-library';
+const CURRENT_CACHES = [SHELL_CACHE, ASSET_CACHE, COVER_CACHE, LIBRARY_CACHE];
+
+// The only API answers that are ever kept. Settings and directories hold
+// addresses and user names, so they are not on this list.
+const LIBRARY_PATHS = ['/api/books', '/api/shelves'];
+
+const MAX_COVERS = 300;
+
+// Away from home, a private address often swallows a request instead of refusing
+// it, and the browser would wait a minute or more. After this long without a
+// word the server counts as unreachable, provided there is a saved copy to show.
+const PATIENCE_MS = 4000;
+
+// When the server last failed to answer; 0 as soon as it answers again. For a
+// while after a silence there is less waiting, and covers are not refreshed: the
+// stuck requests would take up every connection the browser allows.
+const SHORT_PATIENCE_MS = 1000;
+const SILENCE_LASTS_MS = 30000;
+let lastSilence = 0;
+const wasSilent = () => Date.now() - lastSilence < SILENCE_LASTS_MS;
+
+// Marks a navigation that the browser must handle by itself. See openPage().
+// src/offline.ts removes it from the address bar.
+const SIGN_IN_MARK = 'folio-sign-in';
+
+// ── Life cycle ──
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(saveShell());
+});
+
+async function saveShell() {
+  const cache = await caches.open(SHELL_CACHE);
+  const save = async (path) => {
+    const response = await fetch(path, { cache: 'no-cache' });
+    if (!isKeepable(response)) throw new Error(`${path} answered ${response.status}`);
+    await cache.put(path, response);
+  };
+  // A shell with a part missing is worse than none, so this fails as a whole. The
+  // browser then keeps the worker it had and tries again on a later visit.
+  await Promise.all(BUILD.shell.map(save));
+  // A missing icon is no reason to go without the rest.
+  await Promise.allSettled(BUILD.extras.map(save));
+}
+
+// A new worker waits until no page of the previous build is open, because
+// activating it throws away the files those pages may still ask for. It is let in
+// early only when the one open page already runs the new build (takeOver).
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    (async () => {
+      for (const name of await caches.keys()) {
+        if (name.startsWith('folio-') && !CURRENT_CACHES.includes(name)) await caches.delete(name);
+      }
+      const assets = await caches.open(ASSET_CACHE);
+      for (const request of await assets.keys()) {
+        if (!BUILD.assets.includes(new URL(request.url).pathname)) await assets.delete(request);
+      }
+      // Otherwise the page of the very first visit would stay without a worker.
+      await self.clients.claim();
+    })()
+  );
+});
+
+self.addEventListener('message', (event) => {
+  const { type, urls, script } = event.data || {};
+  if (type === 'keep') event.waitUntil(keepLoaded(urls));
+  if (type === 'signed-out') event.waitUntil(forgetLibrary());
+  if (type === 'take-over') event.waitUntil(takeOver(event.source, script));
+});
+
+async function takeOver(page, script) {
+  if (!BUILD.shell.includes(script)) return;
+  const open = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  if (open.every((client) => client.id === page.id)) await self.skipWaiting();
+}
+
+// ── Requests ──
+
+self.addEventListener('fetch', (event) => {
+  const { request } = event;
+  const url = new URL(request.url);
+  if (request.method !== 'GET' || url.origin !== self.location.origin || request.headers.has('range')) return;
+
+  if (request.mode === 'navigate') {
+    // Downloads and pictures opened on their own are files, not pages of the app.
+    const isPage = !/^\/(api|data|covers|assets)\//.test(url.pathname);
+    if (isPage && !url.searchParams.has(SIGN_IN_MARK)) event.respondWith(openPage(event, url));
+    return;
+  }
+
+  const cacheName = cacheFor(url);
+  if (cacheName === LIBRARY_CACHE) event.respondWith(libraryAnswer(event));
+  else if (cacheName === COVER_CACHE) event.respondWith(cover(event));
+  else if (cacheName === ASSET_CACHE) event.respondWith(asset(event));
+  else if (BUILD.extras.includes(url.pathname)) event.respondWith(extra(event));
+});
+
+/** The cache a request belongs in, or null for everything that is never kept. */
+function cacheFor(url) {
+  if (LIBRARY_PATHS.includes(url.pathname) && !url.search) return LIBRARY_CACHE;
+  if (/^\/(data\/)?covers\//.test(url.pathname)) return COVER_CACHE;
+  if (url.pathname.startsWith('/assets/')) return ASSET_CACHE;
+  return null;
+}
+
+/** Network first; the saved page only when the server gives no answer. */
+async function openPage(event, url) {
+  const network = ask(event.request);
+  event.waitUntil(network.catch(() => {}));
+  const response = await answerOf(network);
+  if (!response) return (await saved(SHELL_CACHE, '/')) || network;
+  if (response.status !== 401) return response;
+  // Signing in happens in the browser's own prompt, which it need not show for a
+  // 401 that comes from a worker. Send it to the same address with a mark on it:
+  // this worker leaves marked navigations alone, so the browser asks natively.
+  url.searchParams.set(SIGN_IN_MARK, '1');
+  return Response.redirect(url.href, 302);
+}
+
+/** Books and shelves: network first, then the last good answer. */
+async function libraryAnswer(event) {
+  const network = ask(event.request.url).then(async (response) => {
+    await keep(LIBRARY_CACHE, event.request.url, response);
+    return response;
+  });
+  event.waitUntil(network.catch(() => {}));
+  const response = await answerOf(network);
+  if (response) return response;
+  const copy = await saved(LIBRARY_CACHE, event.request);
+  if (!copy) return network;
+  const page = await self.clients.get(event.clientId);
+  page?.postMessage({ type: 'saved-copy' });
+  return copy;
+}
+
+/** Covers: the saved picture at once, and a fresh one for next time. */
+async function cover(event) {
+  const refresh = async () => {
+    const response = await ask(event.request.url);
+    await keep(COVER_CACHE, event.request.url, response);
+    return response;
+  };
+  const copy = await saved(COVER_CACHE, event.request);
+  if (!copy) return refresh();
+  if (!wasSilent()) event.waitUntil(refresh().catch(() => {}));
+  return copy;
+}
+
+/** Files under /assets/ carry a fingerprint in their name, so a saved one is never out of date. */
+async function asset(event) {
+  const copy = (await saved(SHELL_CACHE, event.request)) || (await saved(ASSET_CACHE, event.request));
+  if (copy) return copy;
+  const response = await ask(event.request.url);
+  event.waitUntil(keep(ASSET_CACHE, event.request.url, response));
+  return response;
+}
+
+async function extra(event) {
+  const network = ask(event.request.url);
+  event.waitUntil(network.catch(() => {}));
+  return (await answerOf(network)) || (await saved(SHELL_CACHE, event.request)) || network;
+}
+
+// ── Helpers ──
+
+/**
+ * Asks the server. A 401 means this browser is not signed in any more.
+ *
+ * Everything but a page is asked for by its address, not by passing on the page's
+ * own request: that one carries the page's window along, and on a 401 Chrome
+ * would hold the answer back until someone has filled in its sign-in prompt. The
+ * silence would look like an unreachable server, and bring out the saved copy.
+ */
+async function ask(request) {
+  let response;
+  try {
+    response = await fetch(request);
+  } catch (err) {
+    lastSilence = Date.now();
+    throw err;
+  }
+  lastSilence = 0;
+  if (response.status === 401) await forgetLibrary();
+  return response;
+}
+
+/** What the server said, or null when the request failed or stayed unanswered too long. */
+function answerOf(network) {
+  let timer;
+  const silence = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      lastSilence = Date.now();
+      resolve(null);
+    }, wasSilent() ? SHORT_PATIENCE_MS : PATIENCE_MS);
+  });
+  return Promise.race([network.catch(() => null), silence]).finally(() => clearTimeout(timer));
+}
+
+/** A library saved while signed in must not be readable by someone who is not. */
+function forgetLibrary() {
+  return caches.delete(LIBRARY_CACHE);
+}
+
+async function saved(cacheName, request) {
+  const cache = await caches.open(cacheName);
+  return cache.match(request, { ignoreVary: true });
+}
+
+/** Only a plain 200 from this server. A redirected answer could not be used for a page. */
+function isKeepable(response) {
+  return response.status === 200 && response.type === 'basic' && !response.redirected;
+}
+
+async function keep(cacheName, url, response) {
+  if (!isKeepable(response)) return;
+  // A gateway's own web page is not a list of books.
+  const isJson = (response.headers.get('content-type') || '').includes('application/json');
+  if (cacheName === LIBRARY_CACHE && !isJson) return;
+  const copy = response.clone();
+  try {
+    const cache = await caches.open(cacheName);
+    await cache.put(url, copy);
+    if (cacheName !== COVER_CACHE) return;
+    // The oldest come first, and saving a cover again moves it to the end.
+    const covers = await cache.keys();
+    await Promise.all(covers.slice(0, Math.max(0, covers.length - MAX_COVERS)).map((old) => cache.delete(old)));
+  } catch {
+    // Storage is full or not allowed. The page still gets its answer.
+  }
+}
+
+/** Fetches again what a page loaded before this worker was looking after it. */
+async function keepLoaded(urls) {
+  await Promise.allSettled(
+    urls.map(async (href) => {
+      const url = new URL(href, self.location.origin);
+      const cacheName = url.origin === self.location.origin ? cacheFor(url) : null;
+      if (!cacheName) return;
+      if (cacheName !== LIBRARY_CACHE && ((await saved(SHELL_CACHE, href)) || (await saved(cacheName, href)))) return;
+      await keep(cacheName, href, await ask(href));
+    })
+  );
+}

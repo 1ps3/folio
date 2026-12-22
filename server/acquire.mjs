@@ -3,24 +3,24 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import {
-  COVER_CACHE_DIR,
-  EPUB_DIR,
-  db,
-  getBookRow,
-  getSettingsMap,
-  insertBook,
-  newId,
-  shelfExists
-} from './db.mjs';
+import { EPUB_DIR, db, getBookRow, getSettingsMap, insertBook, newId, shelfExists } from './db.mjs';
 import { coverSource, directoryFetchOptions, findDirectory, privateHostPolicy, resolveLocalFile } from './directories.mjs';
 import { UserError, errorMessage } from './errors.mjs';
 import { copyToCwaIngest, deliverBookToKindle } from './kindle.mjs';
+import {
+  DEFAULT_COVER,
+  MAX_COVER_BYTES,
+  dropUnusedCover,
+  enrichShelvedBook,
+  epubDetails,
+  findFilelessTwin,
+  imageExtension,
+  storeBookFile,
+  storeCoverImage
+} from './library.mjs';
 import { downloadToFile, fetchBuffer, parseHttpUrl } from './net.mjs';
 
-export const DEFAULT_COVER = '/covers/gatsby.jpg';
 const MAX_BOOK_BYTES = 200 * 1024 * 1024;
-const MAX_COVER_BYTES = 8 * 1024 * 1024;
 const MAX_SEARCH_COVER_BYTES = 4 * 1024 * 1024;
 const IMAGE_TYPES = { '.jpg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif' };
 const MAX_INTERSTITIAL_BYTES = 512 * 1024;
@@ -46,14 +46,6 @@ export function sniffBookFile(filePath) {
   const text = bytes.toString('utf8').replace(/^\uFEFF/, '').trimStart().toLowerCase();
   if (text.startsWith('<!doctype') || text.startsWith('<html') || text.startsWith('<?xml') || text.includes('<html')) return 'html';
   return 'unknown';
-}
-
-function imageExtension(buf) {
-  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return '.jpg';
-  if (buf.length >= 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return '.png';
-  if (buf.length >= 12 && buf.toString('latin1', 0, 4) === 'RIFF' && buf.toString('latin1', 8, 12) === 'WEBP') return '.webp';
-  if (buf.length >= 6 && (buf.toString('latin1', 0, 6) === 'GIF87a' || buf.toString('latin1', 0, 6) === 'GIF89a')) return '.gif';
-  return '';
 }
 
 /**
@@ -119,14 +111,7 @@ export async function cacheCover(coverUrl, bookId, fetchOptions = {}) {
       maxBytes: MAX_COVER_BYTES,
       timeoutMs: 6000
     });
-    const ext = imageExtension(body);
-    // Anything this small is a 1x1 "no cover" placeholder, not artwork.
-    if (!ext || body.length < 256) return '';
-    for (const old of ['.jpg', '.png', '.webp', '.gif']) {
-      if (old !== ext) fs.rmSync(path.join(COVER_CACHE_DIR, `${bookId}${old}`), { force: true });
-    }
-    fs.writeFileSync(path.join(COVER_CACHE_DIR, `${bookId}${ext}`), body);
-    return `/data/covers/${bookId}${ext}`;
+    return storeCoverImage(bookId, body);
   } catch {
     return '';
   }
@@ -266,6 +251,10 @@ function fetchOptionsFor(item) {
 async function runJob({ jobId, bookId, item }) {
   const partPath = path.join(EPUB_DIR, `${bookId}.part`);
   let filePath = '';
+  let kind = '';
+  let cover = '';
+  let ownCover = null;
+  let shelved = false;
   try {
     setJob(jobId, 'downloading', 15);
 
@@ -273,39 +262,66 @@ async function runJob({ jobId, bookId, item }) {
       const source = resolveLocalFile(item.downloadUrl);
       await fs.promises.copyFile(source, partPath);
       // Judged by its contents like any download: a renamed file is not a book.
-      const kind = sniffBookFile(partPath);
+      kind = sniffBookFile(partPath);
       if (kind !== 'epub' && kind !== 'pdf') throw new UserError('That file is not an EPUB or a PDF.', 415);
-      filePath = path.join(EPUB_DIR, `${bookId}.${kind}`);
-      fs.renameSync(partPath, filePath);
+      // A file from a folder arrives with nothing but its name. What the book
+      // says about itself is better than a title guessed from that.
+      const inside = kind === 'epub' ? await epubDetails(partPath) : null;
+      if (inside) {
+        item = {
+          ...item,
+          title: inside.title || item.title,
+          author: inside.author || item.author,
+          year: inside.year || item.year,
+          isbn: inside.isbn || item.isbn
+        };
+        ownCover = inside.cover;
+        db.prepare('UPDATE queue_jobs SET title = ?, author = ? WHERE id = ?').run(item.title, item.author, jobId);
+      }
     } else if (item.scheme === 'http') {
-      const kind = await fetchBookFile(item.downloadUrl, partPath, fetchOptionsFor(item));
+      kind = await fetchBookFile(item.downloadUrl, partPath, fetchOptionsFor(item));
+    }
+    if (kind) {
       filePath = path.join(EPUB_DIR, `${bookId}.${kind}`);
       fs.renameSync(partPath, filePath);
     }
 
     setJob(jobId, 'processing', 76);
-    const fileSize = filePath ? fs.statSync(filePath).size : 0;
-    const isPdf = filePath.endsWith('.pdf');
-    const cover = await cacheCover(item.coverUrl, bookId, fetchOptionsFor(item));
+    cover = ownCover ? storeCoverImage(bookId, ownCover) : await cacheCover(item.coverUrl, bookId, fetchOptionsFor(item));
 
-    insertBook({
-      id: bookId,
-      title: item.title,
-      author: item.author,
-      year: item.year,
-      isbn: item.isbn,
-      pages: item.pages,
-      // The shelf was checked when the job was queued; it may have been removed since.
-      shelf_id: shelfExists(item.shelfId) ? item.shelfId : undefined,
-      cover_url: cover || DEFAULT_COVER,
-      spine_color: item.spineColor,
-      spine_dark: item.spineDark,
-      epub_path: filePath ? path.basename(filePath) : '',
-      file_size_bytes: fileSize,
-      source_name: item.sourceName,
-      kindle_status: filePath ? 'ready' : 'none',
-      edition_label: item.year ? `${item.year} · Digital` : isPdf ? 'Digital PDF' : 'Digital EPUB'
-    });
+    // Nothing waits between here and the shelving, so two downloads of one
+    // title cannot both fill in the same shelved book.
+    const twin = findFilelessTwin(item);
+    const shelvedId = twin ? twin.id : bookId;
+    if (twin) {
+      // The book is already on a shelf without a file (added by ISBN, or as a
+      // catalog record). It gets this file; no second copy is shelved.
+      if (filePath) filePath = storeBookFile(twin, filePath, kind, item.sourceName);
+      shelved = true;
+      const coverTaken = enrichShelvedBook(twin, { year: item.year, isbn: item.isbn, coverUrl: cover });
+      if (!coverTaken) dropUnusedCover(cover);
+      db.prepare('UPDATE queue_jobs SET book_id = ? WHERE id = ?').run(twin.id, jobId);
+    } else {
+      insertBook({
+        id: bookId,
+        title: item.title,
+        author: item.author,
+        year: item.year,
+        isbn: item.isbn,
+        pages: item.pages,
+        // The shelf was checked when the job was queued; it may have been removed since.
+        shelf_id: shelfExists(item.shelfId) ? item.shelfId : undefined,
+        cover_url: cover || DEFAULT_COVER,
+        spine_color: item.spineColor,
+        spine_dark: item.spineDark,
+        epub_path: filePath ? path.basename(filePath) : '',
+        file_size_bytes: filePath ? fs.statSync(filePath).size : 0,
+        source_name: item.sourceName,
+        kindle_status: filePath ? 'ready' : 'none',
+        edition_label: item.year ? `${item.year} · Digital` : kind === 'pdf' ? 'Digital PDF' : 'Digital EPUB'
+      });
+      shelved = true;
+    }
 
     if (!filePath) {
       setJob(jobId, 'cataloged', 100);
@@ -314,8 +330,8 @@ async function runJob({ jobId, bookId, item }) {
 
     if (item.autoKindle) {
       try {
-        await deliverBookToKindle(getBookRow(bookId));
-        db.prepare("UPDATE books SET kindle_status = 'sent' WHERE id = ?").run(bookId);
+        await deliverBookToKindle(getBookRow(shelvedId));
+        db.prepare("UPDATE books SET kindle_status = 'sent' WHERE id = ?").run(shelvedId);
         setJob(jobId, 'sent_to_kindle', 100);
       } catch (err) {
         // The book is safely on the shelf; only the delivery needs another try.
@@ -332,7 +348,14 @@ async function runJob({ jobId, bookId, item }) {
     setJob(jobId, 'ready', 100);
   } catch (err) {
     removeQuietly(partPath);
-    if (filePath && !getBookRow(bookId)) removeQuietly(filePath);
+    if (!shelved) {
+      if (filePath) removeQuietly(filePath);
+      try {
+        dropUnusedCover(cover);
+      } catch {
+        // A stray cover file is not worth hiding the real error for.
+      }
+    }
     setJob(jobId, 'failed', 0, errorMessage(err).slice(0, 300));
   }
 }

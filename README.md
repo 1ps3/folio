@@ -63,6 +63,28 @@ Standard Ebooks, Project Gutenberg, OpenLibrary and the server's `watch/` folder
 
 Cover art in search results is fetched by the Folio server rather than by your phone or browser. Standard Ebooks refuses images that another site's page asks for, and a password-protected catalog only knows the server. Folio fetches only the covers its own searches returned.
 
+## Your Shelves
+
+### Adding books
+
+* **By ISBN:** type the number, or press **Scan** and point the camera at the barcode on the back cover. The barcode is read on your device, and no picture leaves it. Browsers give a page the live camera only over HTTPS or on `localhost`, so on a plain `http://` address the scanner asks for a photo of the barcode instead. That works everywhere.
+* **By file:** upload an EPUB or PDF, or fetch one under **Dig next**, which also lists the files in the server's `watch/` folder. What an EPUB says about itself (title, author, year, ISBN, cover) fills in whatever you leave blank.
+* **A file goes to the book it belongs to.** When a book already stands on a shelf without a file (one you added by ISBN, say) and a file for it arrives, Folio attaches the file to that book instead of shelving a second copy. The two match when they share an ISBN, or a title and an author. The book keeps its shelf, its note and its cover. A blank year or ISBN is filled in, and a stand-in cover gives way to the real one.
+
+### Editing, previewing and arranging
+
+* **Edit details** (in the journal, and under a pulled book in the library) changes the title, author, year, ISBN, page count, edition and shelf, picks the cloth of the spine, and replaces the cover with a picture from your device, which you first trim to the shape of a book. It is also where a book gets its file, or a new one.
+* **Preview** opens an EPUB chapter by chapter as plain text, without the book's pictures or styling. A PDF opens in the browser's own reader.
+* **Drag a spine** on the Spine Shelf to move it. With a mouse, just drag; on a touch screen, hold the spine for a moment first. Under *All rooms* a book can be dropped onto another shelf. The `← Left` / `Right →` buttons and the *Move to* list do the same without dragging.
+
+### Offline and the home screen
+
+Folio can be installed to the home screen of a phone or tablet. Over HTTPS (or on `localhost`) it also opens when the server is out of reach: after one visit while connected, the app, your shelves and the 300 covers you saw most recently are kept on the device, and Folio marks them **Offline · saved copy**. The saved copy is for looking. Adding, editing, previewing, fetching and sending need the server, and Folio reads the shelves again as soon as the server answers. Over plain `http://` on a network address browsers allow none of this, and Folio needs the server every time, as before.
+
+With sign-in on, the saved shelves are erased from the device when its sign-in ends. Covers it has already saved stay until the browser's data for the site is cleared.
+
+HTTPS is what turns on both live scanning and offline use on a phone; a reverse proxy or Tailscale Serve provides it. After an upgrade, reloading Folio while the server is reachable shows the new version.
+
 ## Local Development
 
 Needs Node 22.13 or newer (the server uses the built-in `node:sqlite`).
@@ -79,7 +101,7 @@ Other commands:
 ```bash
 npm run dev        # API on :3000 plus Vite with hot reload on http://127.0.0.1:5173
 npm run typecheck  # TypeScript, strict
-npm test           # server tests (node --test); they use temporary folders, never ./data
+npm test           # tests (node --test); they use temporary folders, never ./data
 ```
 
 On Windows PowerShell, script policy may block `npm`; use `npm.cmd` instead (`npm.cmd run build`).

@@ -29,12 +29,8 @@ export function removeDir(dir) {
   }
 }
 
-/** A real, minimal ZIP whose first entry is the EPUB "mimetype" marker. */
-export function tinyEpub(extraText = 'folio test book') {
-  const entries = [
-    ['mimetype', Buffer.from('application/epub+zip')],
-    ['META-INF/container.xml', Buffer.from(`<?xml version="1.0"?><container><!-- ${extraText} --></container>`)]
-  ];
+/** A real ZIP file holding the given [name, Buffer] entries, uncompressed. */
+function storedZip(entries) {
   const locals = [];
   const centrals = [];
   let offset = 0;
@@ -71,6 +67,56 @@ export function tinyEpub(extraText = 'folio test book') {
   end.writeUInt32LE(centralBuf.length, 12);
   end.writeUInt32LE(offset, 16);
   return Buffer.concat([...locals, centralBuf, end]);
+}
+
+/** A real, minimal ZIP whose first entry is the EPUB "mimetype" marker. It has no book inside. */
+export function tinyEpub(extraText = 'folio test book') {
+  return storedZip([
+    ['mimetype', Buffer.from('application/epub+zip')],
+    ['META-INF/container.xml', Buffer.from(`<?xml version="1.0"?><container><!-- ${extraText} --></container>`)]
+  ]);
+}
+
+const xmlText = (value) => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+
+/**
+ * A small but complete EPUB 3: package, contents list, chapters and, when a
+ * picture is given, a cover. Each chapter is { title, html }, where html is
+ * the markup that follows the chapter heading. heading: false leaves the
+ * heading out, for a page that holds only a picture.
+ */
+export function bookEpub({ title = 'A Test Book', author = 'Test Author', year = '', isbn = '', cover = null, chapters = [] } = {}) {
+  const page = (body) => `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>${xmlText(title)}</title></head><body>${body}</body></html>`;
+  const names = chapters.map((_, i) => `chapter-${i + 1}.xhtml`);
+  const opf = `<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">${isbn ? `urn:isbn:${xmlText(isbn)}` : 'urn:uuid:00000000-0000-4000-8000-000000000000'}</dc:identifier>
+    <dc:title>${xmlText(title)}</dc:title>
+    <dc:creator>${xmlText(author)}</dc:creator>
+    <dc:language>en</dc:language>
+    ${year ? `<dc:date>${xmlText(year)}-01-01</dc:date>` : ''}
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    ${cover ? '<item id="cover" href="cover.jpg" media-type="image/jpeg" properties="cover-image"/>' : ''}
+    ${names.map((name, i) => `<item id="c${i + 1}" href="${name}" media-type="application/xhtml+xml"/>`).join('')}
+  </manifest>
+  <spine>${names.map((_, i) => `<itemref idref="c${i + 1}"/>`).join('')}</spine>
+</package>`;
+  const nav = page(`<nav epub:type="toc"><ol>${chapters
+    .map((chapter, i) => `<li><a href="${names[i]}">${xmlText(chapter.title)}</a></li>`)
+    .join('')}</ol></nav>`);
+
+  return storedZip([
+    ['mimetype', Buffer.from('application/epub+zip')],
+    ['META-INF/container.xml', Buffer.from('<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>')],
+    ['OEBPS/content.opf', Buffer.from(opf)],
+    ['OEBPS/nav.xhtml', Buffer.from(nav)],
+    ...(cover ? [['OEBPS/cover.jpg', cover]] : []),
+    ...chapters.map((chapter, i) => [`OEBPS/${names[i]}`, Buffer.from(page(`${chapter.heading === false ? '' : `<h2>${xmlText(chapter.title)}</h2>`}${chapter.html}`))])
+  ]);
 }
 
 export function tinyPdf() {

@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { api } from '../api';
 import { Book3D } from '../components/Book3D';
 import { fileKind, fileSizeLabel } from '../format';
 import type { Book } from '../types';
@@ -12,6 +13,9 @@ interface JournalViewProps {
   onUpdateMarginalia: (book: Book, note: string) => Promise<boolean>;
   onOpenSlip: () => void;
   onOpenAdd: () => void;
+  onEditBook: (book: Book) => void;
+  /** Opens the book's EPUB for reading. */
+  onPreviewBook: (book: Book) => void;
   sendingId: string | null;
 }
 
@@ -32,6 +36,8 @@ export const JournalView: React.FC<JournalViewProps> = ({
   onUpdateMarginalia,
   onOpenSlip,
   onOpenAdd,
+  onEditBook,
+  onPreviewBook,
   sendingId
 }) => {
   const [turned, setTurned] = useState(false);
@@ -204,9 +210,37 @@ export const JournalView: React.FC<JournalViewProps> = ({
                 Open library slip
               </button>
 
+              {book.epub_path &&
+                (kind === 'PDF' ? (
+                  <a
+                    href={api.fileUrl(book.id, true)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="border-b border-[#f4f1ea]/20 hover:border-[#f4f1ea] pb-1 text-[13px] text-[#8f887d] hover:text-[#f4f1ea] no-underline transition-colors"
+                  >
+                    Open PDF
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onPreviewBook(book)}
+                    className="bg-transparent border-0 border-b border-[#f4f1ea]/20 hover:border-[#f4f1ea] pb-1 text-[13px] text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer transition-colors"
+                  >
+                    Preview
+                  </button>
+                ))}
+
+              <button
+                type="button"
+                onClick={() => onEditBook(book)}
+                className="bg-transparent border-0 border-b border-[#f4f1ea]/20 hover:border-[#f4f1ea] pb-1 text-[13px] text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer transition-colors"
+              >
+                Edit details
+              </button>
+
               {book.epub_path && (
                 <a
-                  href={`/api/books/${encodeURIComponent(book.id)}/download`}
+                  href={api.fileUrl(book.id)}
                   className="border-b border-[#f4f1ea]/20 hover:border-[#f4f1ea] pb-1 text-[12px] font-mono-editorial text-[#8f887d] hover:text-[#f4f1ea] no-underline transition-colors"
                 >
                   Download {kind}

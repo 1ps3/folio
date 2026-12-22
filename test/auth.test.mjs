@@ -122,13 +122,16 @@ describe('with FOLIO_PASSWORD set', () => {
 
   test('pages and the API ask for a sign-in', async () => {
     assert.equal(app.authEnabled, true);
-    for (const url of ['/', '/library', '/api/books', '/api/settings', '/api/search/cover?url=https%3A%2F%2Fexample.org%2Fc.jpg', '/data/covers/x.jpg', '/api/nope']) {
+    for (const url of ['/', '/library', '/api/books', '/api/settings', '/api/search/cover?url=https%3A%2F%2Fexample.org%2Fc.jpg', '/data/covers/x.jpg', '/api/books/bk-gatsby/preview', '/api/books/bk-gatsby/preview/0', '/api/books/bk-gatsby/download?inline=1', '/api/nope']) {
       const res = await app.inject({ method: 'GET', url });
       assert.equal(res.statusCode, 401, url);
       assert.equal(res.headers['www-authenticate'], 'Basic realm="folio", charset="UTF-8"');
       assert.deepEqual(res.json(), { error: 'Sign in to Folio.' });
     }
     assert.equal((await app.inject({ method: 'POST', url: '/api/shelves', payload: { name: 'X' } })).statusCode, 401);
+    for (const url of ['/api/books/upload', '/api/books/bk-gatsby/file', '/api/books/bk-gatsby/cover']) {
+      assert.equal((await app.inject({ method: 'POST', url, payload: 'x', headers: { 'content-type': 'multipart/form-data; boundary=x' } })).statusCode, 401, url);
+    }
   });
 
   test('the health check and the home-screen files stay reachable', async () => {

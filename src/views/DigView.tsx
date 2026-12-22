@@ -116,7 +116,7 @@ export const DigView: React.FC<DigViewProps> = ({
         <button
           type="button"
           onClick={onOpenScanner}
-          title="Add a physical book by its ISBN"
+          title="Scan or type the ISBN of a physical book"
           aria-label="Add a physical book by its ISBN"
           className="w-10 h-10 rounded-lg border border-[#f4f1ea]/15 bg-[#1e1d1b] hover:bg-[#262421] text-[#c9c4ba] grid place-items-center cursor-pointer shrink-0"
         >

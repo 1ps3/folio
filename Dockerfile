@@ -5,6 +5,7 @@ RUN npm ci
 COPY index.html tsconfig.json vite.config.ts ./
 COPY public ./public
 COPY src ./src
+COPY sw ./sw
 RUN npm run build
 
 FROM node:24-alpine AS runtime

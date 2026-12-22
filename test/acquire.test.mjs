@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
-import { fakeSmtp, mockUpstream, removeDir, tinyEpub, tinyJpeg, tinyPdf, useTempDataDir, waitFor } from './helpers.mjs';
+import { bookEpub, fakeSmtp, mockUpstream, removeDir, tinyEpub, tinyJpeg, tinyPdf, useTempDataDir, waitFor } from './helpers.mjs';
 
 const dataDir = useTempDataDir({ FOLIO_SEED_DEMO: 'false' });
 
@@ -209,9 +209,9 @@ describe('fetching from a catalog you added', () => {
     assert.equal(book.kindle_status, 'ready');
     assert.equal(book.edition_label, '1901 · Digital');
     assert.equal(book.source_name, 'Home Catalog');
-    assert.equal(book.cover_url, `/data/covers/${book.id}.jpg`);
+    assert.match(book.cover_url, new RegExp(`^/data/covers/${book.id}-[0-9a-f]{10}\\.jpg$`));
     assert.ok(fs.readFileSync(path.join(EPUB_DIR, book.epub_path)).equals(epub));
-    assert.ok(fs.readFileSync(path.join(COVER_CACHE_DIR, `${book.id}.jpg`)).equals(tinyJpeg()));
+    assert.ok(fs.readFileSync(path.join(COVER_CACHE_DIR, path.basename(book.cover_url))).equals(tinyJpeg()));
     assert.equal(fs.readdirSync(EPUB_DIR).filter((n) => n.endsWith('.part')).length, 0);
 
     const cover = await get(book.cover_url);
@@ -354,6 +354,135 @@ describe('catalog-only results', () => {
   });
 });
 
+describe('a book that is already on a shelf without a file', () => {
+  const fromCatalog = (extra) => ({ sourceId: catalogDir.id, sourceName: 'Home Catalog', downloadUrl: `${catalog.origin}/dl/good.epub`, ...extra });
+  const titled = (title) => db.prepare('SELECT * FROM books WHERE title = ? ORDER BY rowid').all(title);
+  const shelve = async (fields) => {
+    const res = await json('POST', '/api/books', fields);
+    assert.equal(res.statusCode, 200, res.body);
+    return res.json();
+  };
+
+  test('a fetch fills it in instead of shelving a second copy', async () => {
+    const paper = await shelve({ title: 'Emma', author: 'Austen, Jane', pages: 474, marginalia: 'Bought in Bath.', edition_label: 'Cloth', source_name: 'ISBN Physical Shelf' });
+    const filesBefore = fs.readdirSync(EPUB_DIR).length;
+
+    const job = await acquire(fromCatalog({ title: 'Emma', author: 'Jane Austen', year: '1815', isbn: '9780141439587', coverUrl: `${catalog.origin}/c/cover.jpg` }));
+    assert.equal(job.status, 'ready', job.error);
+    assert.equal(job.book_id, paper.id, 'the ledger points at the book that was already there');
+    assert.equal(titled('Emma').length, 1);
+
+    const book = bookFor(job);
+    assert.equal(book.epub_path, `${paper.id}.epub`);
+    assert.ok(fs.readFileSync(path.join(EPUB_DIR, book.epub_path)).equals(epub));
+    assert.equal(fs.readdirSync(EPUB_DIR).length, filesBefore + 1, 'one file, under the book’s own name');
+    assert.equal(book.file_size_bytes, epub.length);
+    assert.equal(book.kindle_status, 'ready');
+    assert.equal(book.source_name, 'Home Catalog');
+
+    // What the owner recorded stays; only the blanks are filled.
+    for (const key of ['author', 'pages', 'marginalia', 'edition_label', 'shelf_id', 'slot_index', 'catalog_no', 'spine_color']) {
+      assert.equal(book[key], paper[key], key);
+    }
+    assert.equal(book.year, '1815');
+    assert.equal(book.isbn, '9780141439587');
+    // It only had the stock picture, so the catalog's artwork takes its place.
+    assert.match(book.cover_url, /^\/data\/covers\/bk-[0-9a-f]+-[0-9a-f]{10}\.jpg$/);
+    assert.equal((await get(book.cover_url)).statusCode, 200);
+  });
+
+  test('once it has its file, fetching the title again shelves a copy as before', async () => {
+    const job = await acquire(fromCatalog({ title: 'Emma', author: 'Jane Austen' }));
+    assert.equal(job.status, 'ready', job.error);
+    assert.equal(titled('Emma').length, 2);
+    assert.notEqual(job.book_id, titled('Emma')[0].id);
+  });
+
+  test('artwork the owner already has is kept, and the fetched cover is not stored', async () => {
+    const paper = await shelve({ title: 'Persuasion', author: 'Jane Austen' });
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(600, 9)]);
+    const boundary = '----folioCover';
+    const own = await app.inject({
+      method: 'POST',
+      url: `/api/books/${paper.id}/cover`,
+      headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+      payload: Buffer.concat([
+        Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="cover"; filename="own.png"\r\nContent-Type: image/png\r\n\r\n`),
+        png,
+        Buffer.from(`\r\n--${boundary}--\r\n`)
+      ])
+    });
+    assert.equal(own.statusCode, 200, own.body);
+    const coversBefore = fs.readdirSync(COVER_CACHE_DIR).sort();
+
+    const job = await acquire(fromCatalog({ title: 'Persuasion', author: 'Jane Austen', coverUrl: `${catalog.origin}/c/cover.jpg` }));
+    assert.equal(job.book_id, paper.id);
+    assert.equal(bookFor(job).cover_url, own.json().cover_url);
+    assert.deepEqual(fs.readdirSync(COVER_CACHE_DIR).sort(), coversBefore);
+  });
+
+  test('the same title by someone else is a different book', async () => {
+    const paper = await shelve({ title: 'Poems', author: 'Emily Dickinson' });
+    const job = await acquire(fromCatalog({ title: 'Poems', author: 'Christina Rossetti' }));
+    assert.equal(job.status, 'ready', job.error);
+    assert.notEqual(job.book_id, paper.id);
+    assert.equal(titled('Poems').length, 2);
+    assert.equal(titled('Poems')[0].epub_path, '', 'the Dickinson is still waiting for its file');
+  });
+
+  test('a longer catalog title, a reordered name and an ISBN are all understood', async () => {
+    const frank = await shelve({ title: 'Frankenstein', author: 'Mary Shelley' });
+    const byTitle = await acquire(fromCatalog({ title: 'Frankenstein; or, The Modern Prometheus', author: 'Shelley, Mary Wollstonecraft' }));
+    assert.equal(byTitle.book_id, frank.id);
+    assert.equal(bookFor(byTitle).title, 'Frankenstein', 'the owner’s title stays');
+
+    const whale = await shelve({ title: 'The Whale', author: 'H. Melville', isbn: '0-14-243724-7' });
+    const byIsbn = await acquire(fromCatalog({ title: 'Moby-Dick', author: 'Herman Melville', isbn: '9780142437247' }));
+    assert.equal(byIsbn.book_id, whale.id);
+  });
+
+  test('a PDF fills it in just the same', async () => {
+    const paper = await shelve({ title: 'Field Manual', author: 'A. Ranger' });
+    const job = await acquire(fromCatalog({ title: 'Field Manual', author: 'A. Ranger', downloadUrl: `${catalog.origin}/dl/book.pdf` }));
+    assert.equal(job.book_id, paper.id);
+    assert.equal(bookFor(job).epub_path, `${paper.id}.pdf`);
+    assert.equal((await get(`/api/books/${paper.id}/download`)).headers['content-type'], 'application/pdf');
+  });
+
+  test('two downloads of one title at once fill the book once', async () => {
+    const paper = await shelve({ title: 'Racing Pair', author: 'Fast Writer' });
+    const filesBefore = fs.readdirSync(EPUB_DIR).length;
+    const started = await Promise.all(['a', 'b'].map((n) =>
+      json('POST', '/api/acquire', fromCatalog({ title: 'Racing Pair', author: 'Fast Writer', downloadUrl: `${catalog.origin}/dl/slow.epub?race=${n}` }))));
+    await whenQueueIdle();
+    const jobs = started.map((res) => db.prepare('SELECT * FROM queue_jobs WHERE id = ?').get(res.json().id));
+    assert.deepEqual(jobs.map((j) => j.status), ['ready', 'ready']);
+    assert.equal(jobs.filter((j) => j.book_id === paper.id).length, 1);
+    const books = titled('Racing Pair');
+    assert.equal(books.length, 2);
+    assert.ok(books.every((b) => fs.existsSync(path.join(EPUB_DIR, b.epub_path))));
+    assert.equal(new Set(books.map((b) => b.epub_path)).size, 2);
+    assert.equal(fs.readdirSync(EPUB_DIR).length, filesBefore + 2, 'no file is left without a book');
+  });
+
+  test('a catalog record is not added twice', async () => {
+    const paper = titled('Paper Only')[0];
+    const job = await acquire({ title: 'Paper Only', author: 'Someone', year: '2001', downloadUrl: 'readarr://dir-2/55' });
+    assert.equal(job.status, 'cataloged');
+    assert.equal(job.book_id, paper.id);
+    assert.equal(titled('Paper Only').length, 1);
+    assert.equal(bookFor(job).year, '1999', 'what was recorded stays');
+  });
+
+  test('a download that fails leaves the shelved book as it was', async () => {
+    const paper = await shelve({ title: 'Still Paper', author: 'Calm Author' });
+    const job = await acquire(fromCatalog({ title: 'Still Paper', author: 'Calm Author', downloadUrl: `${catalog.origin}/dl/page.epub` }));
+    assert.equal(job.status, 'failed');
+    const book = db.prepare('SELECT * FROM books WHERE id = ?').get(paper.id);
+    assert.deepEqual([book.epub_path, book.kindle_status, book.source_name], ['', 'none', paper.source_name]);
+  });
+});
+
 describe('importing from a folder on the server', () => {
   let folderDir;
   const folder = path.join(dataDir, 'shared-books');
@@ -393,9 +522,62 @@ describe('importing from a folder on the server', () => {
   test('the built-in watch folder works the same way', async () => {
     const { results } = (await get('/api/search?q=watched&source=local-watch')).json();
     assert.equal(results.length, 1);
+    assert.equal(results[0].year, '', 'the date on the file is not the year of the book');
     const job = await acquire(results[0]);
     assert.equal(job.status, 'ready', job.error);
     assert.equal(bookFor(job).epub_path, `${job.book_id}.pdf`);
+    assert.equal(bookFor(job).year, '');
+  });
+
+  test('an EPUB is shelved under what it says about itself, not under its file name', async () => {
+    const cover = tinyJpeg();
+    fs.writeFileSync(path.join(WATCH_DIR, 'download (7).epub'), bookEpub({
+      title: 'The Voyage Out',
+      author: 'Virginia Woolf',
+      year: '1915',
+      isbn: '9780199539307',
+      cover,
+      chapters: [{ title: 'One', html: '<p>Text.</p>' }]
+    }));
+    const { results } = (await get('/api/search?q=download&source=local-watch')).json();
+    assert.equal(results[0].title, 'download (7)');
+    const job = await acquire(results[0]);
+    assert.equal(job.status, 'ready', job.error);
+    assert.equal(job.title, 'The Voyage Out', 'the ledger names the book too');
+    const book = bookFor(job);
+    assert.equal(book.title, 'The Voyage Out');
+    assert.equal(book.author, 'Virginia Woolf');
+    assert.equal(book.year, '1915');
+    assert.equal(book.isbn, '9780199539307');
+    assert.match(book.cover_url, new RegExp(`^/data/covers/${book.id}-[0-9a-f]{10}\\.jpg$`));
+    assert.ok(fs.readFileSync(path.join(COVER_CACHE_DIR, path.basename(book.cover_url))).equals(cover));
+
+    // The same file again finds no book waiting for it, so it is a second copy with a cover of its own.
+    const again = bookFor(await acquire(results[0]));
+    assert.notEqual(again.id, book.id);
+    for (const id of [book.id, again.id]) await app.inject({ method: 'DELETE', url: `/api/books/${id}` });
+    assert.deepEqual(fs.readdirSync(COVER_CACHE_DIR).filter((name) => name.startsWith(book.id) || name.startsWith(again.id)), []);
+  });
+
+  test('a file from a folder fills in the book that is waiting for it', async () => {
+    // By the ISBN inside the file, whatever the file is called.
+    const paper = (await json('POST', '/api/books', { title: 'Voyage Out (my paperback)', author: 'V. W.', isbn: '0199539308' })).json();
+    const { results } = (await get('/api/search?q=download&source=local-watch')).json();
+    const job = await acquire(results[0]);
+    assert.equal(job.book_id, paper.id);
+    assert.equal(bookFor(job).title, 'Voyage Out (my paperback)');
+    assert.equal(bookFor(job).epub_path, `${paper.id}.epub`);
+
+    // By its name alone when nothing names an author: "Local File" is not one.
+    const notes = (await json('POST', '/api/books', { title: 'Field Notes', author: 'Someone Real' })).json();
+    fs.writeFileSync(path.join(WATCH_DIR, 'Field_Notes.pdf'), tinyPdf());
+    const found = (await get('/api/search?q=field&source=local-watch')).json().results[0];
+    assert.equal(found.author, 'Local File');
+    const pdfJob = await acquire(found);
+    assert.equal(pdfJob.book_id, notes.id);
+    assert.equal(bookFor(pdfJob).author, 'Someone Real');
+    assert.equal(bookFor(pdfJob).epub_path, `${notes.id}.pdf`);
+    for (const id of [paper.id, notes.id]) await app.inject({ method: 'DELETE', url: `/api/books/${id}` });
   });
 
   test('refuses anything outside the folder, and anything that is not a book', async () => {
@@ -484,6 +666,17 @@ describe('delivering to the Kindle by email', () => {
     assert.match(res.json().error, /51 MB\. Amazon accepts at most 50 MB/);
     assert.equal(smtp.messages.length, 3);
     fs.truncateSync(file, epub.length);
+  });
+
+  test('a book filled in by a download with auto-send is the one that is sent', async () => {
+    const paper = (await json('POST', '/api/books', { title: 'Northanger Abbey', author: 'Jane Austen' })).json();
+    const sentBefore = smtp.messages.length;
+    const job = await acquire({ title: 'Northanger Abbey', author: 'Austen, Jane', sourceId: catalogDir.id, downloadUrl: `${catalog.origin}/dl/good.epub`, autoKindle: true });
+    assert.equal(job.status, 'sent_to_kindle', job.error);
+    assert.equal(job.book_id, paper.id);
+    assert.equal(bookFor(job).kindle_status, 'sent');
+    assert.equal(smtp.messages.length, sentBefore + 1);
+    assert.match(smtp.messages.at(-1).data, /Northanger Abbey\.epub/);
   });
 
   test('when the mail server refuses, the book stays and the failure is reported', async () => {

@@ -11,6 +11,10 @@ export interface Book3DProps {
   pulled?: boolean;
   interactive?: boolean;
   onClick?: () => void;
+  /** Spine pose only: extra attributes and a ref for the slot's own button (the shelf's drag handling). */
+  slotProps?: React.ComponentPropsWithRef<'button'> & { [data: `data-${string}`]: string };
+  /** Spine pose only: extra inline style for the slot's own button. */
+  slotStyle?: React.CSSProperties;
 }
 
 export function getBook3DDimensions(size: Book3DProps['size'], pages = 320) {
@@ -46,7 +50,9 @@ export const Book3D: React.FC<Book3DProps> = ({
   pose = 'angled',
   pulled = false,
   interactive = true,
-  onClick
+  onClick,
+  slotProps,
+  slotStyle
 }) => {
   const { bw, bh, bd, fs } = getBook3DDimensions(size, pages);
   const compact = size === 'sm' || size === 'xs';
@@ -117,10 +123,11 @@ export const Book3D: React.FC<Book3DProps> = ({
         type="button"
         onClick={onClick}
         className={`book3d-shelf-slot ${pulled ? 'pulled' : ''}`}
-        style={cssVars}
+        style={slotStyle ? { ...cssVars, ...slotStyle } : cssVars}
         aria-label={title}
         aria-pressed={pulled}
         title={title}
+        {...slotProps}
       >
         {bookInner}
       </button>

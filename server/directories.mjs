@@ -514,7 +514,6 @@ function searchLocalFolder(dir, query) {
           key: relative,
           title: clean,
           author: current === folder ? 'Local File' : path.basename(current),
-          year: new Date(stat.mtimeMs).getFullYear().toString(),
           pages: 300,
           downloadUrl: `local://${encodeURIComponent(dir.id)}/${encodeURIComponent(relative)}`,
           format: path.extname(ent.name).slice(1).toUpperCase(),
