@@ -6,11 +6,14 @@ import { buildApp } from './app.mjs';
 import { DATA_DIR, closeDb } from './db.mjs';
 
 const HOST = process.env.HOST || '0.0.0.0';
-const PORT = Number(process.env.PORT || 3000);
+// FOLIO_PORT is the name in .env. Docker Compose turns it into the published
+// port and always sets PORT itself; without Docker it is the port to listen on.
+const PORT_SETTING = process.env.PORT || process.env.FOLIO_PORT || '3000';
+const PORT = Number(PORT_SETTING);
 const SHUTDOWN_GRACE_MS = 8000;
 
 if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
-  console.error(`PORT must be a number between 1 and 65535 (got "${process.env.PORT}").`);
+  console.error(`The port must be a number between 1 and 65535 (got "${PORT_SETTING}").`);
   process.exit(1);
 }
 

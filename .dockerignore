@@ -3,5 +3,7 @@ dist
 data
 design
 test
+.git
+.github
 .env
 *.log
