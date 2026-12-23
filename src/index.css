@@ -641,9 +641,25 @@ select option {
       rgba(0, 0, 0, 0.32) 100%
     ),
     color-mix(in srgb, var(--spine-col, #2b3d4a) 32%, #141210);
-  border: 2px dashed rgba(232, 206, 158, 0.86);
+  border-top: 2px dashed rgba(232, 206, 158, 0.86);
+  border-bottom: 2px dashed rgba(232, 206, 158, 0.86);
+  border-left: 0;
   border-right: 0;
   box-shadow: none;
+}
+.cover-stage-ghost .book3d-back {
+  background: transparent;
+}
+/* Outer-left dashed edge lives in the XY plane right outside the back-left corner of the spine,
+   so it never foreshortens or hides behind the book even when hovered straight-on. */
+.cover-stage-ghost .book3d-back::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -2px;
+  border-right: 2px dashed rgba(232, 206, 158, 0.86);
+  pointer-events: none;
 }
 .cover-stage-ghost .book3d-spine::before,
 .cover-stage-ghost .book3d-spine::after {
