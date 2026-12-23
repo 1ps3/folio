@@ -9,6 +9,10 @@ COPY sw ./sw
 RUN npm run build
 
 FROM node:24-alpine AS runtime
+LABEL org.opencontainers.image.title="folio" \
+      org.opencontainers.image.description="Self-hosted editorial book library, virtual home bookshelf mirror, multi-directory EPUB discovery portal, and Send-to-Kindle PWA" \
+      org.opencontainers.image.source="https://github.com/1ps3/folio" \
+      org.opencontainers.image.licenses="MIT"
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3000

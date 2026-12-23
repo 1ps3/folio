@@ -51,6 +51,21 @@ The first start builds Folio's image, which takes a few minutes. Then open `http
 
 Without git on the server, copy this folder there instead. `node_modules/` and `dist/` are rebuilt on the server, and `data/` only has to come along if the library should.
 
+#### Prebuilt image (`ghcr.io`) & Unraid
+
+Prebuilt multi-arch images (`linux/amd64`, `linux/arm64`) are published to GitHub Container Registry on every push to `master`:
+
+```bash
+docker run -d --name folio \
+  -p 3000:3000 \
+  -v ./data:/data \
+  -v ./watch:/watch \
+  --restart unless-stopped \
+  ghcr.io/1ps3/folio:latest
+```
+
+An Unraid Community Applications template lives at [1ps3/unraid-templates](https://github.com/1ps3/unraid-templates).
+
 #### Optional companion profiles
 
 You **do not** need Docker profiles to add extra public or custom OPDS book directories—add those anytime right inside **Folio → Directories**.
