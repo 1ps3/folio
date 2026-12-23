@@ -605,18 +605,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               onClick={handlePullOneForMe}
               disabled={spinning}
               title="Pick a random unread volume off the shelf"
-              className="inline-flex items-center gap-1.5 bg-[#1e1d1b] hover:bg-[#262421] border border-[#e2729b]/35 hover:border-[#e2729b] rounded-lg px-3 py-1.5 font-mono-editorial text-[11px] tracking-[0.04em] text-[#f4f1ea] cursor-pointer transition-colors disabled:opacity-60"
+              className="h-9 inline-flex items-center gap-1.5 bg-[#1e1d1b] hover:bg-[#262421] border border-[#e2729b]/35 hover:border-[#e2729b] rounded-lg px-3 font-mono-editorial text-[11px] tracking-[0.04em] text-[#f4f1ea] cursor-pointer transition-colors disabled:opacity-60"
             >
               <Shuffle size={13} className={spinning ? 'text-[#e2729b] animate-spin' : 'text-[#e2729b]'} />
               {spinning ? 'Picking…' : 'Pull one for me'}
             </button>
           )}
-          <div className="inline-flex bg-[#12110f] border border-[#f4f1ea]/10 rounded-lg p-[3px] gap-0.5">
+          <div className="h-9 inline-flex items-center bg-[#12110f] border border-[#f4f1ea]/10 rounded-lg p-[3px] gap-0.5">
             <button
               type="button"
               onClick={() => setViewMode('grid')}
               aria-pressed={viewMode === 'grid'}
-              className={`font-mono-editorial text-[11px] tracking-[0.04em] px-2.5 py-1.5 rounded-md border-0 cursor-pointer transition-colors ${
+              className={`h-full inline-flex items-center font-mono-editorial text-[11px] tracking-[0.04em] px-2.5 rounded-md border-0 cursor-pointer transition-colors ${
                 viewMode === 'grid'
                   ? 'bg-[#262421] text-[#f4f1ea]'
                   : 'bg-transparent text-[#8f887d] hover:text-[#f4f1ea]'
@@ -628,7 +628,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               type="button"
               onClick={() => setViewMode('spine')}
               aria-pressed={viewMode === 'spine'}
-              className={`font-mono-editorial text-[11px] tracking-[0.04em] px-2.5 py-1.5 rounded-md border-0 cursor-pointer transition-colors ${
+              className={`h-full inline-flex items-center font-mono-editorial text-[11px] tracking-[0.04em] px-2.5 rounded-md border-0 cursor-pointer transition-colors ${
                 viewMode === 'spine'
                   ? 'bg-[#262421] text-[#f4f1ea]'
                   : 'bg-transparent text-[#8f887d] hover:text-[#f4f1ea]'
@@ -640,12 +640,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
-            title="Shelf & display settings"
+            title="Shelf settings"
             aria-label="Shelf settings"
-            className="inline-flex items-center gap-1.5 bg-[#12110f] hover:bg-[#1e1d1b] border border-[#f4f1ea]/12 hover:border-[#e2729b]/50 rounded-lg px-2.5 py-1.5 font-mono-editorial text-[11px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors"
+            className="w-9 h-9 grid place-items-center bg-[#12110f] hover:bg-[#1e1d1b] border border-[#f4f1ea]/12 hover:border-[#e2729b]/50 rounded-lg text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors shrink-0"
           >
-            <GearSix size={14} className="text-[#e2729b]" />
-            <span className="hidden sm:inline">Settings</span>
+            <GearSix size={15} className="text-[#e2729b]" />
           </button>
         </div>
       </div>
