@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { CheckCircle, PaperPlaneTilt, PlugsConnected, Plus, Trash } from '@phosphor-icons/react';
+import { Broadcast, Check, CheckCircle, Copy, PaperPlaneTilt, PlugsConnected, Plus, Trash } from '@phosphor-icons/react';
 import { api } from '../api';
 import { errorText } from '../format';
 import type { AppSettings, DirectoryKind, DirectorySource } from '../types';
@@ -61,6 +61,19 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
   const [addingDirectory, setAddingDirectory] = useState(false);
   const [testingKindle, setTestingKindle] = useState(false);
   const [kindleTest, setKindleTest] = useState<{ ok: boolean; message: string } | null>(null);
+  const [copiedOpds, setCopiedOpds] = useState(false);
+
+  const opdsUrl = `${window.location.origin}/opds`;
+  const handleCopyOpds = async () => {
+    try {
+      await navigator.clipboard.writeText(opdsUrl);
+      setCopiedOpds(true);
+      onNotify('Copied OPDS catalog URL');
+      window.setTimeout(() => setCopiedOpds(false), 2200);
+    } catch {
+      onNotify(`OPDS URL: ${opdsUrl}`);
+    }
+  };
 
   const handleAddDirectory = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -519,6 +532,54 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
             </p>
           )}
         </form>
+      </div>
+
+      {/* Section 3: Built-in Folio OPDS Server */}
+      <div>
+        <div className="pb-4 border-b border-[#f4f1ea]/10 mb-5">
+          <div className="font-mono-editorial text-[10px] tracking-[0.14em] text-[#e2729b] uppercase mb-0.5">
+            SHARE YOUR LIBRARY
+          </div>
+          <h3 className="font-serif-editorial italic font-normal text-[24px] text-[#f4f1ea] m-0">
+            Folio OPDS Server
+          </h3>
+          <p className="text-[13px] text-[#8f887d] mt-1.5 max-w-[600px] mb-0">
+            Browse and download your stored EPUBs &amp; PDFs directly from KOReader, Kobo, Boox, PocketBook, or Moon+ Reader.
+          </p>
+        </div>
+
+        <div className="bg-[#12110f] border border-[#f4f1ea]/10 rounded-xl p-4 sm:p-5 flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <div className="flex items-center gap-2 font-mono-editorial text-[10.5px] tracking-[0.1em] uppercase text-[#86efac]">
+              <Broadcast size={14} />
+              OPDS 1.2 Catalog Live
+            </div>
+            <span className="font-mono-editorial text-[10.5px] text-[#6f6a62]">
+              Uses your Folio login (HTTP Basic Auth) when FOLIO_PASSWORD is set
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
+            <code className="flex-1 min-w-0 bg-[#171614] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 font-mono-editorial text-[12px] text-[#f4f1ea] truncate">
+              {opdsUrl}
+            </code>
+            <button
+              type="button"
+              onClick={handleCopyOpds}
+              className="inline-flex items-center gap-1.5 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/15 rounded-lg px-3.5 py-2 font-mono-editorial text-[11.5px] text-[#f4f1ea] cursor-pointer shrink-0 transition-colors"
+            >
+              {copiedOpds ? <Check size={13} className="text-[#86efac]" /> : <Copy size={13} />}
+              {copiedOpds ? 'Copied' : 'Copy URL'}
+            </button>
+          </div>
+
+          <div className="font-mono-editorial text-[10.5px] text-[#6f6a62] flex flex-wrap gap-x-4 gap-y-1">
+            <span>All books: /opds/all</span>
+            <span>Recent: /opds/recent</span>
+            <span>By shelf: /opds/shelves</span>
+            <span>Search: /opds/search?q=…</span>
+          </div>
+        </div>
       </div>
     </section>
   );

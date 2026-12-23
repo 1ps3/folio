@@ -57,12 +57,16 @@ import {
 } from './library.mjs';
 import { peekAtBook } from './peek.mjs';
 import { addToTbr, deleteFromTbr, listTbr } from './tbr.mjs';
+import { registerOpdsRoutes } from './opds.mjs';
+import { importBooksCsv } from './import.mjs';
 
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
+const MAX_CSV_BYTES = 10 * 1024 * 1024;
 const SECRET_MASK = '••••••••';
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
 const LOCAL_COVER = /^\/(covers|data\/covers)\/[A-Za-z0-9._-]+$/;
 const KINDLE_STATUSES = ['none', 'ready', 'sent'];
+const READING_STATUSES = ['unread', 'reading', 'finished'];
 
 // ── Input helpers ──
 
@@ -292,6 +296,9 @@ export async function buildApp(options = {}) {
     return reply.code(500).send({ error: 'Something went wrong on the Folio server.' });
   });
 
+  // ── OPDS 1.2 Catalog Server ──
+  registerOpdsRoutes(app);
+
   // ── Health ──
   app.get('/api/health', async () => {
     const settings = getSettingsMap();
@@ -349,6 +356,10 @@ export async function buildApp(options = {}) {
     if (!title) throw new UserError('Title is required', 400);
     const cover = coverReference(b.cover_url);
 
+    const readingStatus = isBlank(b.reading_status) ? 'unread' : text(b.reading_status, 20, 'Reading status');
+    if (!READING_STATUSES.includes(readingStatus)) {
+      throw new UserError('Reading status must be unread, reading, or finished.', 400);
+    }
     const id = newId('bk');
     const localCover = cover ? await cacheCover(cover, id) : '';
     insertBook({
@@ -365,12 +376,49 @@ export async function buildApp(options = {}) {
       source_name: text(b.source_name, 80, 'Source'),
       marginalia: text(b.marginalia, 4000, 'Marginalia'),
       reading_progress: isBlank(b.reading_progress) ? 0 : wholeNumber(b.reading_progress, 0, 100, 'Reading progress'),
+      reading_status: readingStatus,
+      finished_at: text(b.finished_at, 20, 'Finished date'),
+      lent_to: text(b.lent_to, 80, 'Lent to'),
+      lent_at: text(b.lent_at, 20, 'Lent date'),
       edition_label: text(b.edition_label, 80, 'Edition'),
       series: text(b.series, 120, 'Series'),
       series_no: text(b.series_no, 10, 'Number in the series'),
       tags: cleanTags(b.tags)
     });
     return getBook(id);
+  });
+
+  app.post('/api/books/import-csv', async (req) => {
+    let csvText = '';
+    let shelfId;
+    if (req.isMultipart()) {
+      const fields = {};
+      let received = false;
+      for await (const part of req.parts({ limits: { fileSize: MAX_CSV_BYTES, files: 1, fields: 6 } })) {
+        if (part.type === 'file') {
+          if (received) {
+            part.file.resume();
+            continue;
+          }
+          received = true;
+          const chunks = [];
+          for await (const chunk of part.file) chunks.push(chunk);
+          if (part.file.truncated) {
+            throw new UserError('That CSV file is larger than the 10 MB limit.', 413);
+          }
+          csvText = Buffer.concat(chunks).toString('utf8');
+        } else if (typeof part.value === 'string') {
+          fields[part.fieldname] = part.value;
+        }
+      }
+      if (!received) throw new UserError('Choose a Goodreads or StoryGraph .csv file to import.', 400);
+      shelfId = isBlank(fields.shelf_id) ? undefined : existingShelf(fields.shelf_id);
+    } else {
+      const body = bodyOf(req);
+      csvText = text(body.csv, MAX_CSV_BYTES, 'CSV');
+      shelfId = isBlank(body.shelf_id) ? undefined : existingShelf(body.shelf_id);
+    }
+    return importBooksCsv(csvText, { shelfId });
   });
 
   app.patch('/api/books/:id', async (req) => {
@@ -395,6 +443,15 @@ export async function buildApp(options = {}) {
     if ('series_no' in p) changes.series_no = text(p.series_no, 10, 'Number in the series');
     if ('tags' in p) changes.tags = cleanTags(p.tags);
     if ('reading_progress' in p) changes.reading_progress = wholeNumber(p.reading_progress, 0, 100, 'Reading progress');
+    if ('reading_status' in p) {
+      if (!READING_STATUSES.includes(p.reading_status)) {
+        throw new UserError('Reading status must be unread, reading, or finished.', 400);
+      }
+      changes.reading_status = p.reading_status;
+    }
+    if ('finished_at' in p) changes.finished_at = text(p.finished_at, 20, 'Finished date');
+    if ('lent_to' in p) changes.lent_to = text(p.lent_to, 80, 'Lent to');
+    if ('lent_at' in p) changes.lent_at = text(p.lent_at, 20, 'Lent date');
     if ('kindle_status' in p) {
       if (!KINDLE_STATUSES.includes(p.kindle_status)) throw new UserError('Unknown Kindle status.', 400);
       changes.kindle_status = p.kindle_status;
@@ -861,6 +918,9 @@ export async function buildApp(options = {}) {
     const pathname = req.url.split('?')[0];
     if (pathname.startsWith('/api/')) {
       return reply.code(404).send({ error: 'API route not found' });
+    }
+    if (pathname.startsWith('/opds')) {
+      return reply.code(404).type('text/plain').send('OPDS feed not found');
     }
     // Only page navigations fall back to the app shell. A missing script or
     // image stays a 404 instead of answering with HTML.

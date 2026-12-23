@@ -6,7 +6,7 @@ import { useDialogFocus } from '../dialog';
 import type { Cloth } from '../cover';
 import { BOOK_FILE_TYPES, MAX_UPLOAD_BYTES, errorText, fileKind, fileSizeLabel } from '../format';
 import { facetsOf, sameWords, tagsOf } from '../libraryList';
-import type { Book, Shelf } from '../types';
+import type { Book, ReadingStatus, Shelf } from '../types';
 import { Book3D } from './Book3D';
 import { CoverTrimmer } from './CoverTrimmer';
 
@@ -39,6 +39,10 @@ interface Draft {
   series: string;
   series_no: string;
   tags: string;
+  reading_status: ReadingStatus;
+  finished_at: string;
+  lent_to: string;
+  lent_at: string;
 }
 
 const draftOf = (book: Book): Draft => ({
@@ -53,7 +57,11 @@ const draftOf = (book: Book): Draft => ({
   spine_dark: book.spine_dark,
   series: book.series,
   series_no: book.series_no,
-  tags: book.tags
+  tags: book.tags,
+  reading_status: book.reading_status || 'unread',
+  finished_at: book.finished_at || '',
+  lent_to: book.lent_to || '',
+  lent_at: book.lent_at || ''
 });
 
 const sameColour = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
@@ -109,9 +117,11 @@ export const EditBookSheet: React.FC<EditBookSheetProps> = ({
     const now = draftOf(book);
     shown.current = book;
     setDraft((current) => {
-      const next = { ...current };
+      const next: Draft = { ...current };
       for (const key of Object.keys(now) as Array<keyof Draft>) {
-        if (current[key] === before[key]) next[key] = now[key];
+        if (current[key] === before[key]) {
+          (next as Record<keyof Draft, string>)[key] = now[key];
+        }
       }
       return next;
     });
@@ -182,6 +192,7 @@ export const EditBookSheet: React.FC<EditBookSheetProps> = ({
     const changes: Partial<Book> = {};
     for (const key of changed) {
       if (key === 'pages') changes.pages = pages;
+      else if (key === 'reading_status') changes.reading_status = draft.reading_status;
       else changes[key] = draft[key].trim();
     }
     if (stockCover) changes.cover_url = '';
@@ -476,6 +487,63 @@ export const EditBookSheet: React.FC<EditBookSheetProps> = ({
                     </option>
                   ))}
                 </select>
+              </label>
+              <label className="flex flex-col gap-1 min-w-0">
+                <span className={label}>Reading status</span>
+                <select
+                  value={draft.reading_status}
+                  onChange={(e) => {
+                    const next = e.target.value as ReadingStatus;
+                    const today = new Date().toISOString().slice(0, 10);
+                    set({
+                      reading_status: next,
+                      finished_at: next === 'finished' ? draft.finished_at || today : ''
+                    });
+                  }}
+                  className={`${field} text-[12px]`}
+                >
+                  <option value="unread">Unread</option>
+                  <option value="reading">Reading (ribbon on shelf)</option>
+                  <option value="finished">Finished</option>
+                </select>
+              </label>
+              <label className="flex flex-col gap-1 min-w-0">
+                <span className={label}>Date finished</span>
+                <input
+                  type="date"
+                  value={draft.finished_at}
+                  disabled={draft.reading_status !== 'finished'}
+                  onChange={(e) => set({ finished_at: e.target.value })}
+                  className={`${field} font-mono-editorial text-[12px] disabled:opacity-45`}
+                />
+              </label>
+              <label className="flex flex-col gap-1 min-w-0">
+                <span className={label}>Lent to</span>
+                <input
+                  type="text"
+                  value={draft.lent_to}
+                  onChange={(e) => {
+                    const who = e.target.value;
+                    const today = new Date().toISOString().slice(0, 10);
+                    set({
+                      lent_to: who,
+                      lent_at: who.trim() ? draft.lent_at || today : ''
+                    });
+                  }}
+                  maxLength={80}
+                  placeholder="On shelf (leave blank)"
+                  className={field}
+                />
+              </label>
+              <label className="flex flex-col gap-1 min-w-0">
+                <span className={label}>Lent date</span>
+                <input
+                  type="date"
+                  value={draft.lent_at}
+                  disabled={!draft.lent_to.trim()}
+                  onChange={(e) => set({ lent_at: e.target.value })}
+                  className={`${field} font-mono-editorial text-[12px] disabled:opacity-45`}
+                />
               </label>
               <div className="col-span-2 grid grid-cols-[minmax(0,1fr)_84px] gap-2">
                 <label className="flex flex-col gap-1 min-w-0">

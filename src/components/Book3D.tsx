@@ -19,6 +19,13 @@ export interface Book3DProps {
   slotProps?: React.ComponentPropsWithRef<'button'> & { [data: `data-${string}`]: string };
   /** Spine pose only: extra inline style for the slot's own button. */
   slotStyle?: React.CSSProperties;
+  /** Spine pose only: optional bottom silk ribbon bookmark (for Currently Reading books). */
+  ribbonTone?: 'rose' | 'gold' | null;
+  /** Spine pose only: renders a faint dashed ghost spine + due-date slip when lent out. */
+  lentTo?: string;
+  lentAt?: string;
+  /** Spine pose only: subtle roulette highlight during "Pull one for me". */
+  rouletteLit?: boolean;
   /** Exact measurements in pixels, in place of the ones that belong to a size. */
   dims?: { bw: number; bh: number; bd: number };
   /** The cover lies open on its hinge, with `lining` on its inside and `page` as the first page. */
@@ -65,6 +72,10 @@ export const Book3D: React.FC<Book3DProps> = ({
   onClick,
   slotProps,
   slotStyle,
+  ribbonTone = null,
+  lentTo = '',
+  lentAt = '',
+  rouletteLit = false,
   dims,
   open = false,
   lining,
@@ -152,18 +163,82 @@ export const Book3D: React.FC<Book3DProps> = ({
 
   // Spine-out bookcase slot renders the EXACT same 3D book component rotated spine-forward!
   if (pose === 'spine') {
+    const isLent = Boolean(lentTo.trim());
+    const formattedLentDate = (() => {
+      if (!lentAt) return '';
+      const m = lentAt.match(/^(\d{4})-(\d{2})-(\d{2})/);
+      if (!m) return lentAt.slice(0, 10);
+      const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      const mo = months[Number(m[2]) - 1];
+      return mo ? `${Number(m[3])} ${mo}` : lentAt;
+    })();
+    const ribbonGradId = `folio-rib-${ribbonTone}-${title.length}-${bd}`;
+    const slotClass = [
+      'book3d-shelf-slot',
+      pulled && !isLent ? 'pulled' : '',
+      isLent ? 'lent' : '',
+      isLent && pulled ? 'pulled' : '',
+      rouletteLit ? 'roulette-lit' : ''
+    ]
+      .filter(Boolean)
+      .join(' ');
+
     return (
       <button
         type="button"
         onClick={onClick}
-        className={`book3d-shelf-slot ${pulled ? 'pulled' : ''}`}
+        className={slotClass}
         style={slotStyle ? { ...cssVars, ...slotStyle } : cssVars}
-        aria-label={title}
+        aria-label={isLent ? `${title} (lent to ${lentTo})` : title}
         aria-pressed={pulled}
-        title={title}
+        title={isLent ? `${title} — lent to ${lentTo}${formattedLentDate ? ` (${formattedLentDate})` : ''}` : title}
         {...slotProps}
       >
-        {bookInner}
+        {isLent ? (
+          <div className="shelf-ghost-spine">
+            <span
+              className="shelf-ghost-title"
+              style={/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(title) ? { textOrientation: 'mixed' } : undefined}
+            >
+              {title}
+            </span>
+            <div className="shelf-due-slip">
+              <div className="shelf-due-slip-tag">LENT OUT</div>
+              <div className="shelf-due-slip-who">{lentTo}</div>
+              {formattedLentDate && <div>{formattedLentDate}</div>}
+            </div>
+          </div>
+        ) : (
+          <>
+            {bookInner}
+            {ribbonTone && (
+              <svg
+                className="shelf-ribbon-hang"
+                style={{ ['--rib-rot' as string]: ribbonTone === 'gold' ? '2.5deg' : '-3deg' }}
+                viewBox="0 0 10 30"
+                fill="none"
+                aria-hidden="true"
+              >
+                <path d="M1 0 H9 V29 L5 23.5 L1 29 Z" fill={`url(#${ribbonGradId})`} />
+                <defs>
+                  {ribbonTone === 'gold' ? (
+                    <linearGradient id={ribbonGradId} x1="0" y1="0" x2="10" y2="30" gradientUnits="userSpaceOnUse">
+                      <stop stopColor="#ebd29a" />
+                      <stop offset="0.55" stopColor="#bf9b54" />
+                      <stop offset="1" stopColor="#8b6c30" />
+                    </linearGradient>
+                  ) : (
+                    <linearGradient id={ribbonGradId} x1="0" y1="0" x2="10" y2="30" gradientUnits="userSpaceOnUse">
+                      <stop stopColor="#e882a7" />
+                      <stop offset="0.55" stopColor="#b83e68" />
+                      <stop offset="1" stopColor="#87284a" />
+                    </linearGradient>
+                  )}
+                </defs>
+              </svg>
+            )}
+          </>
+        )}
       </button>
     );
   }

@@ -175,3 +175,26 @@ export function playShelfSlide(): void {
 export function playBookOpen(): void {
   playClip('bookOpen', 0.42);
 }
+
+/** Tiny tactile wooden tick as Shelf Roulette scans across spines. */
+export function playShelfTick(step = 0): void {
+  if (!isFoleyEnabled()) return;
+  const ac = getContext();
+  if (!ac) return;
+  try {
+    const now = ac.currentTime;
+    const osc = ac.createOscillator();
+    const gain = ac.createGain();
+    osc.type = 'sine';
+    const hz = 520 + (step % 6) * 28;
+    osc.frequency.setValueAtTime(hz, now);
+    osc.frequency.exponentialRampToValueAtTime(hz * 0.55, now + 0.028);
+    gain.gain.setValueAtTime(0.06, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.032);
+    osc.connect(gain).connect(ac.destination);
+    osc.start(now);
+    osc.stop(now + 0.035);
+  } catch {
+    // Ignore when blocked.
+  }
+}

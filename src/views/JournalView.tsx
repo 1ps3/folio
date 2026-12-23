@@ -1,12 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CaretLeft, CaretRight } from '@phosphor-icons/react';
+import { CaretLeft, CaretRight, HandArrowDown, Shuffle, X } from '@phosphor-icons/react';
 import { api } from '../api';
 import { Book3D } from '../components/Book3D';
 import { NO_FILE_LABEL, fileKind, fileSizeLabel, isOnKindle } from '../format';
 import { playShelfSlide } from '../foley';
 import { DownloadBar } from '../components/DownloadBar';
 import { seriesLabel } from '../libraryList';
-import type { Book, QueueJob } from '../types';
+import type { Book, QueueJob, ReadingStatus } from '../types';
+
+function todayIso(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
 
 interface JournalViewProps {
   books: Book[];
@@ -19,6 +24,9 @@ interface JournalViewProps {
   jobFor: (book: Book) => QueueJob | undefined;
   /** Resolves to true once the note is saved. */
   onUpdateMarginalia: (book: Book, note: string) => Promise<boolean>;
+  /** Quick inline update for reading status or lending. */
+  onQuickUpdateBook: (book: Book, patch: Partial<Book>) => Promise<void>;
+  onOpenLedger: () => void;
   onOpenAdd: () => void;
   onEditBook: (book: Book) => void;
   /** Opens the book's EPUB for reading. */
@@ -43,6 +51,8 @@ export const JournalView: React.FC<JournalViewProps> = ({
   onFindBook,
   jobFor,
   onUpdateMarginalia,
+  onQuickUpdateBook,
+  onOpenLedger,
   onOpenAdd,
   onEditBook,
   onPreviewBook,
@@ -52,12 +62,74 @@ export const JournalView: React.FC<JournalViewProps> = ({
   const [editingNote, setEditingNote] = useState(false);
   const [draftNote, setDraftNote] = useState('');
   const [savingNote, setSavingNote] = useState(false);
+  const [lendingOpen, setLendingOpen] = useState(false);
+  const [borrowerName, setBorrowerName] = useState('');
+  const [savingQuick, setSavingQuick] = useState(false);
 
   const kindleCount = books.filter(isOnKindle).length;
+  const finishedCount = books.filter((b) => b.reading_status === 'finished').length;
   const waitingCount = Math.max(0, books.length - kindleCount);
   const today = mastheadDate();
 
   const book = activeBook || books[0] || null;
+  const bookId = book?.id ?? null;
+
+  useEffect(() => {
+    setLendingOpen(false);
+    setBorrowerName('');
+  }, [bookId]);
+
+  const handlePullRandom = () => {
+    if (books.length === 0) return;
+    const unread = books.filter((b) => b.reading_status !== 'finished' && !b.lent_to);
+    const pool = unread.length > 0 ? unread : books;
+    const choices = pool.length > 1 && book ? pool.filter((b) => b.id !== book.id) : pool;
+    const pick = choices[Math.floor(Math.random() * choices.length)] || pool[0];
+    if (!pick) return;
+    playShelfSlide();
+    setTurned(false);
+    setEditingNote(false);
+    onSelectBook(pick);
+  };
+
+  const handleSetStatus = async (target: Book, status: ReadingStatus) => {
+    if (savingQuick || target.reading_status === status) return;
+    setSavingQuick(true);
+    try {
+      const patch: Partial<Book> = {
+        reading_status: status,
+        finished_at: status === 'finished' ? target.finished_at || todayIso() : ''
+      };
+      if (status === 'finished') patch.reading_progress = 100;
+      await onQuickUpdateBook(target, patch);
+    } finally {
+      setSavingQuick(false);
+    }
+  };
+
+  const handleLendSubmit = async (e: React.FormEvent, target: Book) => {
+    e.preventDefault();
+    const who = borrowerName.trim();
+    if (!who || savingQuick) return;
+    setSavingQuick(true);
+    try {
+      await onQuickUpdateBook(target, { lent_to: who, lent_at: todayIso() });
+      setLendingOpen(false);
+      setBorrowerName('');
+    } finally {
+      setSavingQuick(false);
+    }
+  };
+
+  const handleReturn = async (target: Book) => {
+    if (savingQuick) return;
+    setSavingQuick(true);
+    try {
+      await onQuickUpdateBook(target, { lent_to: '', lent_at: '' });
+    } finally {
+      setSavingQuick(false);
+    }
+  };
 
   // The newest arrival stands first; books that arrived together keep their shelf order.
   const strip = useMemo(() => [...books].sort((a, b) => b.created_at.localeCompare(a.created_at)), [books]);
@@ -122,6 +194,25 @@ export const JournalView: React.FC<JournalViewProps> = ({
         <p className="mt-2.5 font-serif-editorial italic text-[13.5px] text-[#8f887d]">
           Notes from your shelves. {kindleCount} on Kindle, {waitingCount} waiting to be opened.
         </p>
+        {books.length > 0 && (
+          <div className="mt-3 flex items-center justify-center gap-3 flex-wrap">
+            <button
+              type="button"
+              onClick={handlePullRandom}
+              className="inline-flex items-center gap-1.5 bg-transparent hover:bg-[#1e1d1b] border border-[#f4f1ea]/15 hover:border-[#e2729b]/60 rounded-full px-3 py-1 font-mono-editorial text-[10.5px] tracking-[0.06em] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors"
+            >
+              <Shuffle size={12} className="text-[#e2729b]" />
+              Pull one for me
+            </button>
+            <button
+              type="button"
+              onClick={onOpenLedger}
+              className="inline-flex items-center gap-1 bg-transparent hover:bg-[#1e1d1b] border border-[#f4f1ea]/15 hover:border-[#e2729b]/60 rounded-full px-3 py-1 font-mono-editorial text-[10.5px] tracking-[0.06em] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors"
+            >
+              Year in books{finishedCount > 0 ? ` · ${finishedCount} finished` : ''} →
+            </button>
+          </div>
+        )}
       </header>
 
       {book ? (
@@ -218,8 +309,94 @@ export const JournalView: React.FC<JournalViewProps> = ({
               </p>
             )}
 
-            <div className="font-mono-editorial text-[11px] tracking-[0.11em] text-[#6f6a62] uppercase mb-3">
+            <div className="font-mono-editorial text-[11px] tracking-[0.11em] text-[#6f6a62] uppercase mb-2.5">
               {sizeLabel} · {book.source_name} · {book.pages} PAGES
+            </div>
+
+            {/* Reading Status & Physical Lending Controls */}
+            <div className="flex items-center justify-center sm:justify-start gap-2 flex-wrap mb-3">
+              <div
+                role="group"
+                aria-label="Reading status"
+                className="inline-flex items-center bg-[#12110f] border border-[#f4f1ea]/12 rounded-md p-[2px] gap-0.5"
+              >
+                {(['unread', 'reading', 'finished'] as ReadingStatus[]).map((st) => {
+                  const active = book.reading_status === st;
+                  return (
+                    <button
+                      key={st}
+                      type="button"
+                      disabled={savingQuick}
+                      onClick={() => handleSetStatus(book, st)}
+                      aria-pressed={active}
+                      className={`px-2 py-1 rounded text-[10.5px] font-mono-editorial tracking-[0.04em] border-0 cursor-pointer transition-colors ${
+                        active
+                          ? st === 'reading'
+                            ? 'bg-[#a8385f] text-[#f4f1ea]'
+                            : st === 'finished'
+                              ? 'bg-[#2b4d3b] text-[#d5f2e1]'
+                              : 'bg-[#262421] text-[#f4f1ea]'
+                          : 'bg-transparent text-[#8f887d] hover:text-[#f4f1ea]'
+                      }`}
+                    >
+                      {st === 'unread' ? 'Unread' : st === 'reading' ? 'Reading' : 'Finished'}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {book.lent_to ? (
+                <div className="inline-flex items-center gap-2 bg-[#f3efe8]/10 border border-[#f3efe8]/20 rounded-md px-2.5 py-1 text-[11px] font-mono-editorial text-[#f3efe8]">
+                  <span>
+                    Lent to <strong>{book.lent_to}</strong>
+                    {book.lent_at ? ` · ${book.lent_at}` : ''}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={savingQuick}
+                    onClick={() => handleReturn(book)}
+                    className="bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] rounded px-1.5 py-0.5 border-0 text-[10px] cursor-pointer"
+                  >
+                    Returned
+                  </button>
+                </div>
+              ) : lendingOpen ? (
+                <form onSubmit={(e) => handleLendSubmit(e, book)} className="inline-flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={borrowerName}
+                    onChange={(e) => setBorrowerName(e.target.value)}
+                    placeholder="Lent to whom…"
+                    aria-label="Borrower name"
+                    maxLength={80}
+                    autoFocus
+                    className="w-32 bg-[#12110f] border border-[#e2729b]/60 rounded-md px-2 py-1 text-[11.5px] text-[#f4f1ea] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingQuick || !borrowerName.trim()}
+                    className="bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] rounded-md px-2 py-1 font-mono-editorial text-[10.5px] border-0 cursor-pointer disabled:opacity-50"
+                  >
+                    Lend
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLendingOpen(false)}
+                    className="bg-transparent text-[#8f887d] hover:text-[#f4f1ea] border-0 p-1 cursor-pointer"
+                    aria-label="Cancel lending"
+                  >
+                    <X size={12} />
+                  </button>
+                </form>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setLendingOpen(true)}
+                  className="inline-flex items-center gap-1 bg-transparent hover:bg-[#1e1d1b] border border-[#f4f1ea]/15 rounded-md px-2.5 py-1 font-mono-editorial text-[10.5px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer"
+                >
+                  <HandArrowDown size={11} /> Lend out
+                </button>
+              )}
             </div>
 
             <div className="inline-flex items-center justify-center sm:justify-start gap-5 flex-wrap">

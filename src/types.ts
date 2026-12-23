@@ -7,6 +7,8 @@ export interface Shelf {
   book_count: number;
 }
 
+export type ReadingStatus = 'unread' | 'reading' | 'finished';
+
 export interface Book {
   id: string;
   title: string;
@@ -28,6 +30,13 @@ export interface Book {
   marginalia: string;
   kindle_status: 'none' | 'ready' | 'sent';
   reading_progress: number;
+  reading_status: ReadingStatus;
+  /** YYYY-MM-DD date finished, or '' when not finished or unknown. */
+  finished_at: string;
+  /** Name of the person who borrowed the physical book, or '' when on the shelf. */
+  lent_to: string;
+  /** YYYY-MM-DD date lent out, or '' when on the shelf. */
+  lent_at: string;
   edition_label: string;
   catalog_no: string;
   series: string;
@@ -38,6 +47,14 @@ export interface Book {
   created_at: string;
   /** Only in the answer to an upload: true when the file went to a book that was already shelved. */
   filled_existing?: boolean;
+}
+
+export interface CsvImportResult {
+  format: string;
+  imported: number;
+  skipped: number;
+  total: number;
+  books: Book[];
 }
 
 /** What an EPUB says about itself, and its chapters in reading order. */
@@ -191,5 +208,5 @@ export interface HealthInfo {
 /** What the server sends in place of a stored password or API key. */
 export const SECRET_MASK = '••••••••';
 
-export const VIEW_IDS = ['journal', 'library', 'dig', 'tbr', 'add', 'directories'] as const;
+export const VIEW_IDS = ['journal', 'library', 'ledger', 'dig', 'tbr', 'add', 'directories'] as const;
 export type ViewId = (typeof VIEW_IDS)[number];

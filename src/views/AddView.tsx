@@ -1,22 +1,57 @@
 import React, { useState } from 'react';
+import { FileCsv, UploadSimple } from '@phosphor-icons/react';
+import { api } from '../api';
 import { AddBookForm } from '../components/AddBookForm';
 import type { BookDraft } from '../components/AddBookForm';
 import { Book3D } from '../components/Book3D';
 import { STOCK_COVER } from '../cover';
-import type { Book, Shelf } from '../types';
+import { errorText } from '../format';
+import type { Book, CsvImportResult, Shelf } from '../types';
 
 interface AddViewProps {
   books: Book[];
   shelves: Shelf[];
   onCreated: (book: Book) => void;
+  onImported: () => Promise<void>;
   onEditBook: (book: Book) => void;
   onNotify: (msg: string) => void;
 }
 
 /** Scan, type or upload one book after another; each one added stands below the form. */
-export const AddView: React.FC<AddViewProps> = ({ books, shelves, onCreated, onEditBook, onNotify }) => {
+export const AddView: React.FC<AddViewProps> = ({ books, shelves, onCreated, onImported, onEditBook, onNotify }) => {
   const [draft, setDraft] = useState<BookDraft>({ title: '', coverUrl: '', pages: 320 });
   const [addedIds, setAddedIds] = useState<string[]>([]);
+  const [importShelfId, setImportShelfId] = useState<string>('');
+  const [importingCsv, setImportingCsv] = useState(false);
+  const [importSummary, setImportSummary] = useState<CsvImportResult | null>(null);
+
+  const effectiveImportShelf = importShelfId || shelves[0]?.id || '';
+
+  const handleImportCsv = async (file: File) => {
+    if (importingCsv) return;
+    setImportingCsv(true);
+    setImportSummary(null);
+    try {
+      const result = await api.importCsv(file, effectiveImportShelf || undefined);
+      setImportSummary(result);
+      await onImported();
+      if (result.books.length > 0) {
+        setAddedIds((prev) => [
+          ...result.books.map((b) => b.id),
+          ...prev.filter((id) => !result.books.some((b) => b.id === id))
+        ]);
+      }
+      onNotify(
+        result.imported > 0
+          ? `Imported ${result.imported} ${result.imported === 1 ? 'book' : 'books'} from ${result.format}`
+          : `All ${result.skipped} books from that ${result.format} file are already on your shelves`
+      );
+    } catch (err) {
+      onNotify(errorText(err, 'Could not import that CSV file'));
+    } finally {
+      setImportingCsv(false);
+    }
+  };
 
   // Newest first, and without the ones removed since.
   const added = addedIds.flatMap((id) => books.find((b) => b.id === id) ?? []);
@@ -63,6 +98,68 @@ export const AddView: React.FC<AddViewProps> = ({ books, shelves, onCreated, onE
             pose="angled"
             interactive={false}
           />
+        </div>
+      </div>
+
+      {/* Bulk CSV Import (Goodreads / StoryGraph) */}
+      <div className="mt-8 pt-6 border-t border-[#f4f1ea]/10">
+        <div className="bg-[#12110f] border border-[#f4f1ea]/10 rounded-xl p-4 sm:p-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 font-mono-editorial text-[10px] tracking-[0.14em] uppercase text-[#e2729b] mb-1">
+                <FileCsv size={14} />
+                Import from Goodreads or StoryGraph
+              </div>
+              <p className="text-[12.5px] text-[#8f887d] m-0 max-w-[520px]">
+                Bring over your entire library CSV in one go—reading status, finish dates, series, tags, and reviews are preserved and duplicates are automatically skipped.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap shrink-0">
+              {shelves.length > 0 && (
+                <select
+                  value={effectiveImportShelf}
+                  onChange={(e) => setImportShelfId(e.target.value)}
+                  aria-label="Shelf for imported CSV books"
+                  className="h-9 bg-[#171614] border border-[#f4f1ea]/15 rounded-lg px-2.5 text-[12px] text-[#c9c4ba] focus:outline-none focus:border-[#e2729b]"
+                >
+                  {shelves.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      Shelf: {s.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <label
+                className={`inline-flex items-center gap-1.5 h-9 bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12px] font-medium px-3.5 rounded-lg cursor-pointer transition-colors ${
+                  importingCsv ? 'opacity-60 pointer-events-none' : ''
+                }`}
+              >
+                <UploadSimple size={14} weight="bold" />
+                {importingCsv ? 'Importing…' : 'Choose CSV file'}
+                <input
+                  type="file"
+                  accept=".csv,text/csv"
+                  disabled={importingCsv}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file) handleImportCsv(file);
+                  }}
+                  className="sr-only"
+                />
+              </label>
+            </div>
+          </div>
+
+          {importSummary && (
+            <div className="mt-3 pt-3 border-t border-[#f4f1ea]/10 font-mono-editorial text-[11.5px] text-[#86efac]">
+              ✓ Imported {importSummary.imported} {importSummary.imported === 1 ? 'book' : 'books'} from{' '}
+              {importSummary.format}
+              {importSummary.skipped > 0 ? ` · ${importSummary.skipped} already on your shelves` : ''}
+            </div>
+          )}
         </div>
       </div>
 

@@ -127,7 +127,13 @@ const LATER_BOOK_COLUMNS = {
   tags: "TEXT NOT NULL DEFAULT ''",
   // Where the reader was left: a chapter, and the first paragraph on screen.
   read_chapter: 'INTEGER NOT NULL DEFAULT 0',
-  read_block: 'INTEGER NOT NULL DEFAULT 0'
+  read_block: 'INTEGER NOT NULL DEFAULT 0',
+  // Reading state (unread | reading | finished) and optional finish date (YYYY-MM-DD).
+  reading_status: "TEXT NOT NULL DEFAULT 'unread'",
+  finished_at: "TEXT NOT NULL DEFAULT ''",
+  // Physical lending card: who borrowed the book, and when (YYYY-MM-DD).
+  lent_to: "TEXT NOT NULL DEFAULT ''",
+  lent_at: "TEXT NOT NULL DEFAULT ''"
 };
 {
   const present = new Set(db.prepare('PRAGMA table_info(books)').all().map(({ name }) => name));
@@ -243,58 +249,60 @@ function seedIfEmpty() {
       INSERT INTO books (
         id, title, author, year, isbn, pages, shelf_id, slot_index,
         cover_url, spine_color, spine_dark, epub_path, file_size_bytes,
-        source_name, marginalia, kindle_status, reading_progress, edition_label, catalog_no
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        source_name, marginalia, kindle_status, reading_progress, edition_label, catalog_no,
+        reading_status, finished_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
+    const thisYear = String(new Date().getFullYear());
     const seedBooks = [
       [
         'bk-montecristo', 'The Count of Monte Cristo', 'Alexandre Dumas', '1844', '9780140449266', 1276,
         'study-wall-a', 0, '/covers/montecristo.jpg', '#7d1d1c', '#430d0c', '', 0,
         'Standard Ebooks', 'Found a battered cloth copy in a secondhand shop. Still the greatest revenge story ever written.',
-        'none', 64, '1844 · Hardcover', 'No. 0042'
+        'none', 64, '1844 · Hardcover', 'No. 0042', 'reading', ''
       ],
       [
         'bk-gatsby', 'The Great Gatsby', 'F. Scott Fitzgerald', '1925', '9780743273565', 218,
         'study-wall-a', 1, '/covers/gatsby.jpg', '#114b70', '#092a40', '', 0,
         'Standard Ebooks', 'Read on a rainy night flight; kept the cloth hardcover on the top shelf ever since.',
-        'none', 100, '1925 · Cloth', 'No. 0014'
+        'none', 100, '1925 · Cloth', 'No. 0014', 'finished', `${thisYear}-02-18`
       ],
       [
         'bk-dracula', 'Dracula', 'Bram Stoker', '1897', '9780141439846', 418,
         'living-oak', 0, '/covers/dracula.jpg', '#2b3d4a', '#17222b', '', 0,
         'Standard Ebooks', 'Started it during an October thunderstorm—the diary entries feel tailor-made for E-Ink.',
-        'none', 82, '1897 · Paperback', 'No. 0051'
+        'none', 82, '1897 · Paperback', 'No. 0051', 'reading', ''
       ],
       [
         'bk-dalloway', 'Mrs. Dalloway', 'Virginia Woolf', '1925', '9780156628709', 194,
         'study-wall-a', 2, '/covers/dalloway.jpg', '#6d5f50', '#3f362d', '', 0,
         'Project Gutenberg', 'One single June day in London—unhurried, luminous, and impossibly modern.',
-        'none', 12, '1925 · Trade PB', 'No. 0063'
+        'none', 12, '1925 · Trade PB', 'No. 0063', 'unread', ''
       ],
       [
         'bk-mobydick', 'Moby Dick', 'Herman Melville', '1851', '9780142437247', 635,
         'living-oak', 1, '/covers/mobydick.jpg', '#4d4c36', '#2b2a1c', '', 0,
         'Project Gutenberg', 'Half encyclopedic whale treatise, half fever dream. Saved for a long winter weekend.',
-        'none', 38, '1851 · Hardcover', 'No. 0077'
+        'none', 38, '1851 · Hardcover', 'No. 0077', 'unread', ''
       ],
       [
         'bk-doriangray', 'The Picture of Dorian Gray', 'Oscar Wilde', '1890', '9780141439570', 254,
         'bedside', 0, '/covers/doriangray.jpg', '#4e3932', '#2b1e1a', '', 0,
         'Standard Ebooks', 'Every second sentence is underlined on my Kindle—pure velvet venom.',
-        'none', 100, '1890 · Edition', 'No. 0089'
+        'none', 100, '1890 · Edition', 'No. 0089', 'finished', `${thisYear}-05-04`
       ],
       [
         'bk-pride', 'Pride and Prejudice', 'Jane Austen', '1813', '9780141439518', 432,
         'living-oak', 2, '/covers/pride.jpg', '#5a4b38', '#332a1f', '', 0,
         'Standard Ebooks', 'Sharpest social comedy ever printed—still reads effortlessly two centuries later.',
-        'none', 0, '1813 · Cloth', 'No. 0095'
+        'none', 0, '1813 · Cloth', 'No. 0095', 'unread', ''
       ],
       [
         'bk-wuthering', 'Wuthering Heights', 'Emily Brontë', '1847', '9780141439556', 416,
         'study-wall-a', 3, '/covers/wuthering.jpg', '#314a37', '#1c2c20', '', 0,
         'OpenLibrary / IA', 'Bleak Yorkshire moors, relentless obsession, and prose that hits like cold wind.',
-        'none', 0, '1847 · Paperback', 'No. 0104'
+        'none', 0, '1847 · Paperback', 'No. 0104', 'unread', ''
       ]
     ];
 
@@ -512,8 +520,8 @@ export function insertBook(fields) {
       id, title, author, year, isbn, pages, shelf_id, slot_index,
       cover_url, spine_color, spine_dark, epub_path, file_size_bytes,
       source_name, marginalia, kindle_status, reading_progress, edition_label, catalog_no,
-      series, series_no, tags
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      series, series_no, tags, reading_status, finished_at, lent_to, lent_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
     fields.title,
@@ -536,7 +544,11 @@ export function insertBook(fields) {
     nextCatalogNo(),
     fields.series || '',
     fields.series_no || '',
-    fields.tags || ''
+    fields.tags || '',
+    fields.reading_status || 'unread',
+    fields.finished_at || '',
+    fields.lent_to || '',
+    fields.lent_at || ''
   );
   return id;
 }

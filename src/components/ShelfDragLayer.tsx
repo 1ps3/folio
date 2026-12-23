@@ -171,6 +171,10 @@ interface ShelfSpineProps {
   chosen?: boolean;
   /** Dragging makes no sense while the books stand in another order than on the shelf. */
   fixed?: boolean;
+  /** Optional silk ribbon bookmark tone (bottom-only) when Currently Reading. */
+  ribbonTone?: 'rose' | 'gold' | null;
+  /** Highlighted during Shelf Roulette ("Pull one for me"). */
+  rouletteLit?: boolean;
   onClick: () => void;
 }
 
@@ -182,6 +186,8 @@ export const ShelfSpine: React.FC<ShelfSpineProps> = ({
   marginLeft = 0,
   chosen,
   fixed,
+  ribbonTone = null,
+  rouletteLit = false,
   onClick
 }) => {
   const { setNodeRef, listeners, isDragging, active } = useDraggable({ id: book.id, disabled: fixed });
@@ -189,7 +195,9 @@ export const ShelfSpine: React.FC<ShelfSpineProps> = ({
     <SpineBook
       book={book}
       pulled={pulled}
-      tilt={chosen !== undefined ? 0 : tilt}
+      tilt={chosen !== undefined || Boolean(book.lent_to) ? 0 : tilt}
+      ribbonTone={ribbonTone}
+      rouletteLit={rouletteLit}
       onClick={onClick}
       slotProps={{
         ref: setNodeRef,
@@ -211,7 +219,7 @@ export const ShelfSpine: React.FC<ShelfSpineProps> = ({
 type SpineBookProps = Omit<ShelfSpineProps, 'chosen' | 'fixed' | 'marginLeft'> &
   Pick<React.ComponentProps<typeof Book3D>, 'slotProps' | 'slotStyle'>;
 
-const SpineBook: React.FC<SpineBookProps> = ({ book, tilt, ...rest }) => (
+const SpineBook: React.FC<SpineBookProps> = ({ book, tilt, ribbonTone, rouletteLit, ...rest }) => (
   <Book3D
     title={book.title}
     coverUrl={book.cover_url}
@@ -221,6 +229,10 @@ const SpineBook: React.FC<SpineBookProps> = ({ book, tilt, ...rest }) => (
     size="shelf"
     pose="spine"
     tilt={tilt}
+    ribbonTone={book.lent_to ? null : ribbonTone}
+    lentTo={book.lent_to}
+    lentAt={book.lent_at}
+    rouletteLit={rouletteLit}
     {...rest}
   />
 );

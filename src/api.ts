@@ -3,6 +3,7 @@ import type {
   Book,
   BookPeek,
   BookPreview,
+  CsvImportResult,
   DirectorySource,
   HealthInfo,
   PreviewChapter,
@@ -55,7 +56,11 @@ const complete = (book: Book): Book => ({
   ...book,
   series: book.series ?? '',
   series_no: book.series_no ?? '',
-  tags: book.tags ?? ''
+  tags: book.tags ?? '',
+  reading_status: book.reading_status || 'unread',
+  finished_at: book.finished_at ?? '',
+  lent_to: book.lent_to ?? '',
+  lent_at: book.lent_at ?? ''
 });
 const bookFetch = async (url: string, init?: RequestInit) => complete(await jsonFetch<Book>(url, init));
 
@@ -85,6 +90,14 @@ export const api = {
   /** Removes the book and its stored file. */
   deleteBook: (bookId: string) => jsonFetch<{ ok: boolean }>(`/api/books/${enc(bookId)}`, { method: 'DELETE' }),
   uploadBook: (form: FormData) => bookFetch('/api/books/upload', { method: 'POST', body: form }),
+  /** Imports a Goodreads or StoryGraph CSV export into a shelf. */
+  importCsv: async (file: File, shelfId?: string) => {
+    const form = new FormData();
+    form.append('file', file);
+    if (shelfId) form.append('shelf_id', shelfId);
+    const res = await jsonFetch<CsvImportResult>('/api/books/import-csv', { method: 'POST', body: form });
+    return { ...res, books: (res.books || []).map(complete) };
+  },
   /** Gives a shelved book its EPUB or PDF, in place of any file it had. */
   attachFile: (bookId: string, file: File) => {
     const form = new FormData();

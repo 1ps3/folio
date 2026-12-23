@@ -3,6 +3,7 @@ import {
   BookOpen,
   Books,
   MagnifyingGlass,
+  Newspaper,
   NotePencil,
   PlugsConnected,
   Barcode,
@@ -19,6 +20,7 @@ import type { Desk } from './components/ResultActions';
 import { ReaderSheet } from './components/ReaderSheet';
 import { JournalView } from './views/JournalView';
 import { LibraryView } from './views/LibraryView';
+import { LedgerView } from './views/LedgerView';
 import { DigView } from './views/DigView';
 import { TbrView } from './views/TbrView';
 import { AddView } from './views/AddView';
@@ -326,6 +328,27 @@ export const App: React.FC = () => {
     }
   };
 
+  /** Quick inline updates (reading status, lending) directly from Journal or Library. */
+  const handleQuickUpdateBook = async (book: Book, patch: Partial<Book>) => {
+    try {
+      const updated = await api.updateBook(book.id, patch);
+      commitBooks((prev) => prev.map((b) => (b.id === book.id ? updated : b)));
+      if ('lent_to' in patch) {
+        notify(patch.lent_to ? `Lent “${book.title}” to ${patch.lent_to}` : `Marked “${book.title}” returned`);
+      } else if ('reading_status' in patch) {
+        const label =
+          patch.reading_status === 'reading'
+            ? 'Currently reading'
+            : patch.reading_status === 'finished'
+              ? 'Finished'
+              : 'Unread';
+        notify(`“${book.title}” → ${label}`);
+      }
+    } catch (err) {
+      notify(errorText(err, 'Could not update that book'));
+    }
+  };
+
   const handleMoveBookShelf = async (book: Book, shelfId: string) => {
     if (!shelfId || shelfId === book.shelf_id) return;
     try {
@@ -554,9 +577,24 @@ export const App: React.FC = () => {
 
   const openDigTab = (v: 'dig' | 'tbr') => goToView(v, v === 'dig' ? lastSearch.current : '');
 
-  const navItems: Array<{ id: ViewId; label: string; mobileLabel: string; icon: React.ReactNode; badge?: number }> = [
+  const navItems: Array<{
+    id: ViewId;
+    label: string;
+    mobileLabel: string;
+    icon: React.ReactNode;
+    badge?: number;
+    desktopOnly?: boolean;
+  }> = [
     { id: 'journal', label: 'Journal', mobileLabel: 'Journal', icon: <NotePencil size={16} /> },
     { id: 'library', label: 'Library', mobileLabel: 'Shelves', icon: <Books size={16} />, badge: books.length },
+    {
+      id: 'ledger',
+      label: 'Ledger',
+      mobileLabel: 'Ledger',
+      icon: <Newspaper size={16} />,
+      badge: books.filter((b) => b.reading_status === 'finished').length || undefined,
+      desktopOnly: true
+    },
     { id: 'dig', label: 'Dig next', mobileLabel: 'Dig', icon: <MagnifyingGlass size={16} /> },
     { id: 'add', label: 'Add a book', mobileLabel: 'Add', icon: <Barcode size={16} /> },
     {
@@ -760,6 +798,8 @@ export const App: React.FC = () => {
               onSendKindle={handleSendKindle}
               onFindBook={handleFindBook}
               onUpdateMarginalia={handleUpdateMarginalia}
+              onQuickUpdateBook={handleQuickUpdateBook}
+              onOpenLedger={() => goToView('ledger')}
               onOpenAdd={() => goToView('add')}
               jobFor={jobFor}
               onEditBook={(b) => setEditingId(b.id)}
@@ -787,6 +827,7 @@ export const App: React.FC = () => {
               onPlaceBook={handlePlaceBook}
               onDeleteBook={handleDeleteBook}
               onEditBook={(b) => setEditingId(b.id)}
+              onQuickUpdateBook={handleQuickUpdateBook}
               onPreviewBook={(b) => setPreviewId(b.id)}
               jobFor={jobFor}
               onSendMany={handleSendMany}
@@ -795,6 +836,17 @@ export const App: React.FC = () => {
               onCreateShelf={handleCreateShelf}
               onDeleteShelf={handleDeleteShelf}
               sendingId={sendingId}
+            />
+          )}
+
+          {view === 'ledger' && (
+            <LedgerView
+              books={books}
+              onOpenBook={(b) => {
+                setActiveBookId(b.id);
+                goToView('journal');
+              }}
+              onNotify={notify}
             />
           )}
 
@@ -828,6 +880,7 @@ export const App: React.FC = () => {
               books={books}
               shelves={shelves}
               onCreated={handleCreated}
+              onImported={refreshAll}
               onEditBook={(b) => setEditingId(b.id)}
               onNotify={notify}
             />
@@ -850,9 +903,14 @@ export const App: React.FC = () => {
         aria-label="Primary navigation"
         className="md:hidden fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 bg-[#12110f]/95 backdrop-blur-md border-t border-[#f4f1ea]/10 pt-2 pb-[calc(10px+env(safe-area-inset-bottom,0px))] px-1"
       >
-        {navItems.map((item) => {
-          const active = view === item.id || (view === 'tbr' && item.id === 'dig');
-          return (
+        {navItems
+          .filter((item) => !item.desktopOnly)
+          .map((item) => {
+            const active =
+              view === item.id ||
+              (view === 'tbr' && item.id === 'dig') ||
+              (view === 'ledger' && item.id === 'journal');
+            return (
             <button
               key={item.id}
               type="button"
