@@ -227,6 +227,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [decorEnabled, setDecorEnabled] = useState<boolean>(storedDecor);
   const [rouletteId, setRouletteId] = useState<string | null>(null);
   const [spinning, setSpinning] = useState(false);
+  const [gridPick, setGridPick] = useState<{ book: Book; settled: boolean; step: number } | null>(null);
   const rouletteTimers = useRef<number[]>([]);
   // Inline lending form on the pulled inspector
   const [lendingOpen, setLendingOpen] = useState(false);
@@ -251,6 +252,22 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     },
     []
   );
+
+  const closeGridPick = () => {
+    for (const t of rouletteTimers.current) window.clearTimeout(t);
+    rouletteTimers.current = [];
+    setSpinning(false);
+    setGridPick(null);
+  };
+
+  useEffect(() => {
+    if (!gridPick) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeGridPick();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [gridPick]);
 
   useEffect(() => {
     if (!bookcaseEl) return;
@@ -387,19 +404,72 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const handlePullOneForMe = () => {
     if (spinning || filtered.length === 0) return;
     if (chosen) setChosen(null);
-    if (viewMode !== 'spine') setViewMode('spine');
 
     const unreadPool = filtered.filter((b) => b.reading_status !== 'finished' && !b.lent_to);
     const availablePool = unreadPool.length > 0 ? unreadPool : filtered.filter((b) => !b.lent_to);
     const pool = availablePool.length > 0 ? availablePool : filtered;
-    const candidates = pool.length > 1 ? pool.filter((b) => b.id !== pulledId) : pool;
+    const excludeId = viewMode === 'grid' ? gridPick?.book.id ?? null : pulledId;
+    const candidates = pool.length > 1 && excludeId ? pool.filter((b) => b.id !== excludeId) : pool;
     const winner = candidates[Math.floor(Math.random() * candidates.length)] || pool[0];
     if (!winner) return;
 
     for (const t of rouletteTimers.current) window.clearTimeout(t);
     rouletteTimers.current = [];
 
-    if (filtered.length === 1 || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    // In 3D Covers mode: stay on 3D Covers and cycle through random covers in a centered popup before landing.
+    if (viewMode === 'grid') {
+      if (filtered.length === 1 || reducedMotion) {
+        playShelfSlide();
+        onSelectBook(winner);
+        setGridPick({ book: winner, settled: true, step: 0 });
+        return;
+      }
+
+      setSpinning(true);
+      const steps = Math.min(8, Math.max(5, filtered.length + 2));
+      const sequence: Book[] = [];
+      for (let i = 0; i < steps - 1; i++) {
+        let next = filtered[Math.floor(Math.random() * filtered.length)];
+        const prev = sequence.length > 0 ? sequence[sequence.length - 1] : null;
+        const avoidWinner = i === steps - 2 && filtered.length > 1;
+        if ((prev && prev.id === next.id) || (avoidWinner && next.id === winner.id)) {
+          const startIdx = filtered.indexOf(next);
+          for (let offset = 1; offset < filtered.length; offset++) {
+            const cand = filtered[(startIdx + offset) % filtered.length];
+            if ((!prev || cand.id !== prev.id) && (!avoidWinner || cand.id !== winner.id)) {
+              next = cand;
+              break;
+            }
+          }
+        }
+        sequence.push(next);
+      }
+      sequence.push(winner);
+
+      let elapsed = 0;
+      sequence.forEach((stepBook, idx) => {
+        const isLast = idx === sequence.length - 1;
+        const timer = window.setTimeout(() => {
+          if (isLast) {
+            playShelfSlide();
+            onSelectBook(winner);
+            setGridPick({ book: winner, settled: true, step: idx });
+            setSpinning(false);
+          } else {
+            playShelfTick(idx);
+            setGridPick({ book: stepBook, settled: false, step: idx });
+          }
+        }, elapsed);
+        rouletteTimers.current.push(timer);
+        elapsed += Math.round(145 + Math.pow(idx / steps, 1.8) * 190);
+      });
+      return;
+    }
+
+    // In Spine Shelf mode: ripple highlight across spines, land lit on the winner, then pull it forward.
+    if (filtered.length === 1 || reducedMotion) {
       playShelfSlide();
       onSelectBook(winner);
       return;
@@ -409,31 +479,44 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     const steps = Math.min(13, Math.max(7, filtered.length + 4));
     const sequence: Book[] = [];
     for (let i = 0; i < steps - 1; i++) {
-      const next = filtered[Math.floor(Math.random() * filtered.length)];
-      if (sequence.length > 0 && sequence[sequence.length - 1].id === next.id && filtered.length > 1) {
-        const alt = filtered[(filtered.indexOf(next) + 1) % filtered.length];
-        sequence.push(alt);
-      } else {
-        sequence.push(next);
+      let next = filtered[Math.floor(Math.random() * filtered.length)];
+      const prev = sequence.length > 0 ? sequence[sequence.length - 1] : null;
+      const avoidWinner = i === steps - 2 && filtered.length > 1;
+      if ((prev && prev.id === next.id) || (avoidWinner && next.id === winner.id)) {
+        const startIdx = filtered.indexOf(next);
+        for (let offset = 1; offset < filtered.length; offset++) {
+          const cand = filtered[(startIdx + offset) % filtered.length];
+          if ((!prev || cand.id !== prev.id) && (!avoidWinner || cand.id !== winner.id)) {
+            next = cand;
+            break;
+          }
+        }
       }
+      sequence.push(next);
     }
     sequence.push(winner);
 
     let elapsed = 40;
     sequence.forEach((stepBook, idx) => {
       const isLast = idx === sequence.length - 1;
-      const delay = isLast ? elapsed + 160 : elapsed;
+      const delay = isLast ? elapsed + 120 : elapsed;
       const timer = window.setTimeout(() => {
+        setRouletteId(stepBook.id);
+        playShelfTick(idx);
+        const el = bookcaseEl?.querySelector<HTMLElement>(`[data-book-id="${CSS.escape(stepBook.id)}"]`);
+        el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+
         if (isLast) {
-          setRouletteId(null);
-          setSpinning(false);
-          playShelfSlide();
-          onSelectBook(winner);
-          const el = bookcaseEl?.querySelector<HTMLElement>(`[data-book-id="${CSS.escape(winner.id)}"]`);
-          el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-        } else {
-          setRouletteId(stepBook.id);
-          playShelfTick(idx);
+          // Hold the lit landing beat on the winning spine, then pull it forward while glowing.
+          const pullTimer = window.setTimeout(() => {
+            playShelfSlide();
+            onSelectBook(winner);
+            setSpinning(false);
+          }, 240);
+          const fadeTimer = window.setTimeout(() => {
+            setRouletteId((cur) => (cur === winner.id ? null : cur));
+          }, 820);
+          rouletteTimers.current.push(pullTimer, fadeTimer);
         }
       }, delay);
       rouletteTimers.current.push(timer);
@@ -1189,6 +1272,133 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           // What did not work stays chosen, so it can be tried again.
           onFinished={(left) => setChosen(left.length > 0 ? new Set(left) : null)}
         />
+      )}
+
+      {/* 3D Covers "Pull one for me" Roulette Popup */}
+      {gridPick && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) closeGridPick();
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Pull one for me"
+            className="relative w-full max-w-[380px] bg-[#171614] border border-[#f4f1ea]/15 rounded-2xl p-6 text-center shadow-2xl overflow-hidden"
+          >
+            <button
+              type="button"
+              onClick={closeGridPick}
+              aria-label="Close"
+              className="absolute right-3.5 top-3.5 bg-transparent border-0 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer p-1"
+            >
+              <X size={17} />
+            </button>
+
+            <div className="font-mono-editorial text-[10px] tracking-[0.16em] uppercase text-[#e2729b] mb-4">
+              {gridPick.settled ? 'PULLED FROM YOUR SHELVES' : 'SHUFFLING YOUR SHELVES…'}
+            </div>
+
+            <div
+              key={`${gridPick.book.id}-${gridPick.step}`}
+              className={`flex flex-col items-center ${gridPick.settled ? 'roulette-card-land' : 'roulette-card-swap'}`}
+            >
+              <div
+                className="relative py-2"
+                style={
+                  gridPick.settled
+                    ? { filter: 'drop-shadow(0 0 26px rgba(226, 114, 155, 0.28))' }
+                    : undefined
+                }
+              >
+                <Book3D
+                  title={gridPick.book.title}
+                  coverUrl={gridPick.book.cover_url}
+                  spineColor={gridPick.book.spine_color}
+                  spineDark={gridPick.book.spine_dark}
+                  pages={gridPick.book.pages}
+                  size="md"
+                  pose="angled"
+                  interactive={gridPick.settled}
+                  onClick={
+                    gridPick.settled
+                      ? () => {
+                          const picked = gridPick.book;
+                          closeGridPick();
+                          onOpenJournalWith(picked);
+                        }
+                      : undefined
+                  }
+                />
+              </div>
+
+              <h3 className="font-serif-editorial italic font-normal text-[24px] leading-tight text-[#f4f1ea] mt-2 mb-0.5 max-w-full truncate px-2">
+                {gridPick.book.title}
+              </h3>
+              <div className="text-[13px] text-[#8f887d] truncate max-w-full px-2">
+                {gridPick.book.author}
+                {gridPick.book.year ? ` · ${gridPick.book.year}` : ''}
+              </div>
+              {gridPick.book.shelf_name && (
+                <div className="font-mono-editorial text-[10px] tracking-[0.1em] uppercase text-[#6f6a62] mt-1">
+                  {gridPick.book.shelf_name}
+                </div>
+              )}
+              {gridPick.settled && gridPick.book.marginalia && (
+                <p className="font-serif-editorial italic text-[13.5px] text-[#c9c4ba] mt-3 mb-0 line-clamp-2 px-2">
+                  “{gridPick.book.marginalia}”
+                </p>
+              )}
+            </div>
+
+            <div className="mt-5 pt-4 border-t border-[#f4f1ea]/10 flex items-center justify-center gap-2.5 flex-wrap min-h-[44px]">
+              {gridPick.settled ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const picked = gridPick.book;
+                      closeGridPick();
+                      onOpenJournalWith(picked);
+                    }}
+                    className="bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12.5px] font-medium px-4 py-2 rounded-lg border-0 cursor-pointer transition-colors"
+                  >
+                    Open in Journal →
+                  </button>
+                  {gridPick.book.epub_path && fileKind(gridPick.book) === 'EPUB' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const picked = gridPick.book;
+                        closeGridPick();
+                        onPreviewBook(picked);
+                      }}
+                      className="bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/15 text-[#f4f1ea] text-[12.5px] px-3.5 py-2 rounded-lg cursor-pointer transition-colors"
+                    >
+                      Read now
+                    </button>
+                  )}
+                  {filtered.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={handlePullOneForMe}
+                      className="inline-flex items-center gap-1.5 bg-transparent hover:bg-[#1e1d1b] border border-[#f4f1ea]/15 text-[#c9c4ba] hover:text-[#f4f1ea] font-mono-editorial text-[11px] px-3 py-2 rounded-lg cursor-pointer transition-colors"
+                    >
+                      <Shuffle size={12} className="text-[#e2729b]" />
+                      Pull another
+                    </button>
+                  )}
+                </>
+              ) : (
+                <span className="font-mono-editorial text-[10.5px] tracking-[0.08em] text-[#6f6a62]">
+                  Finding something good…
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </section>
   );
