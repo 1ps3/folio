@@ -32,6 +32,13 @@ export function findIsbn(codes: { rawValue: string }[]): string | null {
   return codes.map((code) => isbnFromBarcode(code.rawValue)).find(Boolean) ?? null;
 }
 
+/**
+ * The bundled reader's files did not arrive. Either the server is out of reach, or it has been
+ * upgraded since this page was opened and no longer holds the files of the older build. Trying
+ * again asks for the same files, so only loading the page again helps.
+ */
+export class ReaderNotLoaded extends Error {}
+
 let readerPromise: Promise<BarcodeReader> | null = null;
 
 /** Gets the barcode reader ready, once per page. A failed attempt is forgotten so it can be retried. */
@@ -52,15 +59,19 @@ async function createReader(): Promise<BarcodeReader> {
       return new Native({ formats: FORMATS.filter((format) => supported.includes(format)) });
     }
   }
-  const { BarcodeDetector, prepareZXingModule } = await import('barcode-detector/ponyfill');
-  // Left alone, the package downloads its WebAssembly file from a public CDN. Folio serves its own copy.
-  await prepareZXingModule({
-    overrides: {
-      locateFile: (path: string, prefix: string) => (path.endsWith('.wasm') ? wasmUrl : prefix + path)
-    },
-    fireImmediately: true
-  });
-  return new BarcodeDetector({ formats: [...FORMATS] });
+  try {
+    const { BarcodeDetector, prepareZXingModule } = await import('barcode-detector/ponyfill');
+    // Left alone, the package downloads its WebAssembly file from a public CDN. Folio serves its own copy.
+    await prepareZXingModule({
+      overrides: {
+        locateFile: (path: string, prefix: string) => (path.endsWith('.wasm') ? wasmUrl : prefix + path)
+      },
+      fireImmediately: true
+    });
+    return new BarcodeDetector({ formats: [...FORMATS] });
+  } catch (err) {
+    throw new ReaderNotLoaded('The barcode reader could not be loaded', { cause: err });
+  }
 }
 
 /**

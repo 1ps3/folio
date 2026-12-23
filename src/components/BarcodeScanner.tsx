@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Camera } from '@phosphor-icons/react';
-import { findIsbn, findIsbnInPhoto, loadBarcodeReader, photoToCanvas } from '../barcode';
+import { ReaderNotLoaded, findIsbn, findIsbnInPhoto, loadBarcodeReader, photoToCanvas } from '../barcode';
 import type { BarcodeReader } from '../barcode';
 
 interface BarcodeScannerProps {
@@ -24,6 +24,7 @@ const PHOTO_PROMPT = 'Take a photo of the barcode on the back cover.';
 const PHOTO_NOT_FOUND = 'No ISBN barcode was found in that photo. Try again, closer and in good light.';
 const PHOTO_UNREADABLE = 'That file could not be opened as a picture. Try another photo.';
 const READER_FAILED = 'The barcode reader could not start. Try again, or type the ISBN.';
+const READER_NOT_LOADED = 'The barcode reader could not be loaded. Reload Folio and try again, or type the ISBN.';
 
 /** Why the live camera cannot even be tried, or null when it can. */
 function liveCameraBlocked(): string | null {
@@ -55,6 +56,8 @@ export const BarcodeScanner: React.FC<BarcodeScannerProps> = ({ onDetected, onCl
   const [pageVisible, setPageVisible] = useState(!document.hidden);
   const [playing, setPlaying] = useState(false);
   const [readingPhoto, setReadingPhoto] = useState(false);
+  // An app on a home screen has no reload button of its own, so the scanner offers one.
+  const [needsReload, setNeedsReload] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
   const photoInputRef = useRef<HTMLInputElement>(null);
 
@@ -75,6 +78,13 @@ export const BarcodeScanner: React.FC<BarcodeScannerProps> = ({ onDetected, onCl
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
   }, []);
+
+  /** What to say when the reader could not be had, and whether loading the page again would help. */
+  const readerProblem = (err: unknown) => {
+    if (!(err instanceof ReaderNotLoaded)) return READER_FAILED;
+    setNeedsReload(true);
+    return READER_NOT_LOADED;
+  };
 
   // Everything that turns the camera off (success, closing, switching to a photo, hiding the page)
   // goes through this effect's cleanup, so no path can leave it running.
@@ -161,8 +171,9 @@ export const BarcodeScanner: React.FC<BarcodeScannerProps> = ({ onDetected, onCl
       let reader: BarcodeReader;
       try {
         reader = await loadBarcodeReader();
-      } catch {
-        return fail(READER_FAILED);
+      } catch (err) {
+        if (!stopped) fail(readerProblem(err));
+        return;
       }
       if (stopped) return;
       setMessage(AIM);
@@ -188,8 +199,8 @@ export const BarcodeScanner: React.FC<BarcodeScannerProps> = ({ onDetected, onCl
           return;
         }
       }
-    } catch {
-      outcome = READER_FAILED;
+    } catch (err) {
+      outcome = readerProblem(err);
     }
     setReadingPhoto(false);
     setMessage(outcome);
@@ -257,7 +268,11 @@ export const BarcodeScanner: React.FC<BarcodeScannerProps> = ({ onDetected, onCl
       </p>
 
       <div className="flex justify-between gap-4">
-        {mode === 'live' ? (
+        {needsReload ? (
+          <button type="button" onClick={() => window.location.reload()} className={quietButton}>
+            Reload Folio
+          </button>
+        ) : mode === 'live' ? (
           <button type="button" onClick={switchToPhoto} className={quietButton}>
             Use a photo instead
           </button>
