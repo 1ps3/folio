@@ -4,6 +4,8 @@ import {
   ArrowRight,
   ArrowsInSimple,
   ArrowsOutSimple,
+  CaretLeft,
+  CaretRight,
   ListBullets,
   MagnifyingGlass,
   TextAa,
@@ -22,6 +24,7 @@ interface ReaderSheetProps {
 
 /** A book often opens with a cover and a title page that hold only pictures; that many are stepped over. */
 const EMPTY_OPENING_PAGES = 4;
+const COL_GAP = 48;
 
 const iconBtn =
   'shrink-0 w-9 h-9 grid place-items-center rounded-lg bg-transparent hover:bg-[var(--r-chip)] disabled:opacity-35 disabled:hover:bg-transparent border border-transparent hover:border-[var(--r-rule)] text-[var(--r-text)] cursor-pointer disabled:cursor-default transition-colors';
@@ -36,9 +39,9 @@ const LINE_HEIGHTS = [
   { id: 'airy', label: 'Airy', value: 1.92 }
 ] as const;
 const MEASURES = [
-  { id: 'narrow', label: 'Narrow', value: '54ch' },
-  { id: 'medium', label: 'Medium', value: '64ch' },
-  { id: 'wide', label: 'Wide', value: '76ch' }
+  { id: 'narrow', label: 'Narrow', ch: '54ch', px: 520 },
+  { id: 'medium', label: 'Medium', ch: '64ch', px: 620 },
+  { id: 'wide', label: 'Wide', ch: '76ch', px: 740 }
 ] as const;
 
 type ThemeId = 'dark' | 'sepia' | 'paper';
@@ -46,6 +49,7 @@ type SpacingId = (typeof LINE_HEIGHTS)[number]['id'];
 type MeasureId = (typeof MEASURES)[number]['id'];
 type FontId = 'serif' | 'sans';
 type ParaId = 'spaced' | 'indented';
+type FlowId = 'pages' | 'scroll';
 
 const LOOK_KEY = 'folio-reader';
 interface Look {
@@ -55,6 +59,7 @@ interface Look {
   measure: MeasureId;
   font: FontId;
   para: ParaId;
+  flow: FlowId;
   wide: boolean;
 }
 
@@ -66,6 +71,7 @@ function storedLook(): Look {
     measure: 'medium',
     font: 'serif',
     para: 'spaced',
+    flow: 'pages',
     wide: false
   };
   try {
@@ -77,6 +83,7 @@ function storedLook(): Look {
     if (MEASURES.some((m) => m.id === saved.measure)) look.measure = saved.measure;
     if (saved.font === 'serif' || saved.font === 'sans') look.font = saved.font;
     if (saved.para === 'spaced' || saved.para === 'indented') look.para = saved.para;
+    if (saved.flow === 'pages' || saved.flow === 'scroll') look.flow = saved.flow;
     if (typeof saved.wide === 'boolean') look.wide = saved.wide;
   } catch {
     // Storage is off or holds something else: the usual look.
@@ -102,7 +109,7 @@ const THEMES: Array<{ id: ThemeId; label: string; bg: string; fg: string; vars: 
   { id: 'paper', label: 'Paper', bg: '#f3efe8', fg: '#171614', vars: PAPER }
 ];
 
-/** Scrolling stops for this long before the place is saved. */
+/** Scrolling or turning pauses for this long before the place is saved. */
 const SAVE_AFTER_MS = 700;
 
 function countWords(blocks: PreviewChapter['blocks']): number {
@@ -116,10 +123,9 @@ function countWords(blocks: PreviewChapter['blocks']): number {
 }
 
 /**
- * Reading a stored EPUB, a chapter at a time. The typography and page theme are
- * kept on this device; the place in the book is kept on the server, so any
- * device opens it there. The server sends plain text only: none of the book's
- * own markup, styles or scripts reach this page.
+ * Reading a stored EPUB in either paginated book mode (default) or continuous
+ * scroll mode. Typography and layout stay on this device; the reading place
+ * syncs to the server so any device opens at the same paragraph.
  */
 export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
   const [info, setInfo] = useState<BookPreview | null>(null);
@@ -132,13 +138,25 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
   const [prefsOpen, setPrefsOpen] = useState(false);
   const [scrollRatio, setScrollRatio] = useState(0);
 
+  // Paginated mode state
+  const [viewport, setViewport] = useState({ w: 0, h: 0 });
+  const [pageIdx, setPageIdx] = useState(0);
+  const [pageCount, setPageCount] = useState(1);
+  const [animateTurn, setAnimateTurn] = useState(false);
+
   const dialogRef = useRef<HTMLDivElement>(null);
-  const pageRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const articleRef = useRef<HTMLElement>(null);
   const activeTocRef = useRef<HTMLButtonElement>(null);
+  const pendingEnd = useRef(false);
+  const wheelLock = useRef(0);
+  const touchStart = useRef<{ x: number; y: number } | null>(null);
   // Answers come back in any order; only the one asked for last is shown.
   const asked = useRef(0);
 
   const [look, setLook] = useState(storedLook);
+  const isPages = look.flow === 'pages';
+
   const changeLook = useCallback((change: Partial<Look>) => {
     setLook((prev) => {
       const next = { ...prev, ...change };
@@ -150,6 +168,29 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
       return next;
     });
   }, []);
+
+  // Measure the reading canvas so CSS columns fit the exact viewport without ever clipping a line.
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const update = () => {
+      const w = Math.floor(el.clientWidth);
+      const h = Math.floor(el.clientHeight);
+      setViewport((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const measureDef = MEASURES.find((m) => m.id === look.measure) ?? MEASURES[1];
+  const padX = viewport.w < 640 ? 22 : 44;
+  const padY = viewport.h < 560 ? 18 : 30;
+  const pageW = Math.max(220, Math.min(Math.max(220, viewport.w - padX * 2), measureDef.px));
+  const pageH = Math.max(180, viewport.h - padY * 2);
+  const stride = pageW + COL_GAP;
 
   // ── The place in the book ──
   const place = useRef<ReadingPlace>({ chapter: 0, block: 0 });
@@ -163,28 +204,99 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
     api.savePlace(book.id, place.current).catch(() => {});
   }, [book.id]);
 
-  const measureProgress = useCallback(() => {
-    const page = pageRef.current;
-    if (!page) return;
-    const max = page.scrollHeight - page.clientHeight;
-    setScrollRatio(max <= 4 ? 1 : Math.min(1, Math.max(0, page.scrollTop / max)));
+  const queueSave = useCallback(() => {
+    window.clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(saveNow, SAVE_AFTER_MS);
+  }, [saveNow]);
+
+  const measureScrollProgress = useCallback(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const max = el.scrollHeight - el.clientHeight;
+    setScrollRatio(max <= 4 ? 1 : Math.min(1, Math.max(0, el.scrollTop / max)));
   }, []);
 
-  const goToBlock = useCallback(
+  const goToBlockScroll = useCallback(
     (block: number) => {
-      const page = pageRef.current;
-      const target = block > 0 && page?.querySelector<HTMLElement>(`[data-block="${block}"]`);
-      if (!page) return;
-      page.scrollTop = target ? page.scrollTop + target.getBoundingClientRect().top - page.getBoundingClientRect().top - 16 : 0;
-      measureProgress();
+      const el = stageRef.current;
+      const target = block > 0 && el?.querySelector<HTMLElement>(`[data-block="${block}"]`);
+      if (!el) return;
+      el.scrollTop = target ? el.scrollTop + target.getBoundingClientRect().top - el.getBoundingClientRect().top - 16 : 0;
+      measureScrollProgress();
     },
-    [measureProgress]
+    [measureScrollProgress]
   );
 
-  // Before the page is painted, so it never shows the top first. Larger text moves everything: stay at the same paragraph.
+  /** Finds the first block standing on column `p` so reading place stays synced across devices & layouts. */
+  const syncBlockForPage = useCallback(
+    (p: number, chapterIndex: number) => {
+      const article = articleRef.current;
+      if (!article) return;
+      const originX = article.getBoundingClientRect().left;
+      const pageLeft = p * stride - 4;
+      const blocks = article.querySelectorAll<HTMLElement>('[data-block]');
+      let found = 0;
+      for (const el of blocks) {
+        const relLeft = el.getBoundingClientRect().left - originX;
+        if (relLeft >= pageLeft) {
+          found = Number(el.dataset.block ?? 0);
+          break;
+        }
+        found = Number(el.dataset.block ?? 0);
+      }
+      place.current = { chapter: chapterIndex, block: found };
+      queueSave();
+    },
+    [stride, queueSave]
+  );
+
+  // Measure pages & restore reading position whenever chapter, viewport, or typography changes.
   useLayoutEffect(() => {
-    if (chapter) goToBlock(place.current.block);
-  }, [chapter, look.size, look.spacing, look.measure, look.font, look.para, look.wide, goToBlock]);
+    if (!chapter) return;
+    if (!isPages) {
+      goToBlockScroll(place.current.block);
+      return;
+    }
+    const article = articleRef.current;
+    if (!article || viewport.w === 0 || viewport.h === 0) return;
+
+    const total = Math.max(1, Math.round((article.scrollWidth + COL_GAP) / stride));
+    setPageCount(total);
+
+    let targetPage = 0;
+    if (pendingEnd.current) {
+      targetPage = total - 1;
+      pendingEnd.current = false;
+    } else if (place.current.block > 0) {
+      const targetEl = article.querySelector<HTMLElement>(`[data-block="${place.current.block}"]`);
+      if (targetEl) {
+        const relLeft = targetEl.getBoundingClientRect().left - article.getBoundingClientRect().left;
+        targetPage = Math.max(0, Math.min(total - 1, Math.floor((relLeft + 4) / stride)));
+      }
+    }
+
+    setAnimateTurn(false);
+    setPageIdx(targetPage);
+    if (pendingEnd.current === false) {
+      syncBlockForPage(targetPage, chapter.index);
+    }
+  }, [
+    chapter,
+    isPages,
+    viewport.w,
+    viewport.h,
+    pageW,
+    pageH,
+    stride,
+    look.size,
+    look.spacing,
+    look.measure,
+    look.font,
+    look.para,
+    look.wide,
+    goToBlockScroll,
+    syncBlockForPage
+  ]);
 
   // Keep active chapter centered when opening the TOC drawer.
   useEffect(() => {
@@ -196,11 +308,12 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
   }, [tocOpen]);
 
   const handleScroll = () => {
-    const page = pageRef.current;
-    if (!page || !chapter || loading) return;
-    measureProgress();
-    const top = page.getBoundingClientRect().top + 20;
-    const blocks = page.querySelectorAll<HTMLElement>('[data-block]');
+    if (isPages) return;
+    const el = stageRef.current;
+    if (!el || !chapter || loading) return;
+    measureScrollProgress();
+    const top = el.getBoundingClientRect().top + 20;
+    const blocks = el.querySelectorAll<HTMLElement>('[data-block]');
     let from = 0;
     let to = blocks.length - 1;
     while (from < to) {
@@ -209,8 +322,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
       else from = middle + 1;
     }
     place.current = { chapter: chapter.index, block: Number(blocks[from]?.dataset.block ?? 0) };
-    window.clearTimeout(saveTimer.current);
-    saveTimer.current = window.setTimeout(saveNow, SAVE_AFTER_MS);
+    queueSave();
   };
 
   useEffect(() => {
@@ -226,13 +338,14 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
 
   useDialogFocus(dialogRef);
 
-  const open = async (target: number, { skipEmptyPages = false, block = 0 } = {}) => {
+  const open = async (target: number, { skipEmptyPages = false, block = 0, startAtEnd = false } = {}) => {
     const ticket = ++asked.current;
     setIndex(target);
     setLoading(true);
     setProblem('');
     setTocOpen(false);
     setPrefsOpen(false);
+    pendingEnd.current = startAtEnd;
     try {
       let loaded = await api.getPreviewChapter(book.id, target);
       while (
@@ -248,9 +361,10 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
       place.current = { chapter: loaded.index, block };
       setChapter(loaded);
       setIndex(loaded.index);
-      saveNow();
+      if (!startAtEnd) saveNow();
     } catch (err) {
       if (ticket !== asked.current) return;
+      pendingEnd.current = false;
       setChapter(null);
       setProblem(errorText(err, 'Could not open this chapter'));
     }
@@ -284,19 +398,47 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
 
   const chapters = info?.chapters ?? [];
   const count = chapters.length;
-  const canStep = (to: number) => !loading && to >= 0 && to < count;
-  const step = (by: -1 | 1) => {
-    if (canStep(index + by)) open(index + by);
+  const canStepChapter = (to: number) => !loading && to >= 0 && to < count;
+  const stepChapter = (by: -1 | 1, startAtEnd = false) => {
+    if (canStepChapter(index + by)) open(index + by, { startAtEnd });
   };
 
+  /** Turns one page in Pages mode (crossing cleanly into adjacent chapters), or steps chapter in Scroll mode. */
+  const turnPage = (by: -1 | 1) => {
+    if (loading || !chapter) return;
+    if (!isPages) {
+      stepChapter(by);
+      return;
+    }
+    const next = pageIdx + by;
+    if (next >= 0 && next < pageCount) {
+      setAnimateTurn(true);
+      setPageIdx(next);
+      syncBlockForPage(next, chapter.index);
+    } else if (by === 1 && canStepChapter(index + 1)) {
+      stepChapter(1, false);
+    } else if (by === -1 && canStepChapter(index - 1)) {
+      stepChapter(-1, true);
+    }
+  };
+
+  const canGoPrev = isPages ? !loading && (pageIdx > 0 || index > 0) : canStepChapter(index - 1);
+  const canGoNext = isPages ? !loading && (pageIdx + 1 < pageCount || index + 1 < count) : canStepChapter(index + 1);
+
+  const chapterProgress = isPages ? (pageCount <= 1 ? 1 : (pageIdx + 1) / pageCount) : scrollRatio;
   const chapterWords = useMemo(() => (chapter ? countWords(chapter.blocks) : 0), [chapter]);
   const minutesLeft = useMemo(() => {
     if (!chapterWords) return 0;
-    const remainingWords = Math.max(0, Math.round(chapterWords * (1 - scrollRatio)));
-    return remainingWords < 30 ? 0 : Math.max(1, Math.round(remainingWords / 230));
-  }, [chapterWords, scrollRatio]);
+    const fracLeft = isPages ? Math.max(0, (pageCount - pageIdx) / Math.max(1, pageCount)) : Math.max(0, 1 - scrollRatio);
+    const remainingWords = Math.round(chapterWords * fracLeft);
+    return remainingWords < 25 ? 0 : Math.max(1, Math.round(remainingWords / 230));
+  }, [chapterWords, isPages, pageCount, pageIdx, scrollRatio]);
 
-  const bookPercent = count > 0 ? Math.min(100, Math.round(((index + scrollRatio) / count) * 100)) : 0;
+  const bookPercent =
+    count > 0
+      ? Math.min(100, Math.round(((index + (isPages ? (pageIdx + 0.5) / Math.max(1, pageCount) : scrollRatio)) / count) * 100))
+      : 0;
+
   const currentTitle = chapters[index]?.title || chapter?.title || (count > 0 ? `Section ${index + 1}` : '');
   const prevChapter = index > 0 ? chapters[index - 1] : null;
   const nextChapter = index + 1 < count ? chapters[index + 1] : null;
@@ -309,12 +451,11 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
 
   const themeVars = THEMES.find((t) => t.id === look.theme)?.vars ?? DARK;
   const lineHeight = LINE_HEIGHTS.find((l) => l.id === look.spacing)?.value ?? 1.7;
-  const maxWidth = MEASURES.find((m) => m.id === look.measure)?.value ?? '64ch';
 
   // Keys are taken before anything underneath sees them: this sheet can lie on top of another one.
-  const keys = useRef({ step, onClose, tocOpen, prefsOpen, look, changeLook });
+  const keys = useRef({ turnPage, stepChapter, onClose, tocOpen, prefsOpen, look, changeLook });
   useEffect(() => {
-    keys.current = { step, onClose, tocOpen, prefsOpen, look, changeLook };
+    keys.current = { turnPage, stepChapter, onClose, tocOpen, prefsOpen, look, changeLook };
   });
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -326,9 +467,16 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
         return;
       }
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.altKey || e.ctrlKey || e.metaKey) return;
-      if (e.key === 'ArrowLeft') keys.current.step(-1);
-      else if (e.key === 'ArrowRight') keys.current.step(1);
-      else if (e.key === 't' || e.key === 'T') {
+      if (e.key === 'ArrowLeft') {
+        if (e.shiftKey) keys.current.stepChapter(-1);
+        else keys.current.turnPage(-1);
+      } else if (e.key === 'ArrowRight') {
+        if (e.shiftKey) keys.current.stepChapter(1);
+        else keys.current.turnPage(1);
+      } else if (keys.current.look.flow === 'pages' && (e.key === ' ' || e.key === 'PageDown' || e.key === 'PageUp')) {
+        e.preventDefault();
+        keys.current.turnPage(e.key === 'PageUp' || (e.key === ' ' && e.shiftKey) ? -1 : 1);
+      } else if (e.key === 't' || e.key === 'T') {
         setPrefsOpen(false);
         setTocOpen((v) => !v);
       } else if (e.key === 'f' || e.key === 'F') {
@@ -342,6 +490,130 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, []);
+
+  const handleStageClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (prefsOpen) {
+      setPrefsOpen(false);
+      return;
+    }
+    if (!isPages || tocOpen) return;
+    // Ignore clicks on buttons/links or when the reader just selected text to copy.
+    if ((e.target as HTMLElement).closest('button, a')) return;
+    if (window.getSelection()?.toString().trim()) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const relX = (e.clientX - rect.left) / rect.width;
+    if (relX < 0.25) turnPage(-1);
+    else if (relX > 0.75) turnPage(1);
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (!isPages || tocOpen || prefsOpen) return;
+    const dominant = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+    if (Math.abs(dominant) < 18) return;
+    const now = Date.now();
+    if (now - wheelLock.current < 320) return;
+    wheelLock.current = now;
+    turnPage(dominant > 0 ? 1 : -1);
+  };
+
+  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (!isPages || e.touches.length !== 1) return;
+    touchStart.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (!isPages || !touchStart.current || e.changedTouches.length !== 1) return;
+    const dx = e.changedTouches[0].clientX - touchStart.current.x;
+    const dy = e.changedTouches[0].clientY - touchStart.current.y;
+    touchStart.current = null;
+    if (Math.abs(dx) > 42 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+      turnPage(dx < 0 ? 1 : -1);
+    }
+  };
+
+  const articleBody = problem ? (
+    <p role="alert" className="m-0 py-14 text-center italic text-[var(--r-muted)]">
+      {problem}
+    </p>
+  ) : !chapter ? (
+    <p className={`${note} py-14 text-center`}>Opening…</p>
+  ) : (
+    <>
+      {chapter.blocks.length === 0 ? (
+        <p className="m-0 py-14 text-center italic text-[var(--r-muted)]">
+          There is nothing to read on this page. It may hold only a picture.
+        </p>
+      ) : (
+        chapter.blocks.map((block, i) => {
+          const prev = i > 0 ? chapter.blocks[i - 1] : null;
+          const shouldIndent = look.para === 'indented' && block.type === 'paragraph' && prev?.type === 'paragraph';
+          return <TextBlock key={i} block={block} index={i} indented={shouldIndent} />;
+        })
+      )}
+
+      {chapter.truncated && (
+        <p className={`${note} mt-6 text-center`}>This chapter is too long to show in full. It stops here.</p>
+      )}
+
+      {/* End-of-chapter ornament / link */}
+      {isPages ? (
+        <div className="mt-8 pt-4 border-t border-[var(--r-rule)] flex items-center justify-between gap-3 break-inside-avoid">
+          <span className="font-mono-editorial text-[9.5px] uppercase tracking-[0.12em] text-[var(--r-muted)]">
+            {nextChapter ? 'End of chapter' : 'Finis'}
+          </span>
+          {nextChapter && (
+            <button
+              type="button"
+              onClick={() => stepChapter(1)}
+              className="bg-transparent border-0 p-0 text-right cursor-pointer group min-w-0 max-w-[65%]"
+            >
+              <span className="font-serif-editorial italic text-[14px] text-[var(--r-ink)] group-hover:text-[var(--r-accent)] truncate block transition-colors">
+                {nextChapter.title || `Section ${nextChapter.index + 1}`} →
+              </span>
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="mt-12 pt-6 border-t border-[var(--r-rule)] flex items-center justify-between gap-4">
+          {prevChapter ? (
+            <button
+              type="button"
+              onClick={() => stepChapter(-1)}
+              disabled={!canStepChapter(index - 1)}
+              className="min-w-0 max-w-[46%] text-left bg-transparent border-0 p-0 cursor-pointer group disabled:opacity-40"
+            >
+              <div className="font-mono-editorial text-[9.5px] uppercase tracking-[0.12em] text-[var(--r-muted)]">
+                ← Previous
+              </div>
+              <div className="font-serif-editorial italic text-[14.5px] text-[var(--r-ink)] group-hover:text-[var(--r-accent)] truncate mt-0.5 transition-colors">
+                {prevChapter.title || `Section ${prevChapter.index + 1}`}
+              </div>
+            </button>
+          ) : (
+            <span />
+          )}
+
+          {nextChapter ? (
+            <button
+              type="button"
+              onClick={() => stepChapter(1)}
+              disabled={!canStepChapter(index + 1)}
+              className="min-w-0 max-w-[46%] text-right bg-transparent border-0 p-0 cursor-pointer group disabled:opacity-40"
+            >
+              <div className="font-mono-editorial text-[9.5px] uppercase tracking-[0.12em] text-[var(--r-muted)]">
+                Next →
+              </div>
+              <div className="font-serif-editorial italic text-[14.5px] text-[var(--r-ink)] group-hover:text-[var(--r-accent)] truncate mt-0.5 transition-colors">
+                {nextChapter.title || `Section ${nextChapter.index + 1}`}
+              </div>
+            </button>
+          ) : (
+            <span className="font-serif-editorial italic text-[13.5px] text-[var(--r-muted)]">Finis</span>
+          )}
+        </div>
+      )}
+    </>
+  );
 
   return (
     <div
@@ -364,7 +636,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
         className={`relative w-full h-full flex flex-col bg-[var(--r-page)] text-[var(--r-text)] shadow-2xl overflow-hidden focus:outline-none transition-[max-width,height,border-radius] duration-200 ${
           look.wide
             ? 'max-w-none rounded-none border-0'
-            : 'sm:max-w-[820px] sm:h-[min(900px,100%)] sm:border border-[var(--r-rule)] sm:rounded-2xl'
+            : 'sm:max-w-[840px] sm:h-[min(900px,100%)] sm:border border-[var(--r-rule)] sm:rounded-2xl'
         }`}
       >
         {/* Minimal Editorial Top Bar */}
@@ -416,7 +688,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
               }}
               aria-expanded={prefsOpen}
               aria-label="Reading settings"
-              title="Typography & theme"
+              title="Typography & layout"
               className={`${iconBtn} ${prefsOpen ? 'bg-[var(--r-chip)] border-[var(--r-rule)] text-[var(--r-accent)]' : ''}`}
             >
               <TextAa size={17} />
@@ -439,371 +711,396 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
         {/* Razor-thin chapter reading progress hairline */}
         <div className="shrink-0 h-[2px] w-full bg-[var(--r-rule)]/40 overflow-hidden" aria-hidden="true">
           <div
-            className="h-full bg-[var(--r-accent)] transition-[width] duration-150"
-            style={{ width: `${Math.round(scrollRatio * 100)}%` }}
+            className="h-full bg-[var(--r-accent)] transition-[width] duration-200"
+            style={{ width: `${Math.round(chapterProgress * 100)}%` }}
           />
         </div>
 
         <div className="relative flex-1 min-h-0 flex flex-col">
-        {/* Typography & Theme Popover */}
-        {prefsOpen && (
-          <div
-            className="absolute right-3 sm:right-5 top-2 z-30 w-[290px] max-w-[calc(100%-24px)] rounded-xl bg-[var(--r-page)] border border-[var(--r-rule)] shadow-2xl p-4 flex flex-col gap-3.5"
-            onMouseDown={(e) => e.stopPropagation()}
-          >
-            <div>
-              <div className="font-mono-editorial text-[9.5px] uppercase tracking-[0.12em] text-[var(--r-muted)] mb-2">
-                Page
-              </div>
-              <div className="grid grid-cols-3 gap-1.5">
-                {THEMES.map((t) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => changeLook({ theme: t.id })}
-                    style={{ background: t.bg, color: t.fg }}
-                    className={`h-9 rounded-lg text-[11.5px] font-medium cursor-pointer transition-all ${
-                      look.theme === t.id
-                        ? 'ring-2 ring-[var(--r-accent)] border-0'
-                        : 'border border-[var(--r-rule)] opacity-85 hover:opacity-100'
-                    }`}
-                  >
-                    {t.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between font-mono-editorial text-[9.5px] uppercase tracking-[0.12em] text-[var(--r-muted)] mb-2">
-                <span>Text size</span>
-                <span>{TEXT_SIZES[look.size]}px</span>
-              </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => changeLook({ size: Math.max(0, look.size - 1) })}
-                  disabled={look.size === 0}
-                  aria-label="Smaller text"
-                  className="h-9 rounded-lg bg-[var(--r-chip)] hover:bg-[var(--r-chip-hover)] disabled:opacity-35 border border-[var(--r-rule)] text-[var(--r-ink)] font-serif-editorial text-[14px] cursor-pointer"
-                >
-                  A−
-                </button>
-                <button
-                  type="button"
-                  onClick={() => changeLook({ size: Math.min(TEXT_SIZES.length - 1, look.size + 1) })}
-                  disabled={look.size === TEXT_SIZES.length - 1}
-                  aria-label="Larger text"
-                  className="h-9 rounded-lg bg-[var(--r-chip)] hover:bg-[var(--r-chip-hover)] disabled:opacity-35 border border-[var(--r-rule)] text-[var(--r-ink)] font-serif-editorial text-[19px] cursor-pointer"
-                >
-                  A+
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <div className="font-mono-editorial text-[9.5px] uppercase tracking-[0.12em] text-[var(--r-muted)] mb-1.5">
-                  Typeface
-                </div>
-                <div className="grid grid-cols-2 gap-1 bg-[var(--r-chip)] p-0.5 rounded-lg border border-[var(--r-rule)]">
-                  {(['serif', 'sans'] as const).map((f) => (
-                    <button
-                      key={f}
-                      type="button"
-                      onClick={() => changeLook({ font: f })}
-                      className={`h-7 rounded-md text-[11px] border-0 cursor-pointer ${
-                        f === 'serif' ? 'font-serif-editorial' : 'font-sans'
-                      } ${
-                        look.font === f
-                          ? 'bg-[var(--r-page)] text-[var(--r-ink)] font-medium shadow-xs'
-                          : 'bg-transparent text-[var(--r-muted)]'
-                      }`}
-                    >
-                      {f === 'serif' ? 'Serif' : 'Sans'}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <div className="font-mono-editorial text-[9.5px] uppercase tracking-[0.12em] text-[var(--r-muted)] mb-1.5">
-                  Paragraphs
-                </div>
-                <div className="grid grid-cols-2 gap-1 bg-[var(--r-chip)] p-0.5 rounded-lg border border-[var(--r-rule)]">
-                  {(['spaced', 'indented'] as const).map((p) => (
-                    <button
-                      key={p}
-                      type="button"
-                      onClick={() => changeLook({ para: p })}
-                      className={`h-7 rounded-md text-[11px] border-0 cursor-pointer ${
-                        look.para === p
-                          ? 'bg-[var(--r-page)] text-[var(--r-ink)] font-medium shadow-xs'
-                          : 'bg-transparent text-[var(--r-muted)]'
-                      }`}
-                    >
-                      {p === 'spaced' ? 'Spaced' : 'Print'}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            <div>
-              <div className="font-mono-editorial text-[9.5px] uppercase tracking-[0.12em] text-[var(--r-muted)] mb-1.5">
-                Line spacing
-              </div>
-              <div className="grid grid-cols-3 gap-1 bg-[var(--r-chip)] p-0.5 rounded-lg border border-[var(--r-rule)]">
-                {LINE_HEIGHTS.map((l) => (
-                  <button
-                    key={l.id}
-                    type="button"
-                    onClick={() => changeLook({ spacing: l.id })}
-                    className={`h-7 rounded-md text-[11px] border-0 cursor-pointer ${
-                      look.spacing === l.id
-                        ? 'bg-[var(--r-page)] text-[var(--r-ink)] font-medium shadow-xs'
-                        : 'bg-transparent text-[var(--r-muted)]'
-                    }`}
-                  >
-                    {l.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <div className="font-mono-editorial text-[9.5px] uppercase tracking-[0.12em] text-[var(--r-muted)] mb-1.5">
-                Column width
-              </div>
-              <div className="grid grid-cols-3 gap-1 bg-[var(--r-chip)] p-0.5 rounded-lg border border-[var(--r-rule)]">
-                {MEASURES.map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => changeLook({ measure: m.id })}
-                    className={`h-7 rounded-md text-[11px] border-0 cursor-pointer ${
-                      look.measure === m.id
-                        ? 'bg-[var(--r-page)] text-[var(--r-ink)] font-medium shadow-xs'
-                        : 'bg-transparent text-[var(--r-muted)]'
-                    }`}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Slide-Over Table of Contents Drawer */}
-        {tocOpen && count > 0 && (
-          <div className="absolute inset-0 z-30 flex">
-            <aside
-              aria-label="Table of contents"
-              className="w-[min(320px,86%)] h-full bg-[var(--r-page)] border-r border-[var(--r-rule)] shadow-2xl flex flex-col"
+          {/* Typography & Layout Popover */}
+          {prefsOpen && (
+            <div
+              className="absolute right-3 sm:right-5 top-2 z-30 w-[296px] max-w-[calc(100%-24px)] max-h-[calc(100%-16px)] overflow-y-auto rounded-xl bg-[var(--r-page)] border border-[var(--r-rule)] shadow-2xl p-4 flex flex-col gap-3.5"
+              onMouseDown={(e) => e.stopPropagation()}
             >
-              <div className="shrink-0 flex items-center justify-between px-4 py-3 border-b border-[var(--r-rule)]">
-                <span className="font-mono-editorial text-[10.5px] uppercase tracking-[0.12em] text-[var(--r-muted)]">
-                  Contents · {count} {count === 1 ? 'chapter' : 'chapters'}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setTocOpen(false)}
-                  aria-label="Close contents"
-                  className="w-7 h-7 grid place-items-center rounded-md bg-transparent hover:bg-[var(--r-chip)] border-0 text-[var(--r-muted)] cursor-pointer"
-                >
-                  <X size={14} />
-                </button>
+              {/* Pages vs Scroll toggle */}
+              <div>
+                <div className="font-mono-editorial text-[9.5px] uppercase tracking-[0.12em] text-[var(--r-muted)] mb-1.5">
+                  Reading flow
+                </div>
+                <div className="grid grid-cols-2 gap-1 bg-[var(--r-chip)] p-0.5 rounded-lg border border-[var(--r-rule)]">
+                  {([
+                    ['pages', 'Pages'],
+                    ['scroll', 'Scroll']
+                  ] as const).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => changeLook({ flow: id })}
+                      className={`h-8 rounded-md text-[12px] border-0 cursor-pointer transition-colors ${
+                        look.flow === id
+                          ? 'bg-[var(--r-page)] text-[var(--r-ink)] font-medium shadow-xs'
+                          : 'bg-transparent text-[var(--r-muted)] hover:text-[var(--r-ink)]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
               </div>
 
-              {count > 12 && (
-                <div className="shrink-0 px-3 py-2 border-b border-[var(--r-rule)]">
-                  <div className="relative">
-                    <MagnifyingGlass
-                      size={13}
-                      className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--r-muted)] pointer-events-none"
-                    />
-                    <input
-                      type="text"
-                      value={tocFilter}
-                      onChange={(e) => setTocFilter(e.target.value)}
-                      placeholder="Filter chapters…"
-                      aria-label="Filter chapters"
-                      className="w-full h-8 bg-[var(--r-chip)] border border-[var(--r-rule)] rounded-lg pl-8 pr-2.5 text-[12px] text-[var(--r-ink)] placeholder:text-[var(--r-muted)] focus:outline-none focus:border-[var(--r-accent)]"
-                    />
-                  </div>
+              <div>
+                <div className="font-mono-editorial text-[9.5px] uppercase tracking-[0.12em] text-[var(--r-muted)] mb-1.5">
+                  Page
                 </div>
-              )}
+                <div className="grid grid-cols-3 gap-1.5">
+                  {THEMES.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => changeLook({ theme: t.id })}
+                      style={{ background: t.bg, color: t.fg }}
+                      className={`h-9 rounded-lg text-[11.5px] font-medium cursor-pointer transition-all ${
+                        look.theme === t.id
+                          ? 'ring-2 ring-[var(--r-accent)] border-0'
+                          : 'border border-[var(--r-rule)] opacity-85 hover:opacity-100'
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain py-1.5">
-                {filteredToc.length === 0 ? (
-                  <p className="m-0 px-4 py-6 text-center font-serif-editorial italic text-[13px] text-[var(--r-muted)]">
-                    No matching chapters.
-                  </p>
-                ) : (
-                  filteredToc.map((entry) => {
-                    const active = entry.index === index;
-                    return (
+              <div>
+                <div className="flex items-center justify-between font-mono-editorial text-[9.5px] uppercase tracking-[0.12em] text-[var(--r-muted)] mb-1.5">
+                  <span>Text size</span>
+                  <span>{TEXT_SIZES[look.size]}px</span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => changeLook({ size: Math.max(0, look.size - 1) })}
+                    disabled={look.size === 0}
+                    aria-label="Smaller text"
+                    className="h-9 rounded-lg bg-[var(--r-chip)] hover:bg-[var(--r-chip-hover)] disabled:opacity-35 border border-[var(--r-rule)] text-[var(--r-ink)] font-serif-editorial text-[14px] cursor-pointer"
+                  >
+                    A−
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => changeLook({ size: Math.min(TEXT_SIZES.length - 1, look.size + 1) })}
+                    disabled={look.size === TEXT_SIZES.length - 1}
+                    aria-label="Larger text"
+                    className="h-9 rounded-lg bg-[var(--r-chip)] hover:bg-[var(--r-chip-hover)] disabled:opacity-35 border border-[var(--r-rule)] text-[var(--r-ink)] font-serif-editorial text-[19px] cursor-pointer"
+                  >
+                    A+
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <div className="font-mono-editorial text-[9.5px] uppercase tracking-[0.12em] text-[var(--r-muted)] mb-1.5">
+                    Typeface
+                  </div>
+                  <div className="grid grid-cols-2 gap-1 bg-[var(--r-chip)] p-0.5 rounded-lg border border-[var(--r-rule)]">
+                    {(['serif', 'sans'] as const).map((f) => (
                       <button
-                        key={entry.index}
-                        ref={active ? activeTocRef : undefined}
+                        key={f}
                         type="button"
-                        onClick={() => open(entry.index)}
-                        className={`w-full flex items-baseline gap-3 px-4 py-2.5 text-left border-0 cursor-pointer transition-colors ${
-                          active
-                            ? 'bg-[var(--r-chip)] text-[var(--r-ink)] font-medium'
-                            : 'bg-transparent text-[var(--r-text)] hover:bg-[var(--r-chip)]/60'
+                        onClick={() => changeLook({ font: f })}
+                        className={`h-7 rounded-md text-[11px] border-0 cursor-pointer ${
+                          f === 'serif' ? 'font-serif-editorial' : 'font-sans'
+                        } ${
+                          look.font === f
+                            ? 'bg-[var(--r-page)] text-[var(--r-ink)] font-medium shadow-xs'
+                            : 'bg-transparent text-[var(--r-muted)]'
                         }`}
                       >
-                        <span
-                          className={`font-mono-editorial text-[10px] shrink-0 w-6 ${
-                            active ? 'text-[var(--r-accent)]' : 'text-[var(--r-muted)]'
+                        {f === 'serif' ? 'Serif' : 'Sans'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="font-mono-editorial text-[9.5px] uppercase tracking-[0.12em] text-[var(--r-muted)] mb-1.5">
+                    Paragraphs
+                  </div>
+                  <div className="grid grid-cols-2 gap-1 bg-[var(--r-chip)] p-0.5 rounded-lg border border-[var(--r-rule)]">
+                    {(['spaced', 'indented'] as const).map((p) => (
+                      <button
+                        key={p}
+                        type="button"
+                        onClick={() => changeLook({ para: p })}
+                        className={`h-7 rounded-md text-[11px] border-0 cursor-pointer ${
+                          look.para === p
+                            ? 'bg-[var(--r-page)] text-[var(--r-ink)] font-medium shadow-xs'
+                            : 'bg-transparent text-[var(--r-muted)]'
+                        }`}
+                      >
+                        {p === 'spaced' ? 'Spaced' : 'Print'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <div className="font-mono-editorial text-[9.5px] uppercase tracking-[0.12em] text-[var(--r-muted)] mb-1.5">
+                  Line spacing
+                </div>
+                <div className="grid grid-cols-3 gap-1 bg-[var(--r-chip)] p-0.5 rounded-lg border border-[var(--r-rule)]">
+                  {LINE_HEIGHTS.map((l) => (
+                    <button
+                      key={l.id}
+                      type="button"
+                      onClick={() => changeLook({ spacing: l.id })}
+                      className={`h-7 rounded-md text-[11px] border-0 cursor-pointer ${
+                        look.spacing === l.id
+                          ? 'bg-[var(--r-page)] text-[var(--r-ink)] font-medium shadow-xs'
+                          : 'bg-transparent text-[var(--r-muted)]'
+                      }`}
+                    >
+                      {l.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="font-mono-editorial text-[9.5px] uppercase tracking-[0.12em] text-[var(--r-muted)] mb-1.5">
+                  Column width
+                </div>
+                <div className="grid grid-cols-3 gap-1 bg-[var(--r-chip)] p-0.5 rounded-lg border border-[var(--r-rule)]">
+                  {MEASURES.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => changeLook({ measure: m.id })}
+                      className={`h-7 rounded-md text-[11px] border-0 cursor-pointer ${
+                        look.measure === m.id
+                          ? 'bg-[var(--r-page)] text-[var(--r-ink)] font-medium shadow-xs'
+                          : 'bg-transparent text-[var(--r-muted)]'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Slide-Over Table of Contents Drawer */}
+          {tocOpen && count > 0 && (
+            <div className="absolute inset-0 z-30 flex">
+              <aside
+                aria-label="Table of contents"
+                className="w-[min(320px,86%)] h-full bg-[var(--r-page)] border-r border-[var(--r-rule)] shadow-2xl flex flex-col"
+              >
+                <div className="shrink-0 flex items-center justify-between px-4 py-3 border-b border-[var(--r-rule)]">
+                  <span className="font-mono-editorial text-[10.5px] uppercase tracking-[0.12em] text-[var(--r-muted)]">
+                    Contents · {count} {count === 1 ? 'chapter' : 'chapters'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setTocOpen(false)}
+                    aria-label="Close contents"
+                    className="w-7 h-7 grid place-items-center rounded-md bg-transparent hover:bg-[var(--r-chip)] border-0 text-[var(--r-muted)] cursor-pointer"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+
+                {count > 12 && (
+                  <div className="shrink-0 px-3 py-2 border-b border-[var(--r-rule)]">
+                    <div className="relative">
+                      <MagnifyingGlass
+                        size={13}
+                        className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--r-muted)] pointer-events-none"
+                      />
+                      <input
+                        type="text"
+                        value={tocFilter}
+                        onChange={(e) => setTocFilter(e.target.value)}
+                        placeholder="Filter chapters…"
+                        aria-label="Filter chapters"
+                        className="w-full h-8 bg-[var(--r-chip)] border border-[var(--r-rule)] rounded-lg pl-8 pr-2.5 text-[12px] text-[var(--r-ink)] placeholder:text-[var(--r-muted)] focus:outline-none focus:border-[var(--r-accent)]"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain py-1.5">
+                  {filteredToc.length === 0 ? (
+                    <p className="m-0 px-4 py-6 text-center font-serif-editorial italic text-[13px] text-[var(--r-muted)]">
+                      No matching chapters.
+                    </p>
+                  ) : (
+                    filteredToc.map((entry) => {
+                      const active = entry.index === index;
+                      return (
+                        <button
+                          key={entry.index}
+                          ref={active ? activeTocRef : undefined}
+                          type="button"
+                          onClick={() => open(entry.index)}
+                          className={`w-full flex items-baseline gap-3 px-4 py-2.5 text-left border-0 cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-[var(--r-chip)] text-[var(--r-ink)] font-medium'
+                              : 'bg-transparent text-[var(--r-text)] hover:bg-[var(--r-chip)]/60'
                           }`}
                         >
-                          {String(entry.index + 1).padStart(2, '0')}
-                        </span>
-                        <span className="font-serif-editorial text-[14px] leading-snug line-clamp-2">
-                          {entry.title || `Section ${entry.index + 1}`}
-                        </span>
-                      </button>
-                    );
-                  })
-                )}
-              </div>
-            </aside>
-            <div className="flex-1 bg-black/45" onMouseDown={() => setTocOpen(false)} />
-          </div>
-        )}
-
-        {/* Main Reading Canvas */}
-        <div
-          ref={pageRef}
-          onScroll={handleScroll}
-          onMouseDown={() => {
-            if (prefsOpen) setPrefsOpen(false);
-          }}
-          className="flex-1 min-h-0 overflow-y-auto overscroll-contain"
-        >
-          <article
-            lang={languageTag(info?.language ?? '')}
-            aria-busy={loading}
-            style={{
-              fontSize: TEXT_SIZES[look.size],
-              lineHeight,
-              maxWidth
-            }}
-            className={`mx-auto px-6 sm:px-10 pt-8 sm:pt-10 pb-14 text-[var(--r-text)] transition-opacity ${
-              look.font === 'serif' ? 'font-serif-editorial' : 'font-sans'
-            } ${loading && chapter ? 'opacity-45' : ''}`}
-          >
-            {problem ? (
-              <p role="alert" className="m-0 py-14 text-center italic text-[var(--r-muted)]">
-                {problem}
-              </p>
-            ) : !chapter ? (
-              <p className={`${note} py-14 text-center`}>Opening…</p>
-            ) : (
-              <>
-                {chapter.blocks.length === 0 ? (
-                  <p className="m-0 py-14 text-center italic text-[var(--r-muted)]">
-                    There is nothing to read on this page. It may hold only a picture.
-                  </p>
-                ) : (
-                  chapter.blocks.map((block, i) => {
-                    const prev = i > 0 ? chapter.blocks[i - 1] : null;
-                    const shouldIndent =
-                      look.para === 'indented' && block.type === 'paragraph' && prev?.type === 'paragraph';
-                    return <TextBlock key={i} block={block} index={i} indented={shouldIndent} />;
-                  })
-                )}
-
-                {chapter.truncated && (
-                  <p className={`${note} mt-6 text-center`}>This chapter is too long to show in full. It stops here.</p>
-                )}
-
-                {/* End-of-chapter transition */}
-                <div className="mt-12 pt-6 border-t border-[var(--r-rule)] flex items-center justify-between gap-4">
-                  {prevChapter ? (
-                    <button
-                      type="button"
-                      onClick={() => step(-1)}
-                      disabled={!canStep(index - 1)}
-                      className="min-w-0 max-w-[46%] text-left bg-transparent border-0 p-0 cursor-pointer group disabled:opacity-40"
-                    >
-                      <div className="font-mono-editorial text-[9.5px] uppercase tracking-[0.12em] text-[var(--r-muted)]">
-                        ← Previous
-                      </div>
-                      <div className="font-serif-editorial italic text-[14.5px] text-[var(--r-ink)] group-hover:text-[var(--r-accent)] truncate mt-0.5 transition-colors">
-                        {prevChapter.title || `Section ${prevChapter.index + 1}`}
-                      </div>
-                    </button>
-                  ) : (
-                    <span />
-                  )}
-
-                  {nextChapter ? (
-                    <button
-                      type="button"
-                      onClick={() => step(1)}
-                      disabled={!canStep(index + 1)}
-                      className="min-w-0 max-w-[46%] text-right bg-transparent border-0 p-0 cursor-pointer group disabled:opacity-40"
-                    >
-                      <div className="font-mono-editorial text-[9.5px] uppercase tracking-[0.12em] text-[var(--r-muted)]">
-                        Next →
-                      </div>
-                      <div className="font-serif-editorial italic text-[14.5px] text-[var(--r-ink)] group-hover:text-[var(--r-accent)] truncate mt-0.5 transition-colors">
-                        {nextChapter.title || `Section ${nextChapter.index + 1}`}
-                      </div>
-                    </button>
-                  ) : (
-                    <span className="font-serif-editorial italic text-[13.5px] text-[var(--r-muted)]">Finis</span>
+                          <span
+                            className={`font-mono-editorial text-[10px] shrink-0 w-6 ${
+                              active ? 'text-[var(--r-accent)]' : 'text-[var(--r-muted)]'
+                            }`}
+                          >
+                            {String(entry.index + 1).padStart(2, '0')}
+                          </span>
+                          <span className="font-serif-editorial text-[14px] leading-snug line-clamp-2">
+                            {entry.title || `Section ${entry.index + 1}`}
+                          </span>
+                        </button>
+                      );
+                    })
                   )}
                 </div>
+              </aside>
+              <div className="flex-1 bg-black/45" onMouseDown={() => setTocOpen(false)} />
+            </div>
+          )}
+
+          {/* Main Reading Canvas: Paginated Book Columns OR Continuous Scroll */}
+          <div
+            ref={stageRef}
+            onScroll={handleScroll}
+            onClick={handleStageClick}
+            onWheel={handleWheel}
+            onTouchStart={handleTouchStart}
+            onTouchEnd={handleTouchEnd}
+            className={`relative flex-1 min-h-0 ${
+              isPages
+                ? 'overflow-hidden flex items-center justify-center select-text group/stage'
+                : 'overflow-y-auto overscroll-contain'
+            }`}
+          >
+            {isPages ? (
+              <>
+                {/* Subtle desktop hover arrows on left/right margins */}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    turnPage(-1);
+                  }}
+                  disabled={!canGoPrev}
+                  aria-label="Previous page"
+                  className="hidden sm:grid place-items-center absolute left-2 top-1/2 -translate-y-1/2 z-10 w-9 h-16 rounded-xl bg-transparent hover:bg-[var(--r-chip)]/80 border-0 text-[var(--r-muted)] hover:text-[var(--r-ink)] opacity-0 group-hover/stage:opacity-100 disabled:!opacity-0 cursor-pointer transition-opacity"
+                >
+                  <CaretLeft size={20} />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    turnPage(1);
+                  }}
+                  disabled={!canGoNext}
+                  aria-label="Next page"
+                  className="hidden sm:grid place-items-center absolute right-2 top-1/2 -translate-y-1/2 z-10 w-9 h-16 rounded-xl bg-transparent hover:bg-[var(--r-chip)]/80 border-0 text-[var(--r-muted)] hover:text-[var(--r-ink)] opacity-0 group-hover/stage:opacity-100 disabled:!opacity-0 cursor-pointer transition-opacity"
+                >
+                  <CaretRight size={20} />
+                </button>
+
+                {/* Clipped single-page viewport frame */}
+                <div className="overflow-hidden" style={{ width: pageW, height: pageH }}>
+                  <article
+                    ref={articleRef}
+                    lang={languageTag(info?.language ?? '')}
+                    aria-busy={loading}
+                    style={{
+                      width: pageW,
+                      height: pageH,
+                      columnWidth: `${pageW}px`,
+                      columnGap: `${COL_GAP}px`,
+                      columnFill: 'auto',
+                      fontSize: TEXT_SIZES[look.size],
+                      lineHeight,
+                      transform: `translateX(-${pageIdx * stride}px)`,
+                      transition: animateTurn ? 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)' : 'none'
+                    }}
+                    className={`text-[var(--r-text)] break-words ${
+                      look.font === 'serif' ? 'font-serif-editorial' : 'font-sans'
+                    } ${loading && chapter ? 'opacity-45' : ''}`}
+                  >
+                    {articleBody}
+                  </article>
+                </div>
               </>
-            )}
-          </article>
-        </div>
-
-        {/* Quiet Editorial Running Footer */}
-        {count > 0 && (
-          <footer className="shrink-0 flex items-center justify-between gap-3 px-4 sm:px-5 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] sm:py-2 border-t border-[var(--r-rule)] font-mono-editorial text-[10.5px] tracking-[0.06em] text-[var(--r-muted)]">
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => step(-1)}
-                disabled={!canStep(index - 1)}
-                aria-label="Previous chapter"
-                className="w-7 h-7 grid place-items-center rounded-md bg-transparent hover:bg-[var(--r-chip)] disabled:opacity-35 border-0 text-[var(--r-text)] cursor-pointer disabled:cursor-default"
-              >
-                <ArrowLeft size={13} />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setPrefsOpen(false);
-                  setTocOpen((v) => !v);
+            ) : (
+              <article
+                ref={articleRef}
+                lang={languageTag(info?.language ?? '')}
+                aria-busy={loading}
+                style={{
+                  fontSize: TEXT_SIZES[look.size],
+                  lineHeight,
+                  maxWidth: measureDef.ch
                 }}
-                className="bg-transparent border-0 px-1.5 py-1 rounded-md hover:bg-[var(--r-chip)] text-[var(--r-text)] cursor-pointer font-mono-editorial text-[10.5px]"
+                className={`mx-auto px-6 sm:px-10 pt-8 sm:pt-10 pb-14 text-[var(--r-text)] break-words transition-opacity ${
+                  look.font === 'serif' ? 'font-serif-editorial' : 'font-sans'
+                } ${loading && chapter ? 'opacity-45' : ''}`}
               >
-                {index + 1} / {count}
-              </button>
-              <button
-                type="button"
-                onClick={() => step(1)}
-                disabled={!canStep(index + 1)}
-                aria-label="Next chapter"
-                className="w-7 h-7 grid place-items-center rounded-md bg-transparent hover:bg-[var(--r-chip)] disabled:opacity-35 border-0 text-[var(--r-text)] cursor-pointer disabled:cursor-default"
-              >
-                <ArrowRight size={13} />
-              </button>
-            </div>
+                {articleBody}
+              </article>
+            )}
+          </div>
 
-            <div className="flex items-center gap-3 truncate">
-              {minutesLeft > 0 && <span>~{minutesLeft} min left</span>}
-              <span>{bookPercent}% of book</span>
-            </div>
-          </footer>
-        )}
+          {/* Quiet Editorial Running Footer */}
+          {count > 0 && (
+            <footer className="shrink-0 flex items-center justify-between gap-3 px-4 sm:px-5 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] sm:py-2 border-t border-[var(--r-rule)] font-mono-editorial text-[10.5px] tracking-[0.06em] text-[var(--r-muted)]">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => turnPage(-1)}
+                  disabled={!canGoPrev}
+                  aria-label={isPages ? 'Previous page' : 'Previous chapter'}
+                  className="w-7 h-7 grid place-items-center rounded-md bg-transparent hover:bg-[var(--r-chip)] disabled:opacity-35 border-0 text-[var(--r-text)] cursor-pointer disabled:cursor-default shrink-0"
+                >
+                  <ArrowLeft size={13} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPrefsOpen(false);
+                    setTocOpen((v) => !v);
+                  }}
+                  className="bg-transparent border-0 px-1.5 py-1 rounded-md hover:bg-[var(--r-chip)] text-[var(--r-text)] cursor-pointer font-mono-editorial text-[10.5px] truncate"
+                >
+                  {isPages
+                    ? `Page ${pageIdx + 1} of ${pageCount} · Ch ${index + 1}/${count}`
+                    : `Ch ${index + 1} of ${count}`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => turnPage(1)}
+                  disabled={!canGoNext}
+                  aria-label={isPages ? 'Next page' : 'Next chapter'}
+                  className="w-7 h-7 grid place-items-center rounded-md bg-transparent hover:bg-[var(--r-chip)] disabled:opacity-35 border-0 text-[var(--r-text)] cursor-pointer disabled:cursor-default shrink-0"
+                >
+                  <ArrowRight size={13} />
+                </button>
+              </div>
+
+              <div className="flex items-center gap-3 shrink-0">
+                {minutesLeft > 0 && <span className="hidden sm:inline">~{minutesLeft} min left</span>}
+                <span>{bookPercent}% of book</span>
+              </div>
+            </footer>
+          )}
         </div>
       </div>
     </div>

@@ -41,7 +41,7 @@ export function TextBlock({
   switch (block.type) {
     case 'heading':
       return (
-        <h4 data-block={index} className="font-serif-editorial italic font-normal text-[1.36em] leading-snug text-[var(--r-ink)] text-center mt-10 first:mt-0 mb-5 whitespace-pre-wrap">
+        <h4 data-block={index} className="font-serif-editorial italic font-normal text-[1.36em] leading-snug text-[var(--r-ink)] text-center mt-10 first:mt-0 mb-5 whitespace-pre-wrap break-after-avoid">
           {inked(block, true)}
         </h4>
       );
