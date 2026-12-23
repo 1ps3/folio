@@ -17,7 +17,103 @@ interface LibrarySlipProps {
 }
 
 /** How long tearing the receipt off takes (receipt-tear in index.css). */
-const TEAR_MS = 340;
+const TEAR_MS = 440;
+/** Cap the visual spine stack so large batches never climb off the top of the screen. */
+const MAX_PILE_BOOKS = 8;
+const FALLBACK_CLOTHS = ['#8a2322', '#2f5a44', '#284566', '#7c6548', '#1f5f87', '#5a3a5c', '#6e3b2e'];
+const PILE_OFFSETS = [-4, 5, -7, 4, -3, 6, -5, 3];
+const PILE_END_ROTS = [-0.6, 0.9, -1.1, 0.7, -1.3, 0.8, -0.9, 1.0];
+
+interface PiledSpine {
+  key: string;
+  title: string;
+  author: string;
+  color: string;
+  width: number;
+  height: number;
+  bottom: number;
+  ox: number;
+  airRot: number;
+  endRot: number;
+  delayMs: number;
+  puffDelayMs: number;
+}
+
+interface PileRun {
+  id: number;
+  books: PiledSpine[];
+  totalCount: number;
+  topY: number;
+  stamp: string;
+  slipDelayMs: number;
+  clearing: boolean;
+}
+
+function hashText(text: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h;
+}
+
+function shortAuthor(author: string): string {
+  const clean = author.trim();
+  if (!clean) return '';
+  const first = clean.split(/[,;&]/)[0].trim();
+  const parts = first.split(/\s+/);
+  return parts[parts.length - 1] || first;
+}
+
+function buildPile(acquired: ReceiptRow[], id: number, stamp: string): { run: PileRun; lastLandMs: number } {
+  const shown = acquired.slice(0, MAX_PILE_BOOKS);
+  const startDelay = 160;
+  const stepMs = 95;
+  let y = 0;
+
+  const books: PiledSpine[] = shown.map((row, i) => {
+    const title = row.book?.title || row.job?.title || row.entry.title;
+    const author = shortAuthor(row.book?.author || row.job?.author || row.entry.author);
+    const seed = hashText(`${row.entry.id}:${title}`);
+    const pages = row.book?.pages || 240 + (seed % 460);
+    const height = Math.round(Math.max(21, Math.min(31, 20 + (pages / 1100) * 11)));
+    const width = Math.round(174 + (seed % 34));
+    const color = row.book?.spine_color || FALLBACK_CLOTHS[seed % FALLBACK_CLOTHS.length];
+    const sign = i % 2 === 0 ? -1 : 1;
+    const delayMs = startDelay + i * stepMs;
+    const bottom = y;
+    y += height - 1;
+    return {
+      key: `${id}-${row.entry.id}`,
+      title,
+      author,
+      color,
+      width,
+      height,
+      bottom,
+      ox: PILE_OFFSETS[i % PILE_OFFSETS.length],
+      airRot: sign * (10 + (i % 3) * 4),
+      endRot: PILE_END_ROTS[i % PILE_END_ROTS.length],
+      delayMs,
+      puffDelayMs: delayMs + 260
+    };
+  });
+
+  const lastLandMs = startDelay + Math.max(0, books.length - 1) * stepMs + 390;
+  return {
+    run: {
+      id,
+      books,
+      totalCount: acquired.length,
+      topY: y,
+      stamp,
+      slipDelayMs: Math.max(120, lastLandMs - 80),
+      clearing: false
+    },
+    lastLandMs
+  };
+}
 
 const shadow = { filter: 'drop-shadow(0 18px 28px rgba(0, 0, 0, 0.55)) drop-shadow(0 3px 8px rgba(0, 0, 0, 0.32))' };
 
@@ -37,7 +133,22 @@ function statusOf({ job, book }: ReceiptRow) {
 export const LibrarySlip: React.FC<LibrarySlipProps> = ({ rows, open, onOpen, onSend, onRetry, onDone }) => {
   const [sending, setSending] = useState('');
   const [tearing, setTearing] = useState(false);
+  const [pile, setPile] = useState<PileRun | null>(null);
   const list = useRef<HTMLUListElement>(null);
+  const pileSeq = useRef(0);
+  const timers = useRef<number[]>([]);
+
+  const schedule = (fn: () => void, ms: number) => {
+    const id = window.setTimeout(fn, ms);
+    timers.current.push(id);
+  };
+  useEffect(
+    () => () => {
+      timers.current.forEach((id) => window.clearTimeout(id));
+      timers.current = [];
+    },
+    []
+  );
 
   // A new line prints at the bottom, like on any receipt.
   const showNewest = () => list.current?.scrollTo({ top: list.current.scrollHeight });
@@ -45,7 +156,7 @@ export const LibrarySlip: React.FC<LibrarySlipProps> = ({ rows, open, onOpen, on
     showNewest();
   }, [rows.length, open]);
 
-  if (rows.length === 0) return null;
+  if (rows.length === 0 && !pile) return null;
 
   const failures = rows.filter((row) => !row.book && row.job?.status === 'failed').length;
   const arriving = rows.length - failures;
@@ -55,46 +166,148 @@ export const LibrarySlip: React.FC<LibrarySlipProps> = ({ rows, open, onOpen, on
   const unsent = files.filter((book) => !isOnKindle(book));
   const bytes = files.reduce((sum, book) => sum + (book.file_size_bytes || 0), 0);
 
-  const send = async () => {
-    setSending('Sending…');
-    await onSend(unsent, (at) => setSending(unsent.length > 1 ? `Sending ${at} of ${unsent.length}…` : 'Sending…'));
-    setSending('');
-  };
-
-  const tearOff = () => {
+  const tearOff = (reason: 'done' | 'kindle' = 'done') => {
+    if (tearing || rows.length === 0) return;
     const torn = rows;
+    const acquired = torn.filter((row) => Boolean(row.book) || (row.job && row.job.status !== 'failed'));
+    const reduced = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    if (reduced) {
+      onDone(torn);
+      return;
+    }
+
     setTearing(true);
-    window.setTimeout(() => {
+    if (acquired.length > 0) {
+      timers.current.forEach((id) => window.clearTimeout(id));
+      timers.current = [];
+      const seq = ++pileSeq.current;
+      const allKindle = reason === 'kindle' || acquired.every((r) => Boolean(r.book && isOnKindle(r.book)));
+      const { run, lastLandMs } = buildPile(acquired, seq, allKindle ? 'Sent to Kindle ✓' : 'Shelved ✓');
+      setPile(run);
+      schedule(() => {
+        setPile((cur) => (cur && cur.id === seq ? { ...cur, clearing: true } : cur));
+      }, lastLandMs + 1350);
+      schedule(() => {
+        setPile((cur) => (cur && cur.id === seq ? null : cur));
+      }, lastLandMs + 1950);
+    }
+
+    schedule(() => {
       onDone(torn);
       setTearing(false);
     }, TEAR_MS);
   };
 
+  const send = async () => {
+    setSending('Sending…');
+    const failed = await onSend(unsent, (at) =>
+      setSending(unsent.length > 1 ? `Sending ${at} of ${unsent.length}…` : 'Sending…')
+    );
+    setSending('');
+    if (failed.length === 0 && running === 0 && failures === 0) {
+      tearOff('kindle');
+    }
+  };
+
   const place =
     'receipt fixed z-[38] right-3 md:right-6 bottom-[calc(70px+env(safe-area-inset-bottom,0px))] md:bottom-6';
 
+  const pileOverlay = pile && (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none fixed z-[39] right-3 md:right-6 bottom-[calc(70px+env(safe-area-inset-bottom,0px))] md:bottom-6 w-[230px] max-w-[calc(100vw-24px)]"
+      style={{ height: Math.max(120, pile.topY + 64) }}
+    >
+      <div className={`spine-pile-group relative w-full h-full ${pile.clearing ? 'clearing' : ''}`}>
+        {pile.books.map((b) => (
+          <React.Fragment key={b.key}>
+            <div
+              className="spine-pile-puff"
+              style={
+                {
+                  bottom: `${Math.max(0, b.bottom - 1)}px`,
+                  '--puff-delay': `${b.puffDelayMs}ms`
+                } as React.CSSProperties
+              }
+            />
+            <div
+              className="spine-pile-book"
+              style={
+                {
+                  width: `min(${b.width}px, calc(100vw - 32px))`,
+                  height: `${b.height}px`,
+                  bottom: `${b.bottom}px`,
+                  '--spine-col': b.color,
+                  '--ox': `${b.ox}px`,
+                  '--air-rot': `${b.airRot}deg`,
+                  '--end-rot': `${b.endRot}deg`,
+                  '--drop-delay': `${b.delayMs}ms`
+                } as React.CSSProperties
+              }
+            >
+              <span className="spine-pile-pages" />
+              <span className="font-serif-editorial text-[11.5px] font-medium tracking-[0.03em] text-[#efe4cf] truncate pl-1.5 [text-shadow:0_1px_2px_rgba(0,0,0,0.55)]">
+                {b.title}
+              </span>
+              {b.author && (
+                <span className="font-mono-editorial text-[8.5px] tracking-[0.08em] uppercase text-[#efe4cf]/70 whitespace-nowrap shrink-0 pr-1">
+                  {b.author}
+                </span>
+              )}
+            </div>
+          </React.Fragment>
+        ))}
+
+        <div
+          className="spine-pile-slip"
+          style={
+            {
+              bottom: `${pile.topY + 2}px`,
+              '--slip-delay': `${pile.slipDelayMs}ms`
+            } as React.CSSProperties
+          }
+        >
+          <div className="font-bold tracking-[0.08em] uppercase text-[#a8385f]">{pile.stamp}</div>
+          <div className="text-[#6f6a62]">
+            {pile.totalCount} {pile.totalCount === 1 ? 'vol' : 'vols'}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  if (rows.length === 0) {
+    return pileOverlay;
+  }
+
   if (!open) {
     return (
-      <button
-        type="button"
-        onClick={() => onOpen(true)}
-        aria-expanded={false}
-        style={shadow}
-        className={`${place} inline-flex items-center gap-2 h-11 px-3.5 bg-[#f3efe8] text-[#171614] border-0 rounded-[3px] font-mono-editorial text-[11px] whitespace-nowrap cursor-pointer`}
-      >
-        <Receipt size={16} className="text-[#a8385f]" />
-        {count}
-        {running > 0 && <span className="text-[#6f6a62]">· {running} downloading</span>}
-      </button>
+      <>
+        {pileOverlay}
+        <button
+          type="button"
+          onClick={() => onOpen(true)}
+          aria-expanded={false}
+          style={shadow}
+          className={`${place} inline-flex items-center gap-2 h-11 px-3.5 bg-[#f3efe8] text-[#171614] border-0 rounded-[3px] font-mono-editorial text-[11px] whitespace-nowrap cursor-pointer`}
+        >
+          <Receipt size={16} className="text-[#a8385f]" />
+          {count}
+          {running > 0 && <span className="text-[#6f6a62]">· {running} downloading</span>}
+        </button>
+      </>
     );
   }
 
   return (
-    <section
-      aria-label="Your receipt"
-      style={shadow}
-      className={`${place} receipt-paper ${tearing ? 'receipt-tearing' : ''} w-[236px] md:w-[264px]`}
-    >
+    <>
+      {pileOverlay}
+      <section
+        aria-label="Your receipt"
+        style={shadow}
+        className={`${place} receipt-paper ${tearing ? 'receipt-tearing' : ''} w-[236px] md:w-[264px]`}
+      >
       <div className="bg-[#f3efe8] text-[#171614] px-3 md:px-4 pt-1 md:pt-2 pb-2 md:pb-3 rounded-t-[2px] font-mono-editorial text-[11px]">
         <div className="flex justify-between items-center text-[#6f6a62] border-b border-dashed border-[#171614]/20">
           <span>folio</span>
@@ -185,7 +398,7 @@ export const LibrarySlip: React.FC<LibrarySlipProps> = ({ rows, open, onOpen, on
           )}
           <button
             type="button"
-            onClick={tearOff}
+            onClick={() => tearOff('done')}
             disabled={sending !== '' || tearing}
             title={running > 0 ? 'Puts the receipt away. The downloads carry on.' : 'Puts the receipt away. The books stay on your shelf.'}
             className="h-9 md:h-10 px-4 bg-transparent border border-[#171614]/25 hover:border-[#171614] disabled:opacity-45 text-[#171614] font-sans text-[12.5px] rounded-full cursor-pointer transition-colors"
@@ -212,5 +425,6 @@ export const LibrarySlip: React.FC<LibrarySlipProps> = ({ rows, open, onOpen, on
         />
       </svg>
     </section>
+    </>
   );
 };
