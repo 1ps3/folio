@@ -518,6 +518,94 @@ describe('chapters', () => {
       await assertRefused(book(), 'That chapter does not exist.', (file) => readEpubChapter(file, index), 404);
     }
   });
+
+  test('a single file with TOC #fragment anchors splits into separate chapters', async () => {
+    const parts = {
+      pages: {
+        'book.xhtml': `
+          <h2 id="ch1">Chapter I</h2><p>First chapter text.</p>
+          <h2><a id="ch2"></a>Chapter II</h2><p>Second chapter text.</p>
+          <div id="ch3"><h2>Chapter III</h2><p>Third chapter text.</p></div>`
+      },
+      ...nav(`<nav epub:type="toc"><ol>
+        <li><a href="book.xhtml#ch1">Chapter I</a></li>
+        <li><a href="book.xhtml#ch2">Chapter II</a></li>
+        <li><a href="book.xhtml#ch3">Chapter III</a></li>
+      </ol></nav>`)
+    };
+    assert.deepEqual(await titles(parts), ['Chapter I', 'Chapter II', 'Chapter III']);
+    assert.deepEqual((await chapterOf(parts, 0)).blocks.map((b) => `${b.type}:${b.text}`), ['heading:Chapter I', 'paragraph:First chapter text.']);
+    assert.deepEqual((await chapterOf(parts, 1)).blocks.map((b) => `${b.type}:${b.text}`), ['heading:Chapter II', 'paragraph:Second chapter text.']);
+    assert.deepEqual((await chapterOf(parts, 2)).blocks.map((b) => `${b.type}:${b.text}`), ['heading:Chapter III', 'paragraph:Third chapter text.']);
+  });
+
+  test('a giant single file without TOC fragments splits cleanly on chapter headings', async () => {
+    const filler = '<p>A long stretch of quiet narrative prose filling out the chapter cleanly. </p>'.repeat(120);
+    const parts = {
+      pages: {
+        'all.xhtml': `<h1>Chapter 1</h1><h2>The Storm</h2>${filler}<h1>Chapter 2</h1><h2>The Calm</h2>${filler}`
+      }
+    };
+    assert.deepEqual(await titles(parts), ['Chapter 1 — The Storm', 'Chapter 2 — The Calm']);
+    assert.equal((await chapterOf(parts, 0)).blocks[0].text, 'Chapter 1');
+    assert.equal((await chapterOf(parts, 1)).blocks[0].text, 'Chapter 2');
+  });
+
+  test('a giant file with paragraph-tagged chapter titles splits cleanly', async () => {
+    const filler = '<p>Long flowing paragraphs of an older converted novel with no heading tags. </p>'.repeat(120);
+    const parts = {
+      pages: {
+        'flat.xhtml': `<p><b>Chapter 1: Departure</b></p>${filler}<p><b>Chapter 2: Arrival</b></p>${filler}`
+      }
+    };
+    assert.deepEqual(await titles(parts), ['Chapter 1: Departure', 'Chapter 2: Arrival']);
+    assert.equal((await chapterOf(parts, 1)).blocks[0].text, 'Chapter 2: Arrival');
+  });
+
+  test('Calibre-style untitled split continuations merge back into their chapter', async () => {
+    const parts = {
+      pages: {
+        'part_split_000.xhtml': '<h2>Chapter 1</h2><p>Start of one.</p>',
+        'part_split_001.xhtml': '<p>Middle of one.</p>',
+        'part_split_002.xhtml': '<p>End of one.</p>',
+        'part_split_003.xhtml': '<h2>Chapter 2</h2><p>Start of two.</p>',
+        'part_split_004.xhtml': '<p>End of two.</p>'
+      },
+      ...nav(`<nav epub:type="toc"><ol>
+        <li><a href="part_split_000.xhtml">Chapter 1</a></li>
+        <li><a href="part_split_003.xhtml">Chapter 2</a></li>
+      </ol></nav>`)
+    };
+    assert.deepEqual(await titles(parts), ['Chapter 1', 'Chapter 2']);
+    assert.deepEqual((await chapterOf(parts, 0)).blocks.map((b) => b.text), ['Chapter 1', 'Start of one.', 'Middle of one.', 'End of one.']);
+    assert.deepEqual((await chapterOf(parts, 1)).blocks.map((b) => b.text), ['Chapter 2', 'Start of two.', 'End of two.']);
+  });
+
+  test('page-per-file scanned EPUBs group into readable chapters instead of dozens of tiny sections', async () => {
+    const pages = {};
+    for (let i = 1; i <= 36; i++) {
+      pages[`page_${String(i).padStart(3, '0')}.xhtml`] =
+        i === 1
+          ? '<h1>Chapter I</h1><p>Opening scanned page of the book.</p>'
+          : i === 19
+            ? '<h1>Chapter II</h1><p>Second chapter starts here.</p>'
+            : `<p>Scanned page ${i} text content.</p>`;
+    }
+    const info = await infoOf({ pages });
+    assert.ok(info.chapters.length < 10, `expected < 10 grouped chapters, got ${info.chapters.length}`);
+    assert.equal(info.chapters[0].title, 'Chapter I');
+    assert.ok(info.chapters.some((c) => c.title === 'Chapter II'));
+  });
+
+  test('untitled chapters infer their title from an opening heading', async () => {
+    const parts = {
+      pages: {
+        'a.xhtml': '<h1>Prologue</h1><p>Before it all began.</p>',
+        'b.xhtml': '<h2>Chapter 1</h2><p>The morning after.</p>'
+      }
+    };
+    assert.deepEqual(await titles(parts), ['Prologue', 'Chapter 1']);
+  });
 });
 
 // ── Text ──

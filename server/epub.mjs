@@ -48,29 +48,37 @@ const copyProtected = () => new UserError('This EPUB is copy-protected, so Folio
  * hasCover is true only when readEpubCover() would return a picture.
  */
 export function readEpubInfo(filePath) {
-  return withBook(filePath, async (book) => ({
-    ...describeBook(book.metadata),
-    chapters: book.chapters.map(({ title }, index) => ({ index, title })),
-    hasCover: await hasUsableCover(book)
-  }));
+  return withBook(
+    filePath,
+    async (book) => ({
+      ...describeBook(book.metadata),
+      chapters: book.chapters.map(({ title }, index) => ({ index, title })),
+      hasCover: await hasUsableCover(book)
+    }),
+    { normalize: true }
+  );
 }
 
 /** The cover picture as { ext, data }, or null when the book has none that is a real image. */
 export function readEpubCover(filePath) {
-  return withBook(filePath, readCover);
+  return withBook(filePath, readCover, { normalize: false });
 }
 
 /** One chapter as plain text blocks: { index, title, chapterCount, blocks, truncated }. */
 export function readEpubChapter(filePath, index) {
-  return withBook(filePath, async (book) => {
-    const chapterCount = book.chapters.length;
-    if (!Number.isInteger(index) || index < 0 || index >= chapterCount) {
-      throw new UserError('That chapter does not exist.', 404);
-    }
-    const { title, entry } = book.chapters[index];
-    const { blocks, truncated } = extractBlocks(await readDocument(book.archive, entry));
-    return { index, title, chapterCount, blocks, truncated };
-  });
+  return withBook(
+    filePath,
+    async (book) => {
+      const chapterCount = book.chapters.length;
+      if (!Number.isInteger(index) || index < 0 || index >= chapterCount) {
+        throw new UserError('That chapter does not exist.', 404);
+      }
+      const chapter = book.chapters[index];
+      const { blocks, truncated } = await readChapterContent(book, chapter);
+      return { index, title: chapter.title, chapterCount, blocks, truncated };
+    },
+    { normalize: true }
+  );
 }
 
 /**
@@ -80,15 +88,19 @@ export function readEpubChapter(filePath, index) {
  * path, or an object with the stat, read and close of a file handle.
  */
 export function readEpubOpening(file) {
-  return withBook(file, async (book) => {
-    const { title, author, language, publisher, year, description } = describeBook(book.metadata);
-    const { size } = await book.archive.handle.stat();
-    return { title, author, language, publisher, year, description, size, ...(await readOpening(book)) };
-  });
+  return withBook(
+    file,
+    async (book) => {
+      const { title, author, language, publisher, year, description } = describeBook(book.metadata);
+      const { size } = await book.archive.handle.stat();
+      return { title, author, language, publisher, year, description, size, ...(await readOpening(book)) };
+    },
+    { normalize: false }
+  );
 }
 
 /** Opens the book, answers one question about it, and always closes the file. */
-async function withBook(file, answer) {
+async function withBook(file, answer, options = {}) {
   let handle;
   try {
     handle = typeof file?.read === 'function' ? file : await fs.open(file, 'r');
@@ -99,7 +111,7 @@ async function withBook(file, answer) {
     );
   }
   try {
-    return await answer(await loadBook(await openArchive(handle)));
+    return await answer(await loadBook(await openArchive(handle), options));
   } catch (err) {
     if (err instanceof UserError) throw err;
     // A zlib or disk error: the person needs the sentence, the log can have the cause.
@@ -608,7 +620,7 @@ const PACKAGE_ELEMENTS = new Set(['package', 'title', 'creator', 'language', 'pu
   'meta', 'manifest', 'item', 'spine', 'itemref', 'reference']);
 const FONT_OBFUSCATION = new Set(['http://www.idpf.org/2008/embedding', 'http://ns.adobe.com/pdf/enc#rc']);
 
-async function loadBook(archive) {
+async function loadBook(archive, { normalize = false } = {}) {
   const containerEntry = findEntry(archive, '', 'META-INF/container.xml');
   if (!containerEntry) throw notReadable();
   const packageEntry = findPackage(archive, await readDocument(archive, containerEntry));
@@ -616,9 +628,14 @@ async function loadBook(archive) {
   const encrypted = await readEncryptedEntries(archive);
   if (encrypted.has(packageEntry)) throw copyProtected();
 
-  const book = { archive, ...parsePackage(archive, packageEntry.name, await readDocument(archive, packageEntry)) };
+  const book = {
+    archive,
+    docs: new Map(),
+    ...parsePackage(archive, packageEntry.name, await readDocument(archive, packageEntry))
+  };
   if (book.chapters.some(({ entry }) => encrypted.has(entry))) throw copyProtected();
-  await addTitles(book, encrypted);
+  const tocByEntry = await addTitles(book, encrypted);
+  if (normalize) await normalizeChapters(book, tocByEntry);
   return book;
 }
 
@@ -676,7 +693,7 @@ function parsePackage(archive, packageName, source) {
     .map((ref) => items.get(ref.idref))
     .filter((item) => item?.entry && isPage(item))
     .slice(0, MAX_CHAPTERS)
-    .map(({ entry }) => ({ entry, title: '' }));
+    .map(({ entry }) => ({ entry, title: '', slices: [{ entry }], bytes: entry.size }));
   return { packageName, metadata, references, items, ncxId, chapters };
 }
 
@@ -695,9 +712,24 @@ function isPage({ type, entry }) {
   return PAGE_TYPES.includes(type) || (!/^image\//.test(type) && /\.x?html?$/i.test(entry.name));
 }
 
-// ── Table of contents ──
+// ── Table of contents & smart chapter normalization ──
 
-/** Names the chapters from the EPUB 3 navigation document, or else the EPUB 2 toc.ncx. */
+function extractFragment(href) {
+  const hash = String(href || '').indexOf('#');
+  if (hash < 0) return '';
+  const raw = String(href).slice(hash + 1).trim();
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+/**
+ * Names the chapters from the EPUB 3 navigation document, or else the EPUB 2
+ * toc.ncx, and returns the full per-entry TOC link list (including #fragments
+ * and nesting depth) so multi-chapter files can be split cleanly.
+ */
 async function addTitles({ archive, items, ncxId, chapters }, encrypted) {
   const all = [...items.values()].filter(({ entry }) => entry && !encrypted.has(entry));
   const nav = all.find(({ properties }) => properties.includes('nav'));
@@ -706,22 +738,27 @@ async function addTitles({ archive, items, ncxId, chapters }, encrypted) {
 
   for (const [{ entry }, links] of sources) {
     const titles = new Map(chapters.map((chapter) => [chapter.entry, '']));
+    const byEntry = new Map();
     let found = false;
     let seen = 0;
-    for (const { href, text } of links(await readDocument(archive, entry))) {
+    for (const { href, text, depth = 0 } of links(await readDocument(archive, entry))) {
       if (++seen > MAX_CONTENTS_LINKS) break;
       const title = singleLine(text);
       const target = title && findEntry(archive, entry.name, href);
-      if (target && titles.get(target) === '') {
+      if (!target || !titles.has(target)) continue;
+      if (titles.get(target) === '') {
         titles.set(target, title);
         found = true;
       }
+      if (!byEntry.has(target)) byEntry.set(target, []);
+      byEntry.get(target).push({ title, fragment: extractFragment(href), depth });
     }
     if (found) {
       for (const chapter of chapters) chapter.title = titles.get(chapter.entry);
-      return;
+      return byEntry;
     }
   }
+  return new Map();
 }
 
 /** The links in the contents list; a book's landmarks and page list are other nav elements. */
@@ -734,18 +771,22 @@ function navLinks(source) {
 function linksInNav(source, accepts) {
   const links = [];
   let inside = false;
+  let listDepth = 0;
   let link = null;
   for (const token of tokenize(source)) {
     if (token.type === 'text') {
       if (link) link.text += token.text;
     } else if (token.name === 'nav') {
       inside = token.type === 'open' && accepts(token.attrs);
+      listDepth = 0;
       link = null;
+    } else if (inside && (token.name === 'ol' || token.name === 'ul') && !token.selfClosing) {
+      listDepth = Math.max(0, listDepth + (token.type === 'open' ? 1 : -1));
     } else if (token.name === 'a') {
       link = null;
       if (inside && token.type === 'open' && token.attrs.href !== undefined) {
         if (links.length >= MAX_CONTENTS_LINKS) break;
-        link = { href: token.attrs.href, text: '' };
+        link = { href: token.attrs.href, text: '', depth: Math.max(0, listDepth - 1) };
         links.push(link);
       }
     }
@@ -757,20 +798,511 @@ function linksInNav(source, accepts) {
 function* ncxLinks(source) {
   let inMap = false;
   let inLabel = false;
+  let navDepth = 0;
   let label = '';
   for (const token of tokenize(source)) {
     if (token.type === 'text') {
       if (inLabel) label += token.text;
     } else if (token.name === 'navmap') {
       inMap = token.type === 'open';
+      navDepth = 0;
+    } else if (inMap && token.name === 'navpoint' && !token.selfClosing) {
+      navDepth = Math.max(0, navDepth + (token.type === 'open' ? 1 : -1));
     } else if (token.name === 'navlabel') {
       inLabel = token.type === 'open';
       if (inLabel) label = '';
     } else if (token.name === 'content' && token.type === 'open' && inMap) {
-      yield { href: token.attrs.src, text: label };
+      yield { href: token.attrs.src, text: label, depth: Math.max(0, navDepth - 1) };
       label = '';
     }
   }
+}
+
+const MAX_SCAN_BYTES = 10 * MB;
+const MAX_MERGED_BYTES = 180 * 1024;
+const MAX_MERGED_SLICES = 25;
+const SCAN_GROUP_TARGET_BYTES = 16 * 1024;
+const SCAN_GROUP_MAX_FILES = 15;
+const FOOTNOTE_ID = /^(?:fn|note|endnote|footnote|ftn|ref|cit|pgepubid)\d*/i;
+const TOC_LIKE_TITLE = /^(?:table of )?contents$|^index$/i;
+const SPLIT_FILENAME = /(?:_split_|[-_](?:split|chunk|part)[-_]?)\d+\.x?html?$/i;
+const CHAPTER_HEADING =
+  /^(?:(?:chapter|chap\.?|part|book|act|scene|letter|canto|stave|section|volume|vol\.?)\s+[\divxlcdm]+|prologue|epilogue|preface|foreword|introduction|afterword|appendix|notes|acknowledg(?:e)?ments?|(?=[ivxlcdm]+(?:[.:—–\s]|$))[ivxlcdm]{1,6}(?:[.:—–\s]|$)|\d{1,3}(?:[.:—–]\s|\s*$))/i;
+
+/** Reads an entry with caching on the book object, returning null when over budget or unreadable. */
+async function readCachedDocument(book, entry, budget) {
+  if (book.docs.has(entry)) return book.docs.get(entry);
+  if (entry.size > MAX_DOCUMENT_BYTES || entry.size > budget.left) return null;
+  if (book.archive.inflated + entry.size > MAX_TOTAL_BYTES - 1024 * 1024) return null;
+  try {
+    const text = await readDocument(book.archive, entry);
+    budget.left -= entry.size;
+    book.docs.set(entry, text);
+    return text;
+  } catch {
+    return null;
+  }
+}
+
+/** Finds start offsets of requested id/name anchors in an XHTML document. */
+function findAnchorOffsets(source, wantedIds) {
+  const offsets = new Map();
+  let headingStart = -1;
+  let headingHasText = false;
+  let inHead = false;
+
+  for (const token of tokenize(source)) {
+    if (token.type === 'open' && token.name === 'head' && !token.selfClosing) {
+      inHead = true;
+      continue;
+    }
+    if (token.type === 'close' && token.name === 'head') {
+      inHead = false;
+      continue;
+    }
+    if (inHead) {
+      if (token.type === 'open' && token.name === 'body') inHead = false;
+      else continue;
+    }
+    if (token.type === 'text') {
+      if (headingStart >= 0 && HAS_TEXT.test(token.text)) headingHasText = true;
+      continue;
+    }
+    if (token.type === 'open') {
+      if (HEADING.test(token.name) && !token.selfClosing) {
+        headingStart = token.start;
+        headingHasText = false;
+      }
+      const id = token.attrs.id || (token.name === 'a' ? token.attrs.name : '');
+      if (id && wantedIds.has(id) && !offsets.has(id)) {
+        // An anchor right at the start of a heading (<h2><a id="ch2"/>Chapter 2</h2>) keeps the heading tag.
+        offsets.set(id, headingStart >= 0 && !headingHasText ? headingStart : token.start);
+        if (offsets.size === wantedIds.size) break;
+      }
+    } else if (token.type === 'close' && HEADING.test(token.name)) {
+      headingStart = -1;
+      headingHasText = false;
+    }
+  }
+  return offsets;
+}
+
+/** Extracts heading tags (h1-h3) with their character offsets and clean single-line text. */
+function scanHeadings(source, maxChars = source.length) {
+  const slice = maxChars < source.length ? source.slice(0, maxChars) : source;
+  const found = [];
+  let inHead = false;
+  let hidden = '';
+  let hiddenDepth = 0;
+  let current = null;
+
+  for (const token of tokenize(slice)) {
+    if (hidden) {
+      if (token.type === 'open' && token.name === 'body' && hidden === 'head') hidden = '';
+      else {
+        if (token.name === hidden && !token.selfClosing) hiddenDepth += token.type === 'open' ? 1 : -1;
+        if (hiddenDepth === 0) hidden = '';
+        continue;
+      }
+    }
+    if (token.type === 'open' && HIDDEN_ELEMENTS.has(token.name)) {
+      if (!token.selfClosing) {
+        hidden = token.name;
+        hiddenDepth = 1;
+      }
+      continue;
+    }
+    if (token.type === 'open' && token.name === 'head' && !token.selfClosing) {
+      inHead = true;
+      continue;
+    }
+    if (inHead) {
+      if (token.type === 'close' && token.name === 'head') inHead = false;
+      else if (token.type === 'open' && token.name === 'body') inHead = false;
+      continue;
+    }
+    if (token.type === 'text') {
+      if (current) current.parts.push(token.text);
+    } else if (token.type === 'open' && /^h[1-3]$/.test(token.name) && !token.selfClosing) {
+      current = { level: Number(token.name[1]), start: token.start, parts: [] };
+    } else if (token.type === 'close' && current && token.name === `h${current.level}`) {
+      const text = singleLine(current.parts.join(''));
+      if (text && text.length <= 140) found.push({ level: current.level, start: current.start, end: token.start, text });
+      current = null;
+    }
+  }
+  return found;
+}
+
+/** Combines back-to-back headings (e.g. <h1>Chapter 1</h1><h2>The Arrival</h2>) into one split point. */
+function groupAdjacentHeadings(headings) {
+  const grouped = [];
+  for (const h of headings) {
+    const prev = grouped[grouped.length - 1];
+    if (prev && h.start - prev.end < 180 && prev.text.length + h.text.length < 130 && prev.text !== h.text) {
+      prev.end = h.end;
+      prev.text = `${prev.text} — ${h.text}`;
+    } else {
+      grouped.push({ ...h });
+    }
+  }
+  return grouped;
+}
+
+/** Splits a single spine entry using TOC #fragment links when 2+ real anchors exist inside it. */
+async function splitByTocFragments(book, chapter, links, budget) {
+  if (!links || links.length < 2) return null;
+  const nonNotes = links.filter((l) => !l.fragment || !FOOTNOTE_ID.test(l.fragment));
+  const pool = nonNotes.length >= 2 ? nonNotes : links;
+  // Prefer the shallowest TOC depth that splits this file into 2+ parts (avoids splitting on deep subheadings).
+  const depths = [...new Set(pool.map((l) => l.depth))].sort((a, b) => a - b);
+  let chosen = pool;
+  for (const d of depths) {
+    const atDepth = pool.filter((l) => l.depth <= d);
+    if (atDepth.length >= 2 && atDepth.some((l) => l.fragment)) {
+      chosen = atDepth;
+      break;
+    }
+  }
+  if (!chosen.some((l) => l.fragment)) return null;
+
+  const source = await readCachedDocument(book, chapter.entry, budget);
+  if (!source) return null;
+  const wanted = new Set(chosen.map((l) => l.fragment).filter(Boolean));
+  const offsets = findAnchorOffsets(source, wanted);
+
+  const cuts = [];
+  const seenOffsets = new Set();
+  for (const link of chosen) {
+    const pos = link.fragment ? offsets.get(link.fragment) : 0;
+    if (pos === undefined || seenOffsets.has(pos)) continue;
+    seenOffsets.add(pos);
+    cuts.push({ pos, title: link.title });
+  }
+  cuts.sort((a, b) => a.pos - b.pos);
+  if (cuts.length < 2) return null;
+
+  const parts = [];
+  if (cuts[0].pos > 0) {
+    const head = source.slice(0, cuts[0].pos);
+    if (extractBlocks(head).blocks.length > 0) {
+      parts.push({
+        entry: chapter.entry,
+        title: chapter.title && chapter.title !== cuts[0].title ? chapter.title : '',
+        slices: [{ entry: chapter.entry, from: 0, to: cuts[0].pos }],
+        bytes: cuts[0].pos
+      });
+    }
+  }
+  for (let i = 0; i < cuts.length; i++) {
+    const from = cuts[i].pos;
+    const to = i + 1 < cuts.length ? cuts[i + 1].pos : source.length;
+    if (to <= from) continue;
+    parts.push({
+      entry: chapter.entry,
+      title: cuts[i].title,
+      slices: [{ entry: chapter.entry, from, to }],
+      bytes: to - from
+    });
+  }
+  return parts.length >= 2 ? parts : null;
+}
+
+/** Finds standalone <p>/<div> blocks whose short text clearly announces a chapter (e.g. "Chapter 1", "PART II"). */
+function scanParagraphChapters(source) {
+  const found = [];
+  let inHead = false;
+  let current = null;
+  const STRONG_CHAPTER = /^(?:(?:chapter|part|book|act|letter|canto|stave|volume)\s+(?:[\divxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b|prologue\b|epilogue\b)/i;
+
+  for (const token of tokenize(source)) {
+    if (token.type === 'open' && token.name === 'head' && !token.selfClosing) {
+      inHead = true;
+      continue;
+    }
+    if (inHead) {
+      if (token.type === 'close' && token.name === 'head') inHead = false;
+      else if (token.type === 'open' && token.name === 'body') inHead = false;
+      continue;
+    }
+    if (token.type === 'text') {
+      if (current && current.len < 120) {
+        current.parts.push(token.text);
+        current.len += token.text.length;
+      }
+    } else if (token.type === 'open' && (token.name === 'p' || token.name === 'div') && !token.selfClosing) {
+      current = { name: token.name, start: token.start, parts: [], len: 0 };
+    } else if (token.type === 'close' && current && token.name === current.name) {
+      const text = singleLine(current.parts.join(''));
+      if (text && text.length <= 90 && STRONG_CHAPTER.test(text)) {
+        found.push({ level: 2, start: current.start, end: token.start, text });
+      }
+      current = null;
+    }
+  }
+  return found;
+}
+
+/** Splits a large single-file document by real chapter headings (or paragraph chunks if it exceeds the safety cap). */
+async function splitLargeDocument(book, chapter, spineCount, budget) {
+  const minForHeadings = spineCount <= 3 ? 16 * 1024 : 32 * 1024;
+  if (chapter.entry.size < minForHeadings || TOC_LIKE_TITLE.test(chapter.title)) return null;
+
+  const source = await readCachedDocument(book, chapter.entry, budget);
+  if (!source) return null;
+
+  const buildFromCandidates = (candidates) => {
+    const parts = [];
+    if (candidates[0].start > 200 && extractBlocks(source.slice(0, candidates[0].start)).blocks.length > 0) {
+      const leadTitle = chapter.title && chapter.title !== candidates[0].text ? chapter.title : '';
+      parts.push({
+        entry: chapter.entry,
+        title: leadTitle,
+        slices: [{ entry: chapter.entry, from: 0, to: candidates[0].start }],
+        bytes: candidates[0].start
+      });
+    }
+    for (let i = 0; i < candidates.length; i++) {
+      const from = candidates[i].start;
+      const to = i + 1 < candidates.length ? candidates[i + 1].start : source.length;
+      if (to <= from) continue;
+      parts.push({
+        entry: chapter.entry,
+        title: candidates[i].text,
+        slices: [{ entry: chapter.entry, from, to }],
+        bytes: to - from
+      });
+    }
+    return parts.length >= 2 ? parts : null;
+  };
+
+  const groupedHeadings = groupAdjacentHeadings(scanHeadings(source));
+  for (const maxLevel of [1, 2, 3]) {
+    const candidates = groupedHeadings.filter((h) => h.level <= maxLevel);
+    if (candidates.length < 2) continue;
+    const avgSpan = (source.length - candidates[0].start) / candidates.length;
+    const chapterLike = candidates.filter((h) => CHAPTER_HEADING.test(h.text)).length;
+    if (avgSpan < 600 && chapterLike < 2) continue;
+    if (avgSpan < 300) continue;
+    const parts = buildFromCandidates(candidates);
+    if (parts) return parts;
+  }
+
+  // Some converted EPUBs put "Chapter 1", "Chapter 2" inside <p>/<div> instead of <h1>/<h2>.
+  const paraChapters = scanParagraphChapters(source);
+  if (paraChapters.length >= 2) {
+    const avgSpan = (source.length - paraChapters[0].start) / paraChapters.length;
+    if (avgSpan >= 600) {
+      const parts = buildFromCandidates(paraChapters);
+      if (parts) return parts;
+    }
+  }
+
+  // Fallback for huge heading-less walls of real prose that would otherwise be truncated at MAX_CHAPTER_CHARS.
+  const bodyAt = Math.max(0, source.search(/<body\b/i));
+  const bodySample = source.slice(bodyAt, bodyAt + 8000);
+  if (source.length > MAX_CHAPTER_CHARS + 50_000 && /[a-zA-Z\u00C0-\u024F]{2,14} [a-zA-Z\u00C0-\u024F]{2,14} [a-zA-Z\u00C0-\u024F]{2,14}/.test(bodySample)) {
+    const chunkSize = 28_000;
+    const parts = [];
+    let from = 0;
+    let partNo = 1;
+    while (from < source.length && parts.length < 80) {
+      let to = Math.min(source.length, from + chunkSize);
+      if (to < source.length) {
+        const nextP = source.indexOf('</p>', to);
+        if (nextP >= 0 && nextP - to < 8000) to = nextP + 4;
+      }
+      const label = chapter.title ? `${chapter.title} (${partNo})` : `Part ${partNo}`;
+      parts.push({
+        entry: chapter.entry,
+        title: label,
+        slices: [{ entry: chapter.entry, from, to }],
+        bytes: to - from
+      });
+      from = to;
+      partNo++;
+    }
+    if (parts.length >= 2) return parts;
+  }
+  return null;
+}
+
+/** Leading h1/h2 title from the first ~4 KB of a slice, or '' if none. */
+async function openingHeading(book, slice, budget) {
+  const source = await readCachedDocument(book, slice.entry, budget);
+  if (!source) return '';
+  const from = slice.from ?? 0;
+  const to = Math.min(slice.to ?? source.length, from + 4500);
+  const headings = groupAdjacentHeadings(scanHeadings(source.slice(from, to)).filter((h) => h.level <= 2));
+  return headings[0]?.text ?? '';
+}
+
+/**
+ * Turns raw EPUB spine files into human-sized chapters:
+ *   1. Splits multi-chapter files via TOC #fragment anchors or internal headings
+ *   2. Merges Calibre-style untitled continuation splits back into their chapter
+ *   3. Groups page-per-file scanned EPUBs (dozens of tiny untitled files) into readable chapters
+ *   4. Infers missing chapter titles from opening <h1>/<h2> headings
+ */
+async function normalizeChapters(book, tocByEntry) {
+  const budget = { left: MAX_SCAN_BYTES };
+  const rawCount = book.chapters.length;
+  const distinctEntries = new Set(book.chapters.map((c) => c.entry)).size;
+
+  // Stage 1 & 2: Split multi-chapter files
+  const expanded = [];
+  for (const chapter of book.chapters) {
+    const byFrag = await splitByTocFragments(book, chapter, tocByEntry.get(chapter.entry), budget);
+    if (byFrag) {
+      expanded.push(...byFrag);
+      continue;
+    }
+    const byHead = await splitLargeDocument(book, chapter, rawCount, budget);
+    if (byHead) {
+      expanded.push(...byHead);
+      continue;
+    }
+    expanded.push(chapter);
+  }
+
+  let chapters = expanded.slice(0, MAX_CHAPTERS);
+
+  // Stage 3A: Merge untitled continuation files back into their preceding titled chapter
+  const firstTitled = chapters.findIndex((c) => Boolean(c.title));
+  const lastTitled = chapters.findLastIndex((c) => Boolean(c.title));
+  const titledCount = chapters.filter((c) => Boolean(c.title)).length;
+  let untitledBetween = 0;
+  let untitledAfterFirst = 0;
+  let hasSplitFilename = false;
+  for (let i = 0; i < chapters.length; i++) {
+    if (chapters[i].title) continue;
+    if (firstTitled >= 0 && i > firstTitled) {
+      untitledAfterFirst++;
+      if (i < lastTitled) untitledBetween++;
+      if (SPLIT_FILENAME.test(chapters[i].entry.name)) hasSplitFilename = true;
+    }
+  }
+  const shouldMergeContinuations =
+    titledCount >= 2 &&
+    (hasSplitFilename || untitledBetween >= 1 || (chapters.length >= 16 && untitledAfterFirst >= chapters.length * 0.3));
+
+  if (shouldMergeContinuations) {
+    const merged = [];
+    for (const ch of chapters) {
+      const prev = merged[merged.length - 1];
+      const canMerge =
+        !ch.title &&
+        prev &&
+        prev.title &&
+        !TOC_LIKE_TITLE.test(prev.title) &&
+        ch.slices.length === 1 &&
+        prev.bytes + ch.bytes <= MAX_MERGED_BYTES &&
+        prev.slices.length < MAX_MERGED_SLICES;
+      if (canMerge) {
+        const head = await openingHeading(book, ch.slices[0], budget);
+        if (head && CHAPTER_HEADING.test(head)) {
+          merged.push({ ...ch, title: head });
+        } else {
+          prev.slices.push(...ch.slices);
+          prev.bytes += ch.bytes;
+        }
+      } else {
+        merged.push(ch);
+      }
+    }
+    chapters = merged;
+  }
+
+  // Stage 3B: Group page-per-file scanned EPUBs (many distinct tiny untitled files)
+  if (distinctEntries >= 24 && chapters.length >= 24 && titledCount < chapters.length * 0.2) {
+    const sizes = chapters.map((c) => c.bytes).sort((a, b) => a - b);
+    const median = sizes[sizes.length >> 1] ?? 0;
+    if (median < 6 * 1024) {
+      const grouped = [];
+      let current = null;
+      let startPage = 1;
+      for (let i = 0; i < chapters.length; i++) {
+        const ch = chapters[i];
+        const head = ch.title || (await openingHeading(book, ch.slices[0], budget));
+        const startsNew = Boolean(head && CHAPTER_HEADING.test(head));
+        const full =
+          current &&
+          (current.bytes + ch.bytes > SCAN_GROUP_TARGET_BYTES || current.slices.length >= SCAN_GROUP_MAX_FILES);
+        if (!current || startsNew || full) {
+          if (current && !current.title) {
+            current.title = current.slices.length === 1 ? `Page ${startPage}` : `Pages ${startPage}–${i}`;
+          }
+          startPage = i + 1;
+          current = {
+            entry: ch.entry,
+            title: head || '',
+            slices: [...ch.slices],
+            bytes: ch.bytes
+          };
+          grouped.push(current);
+        } else {
+          current.slices.push(...ch.slices);
+          current.bytes += ch.bytes;
+        }
+      }
+      if (current && !current.title) {
+        current.title =
+          current.slices.length === 1 ? `Page ${startPage}` : `Pages ${startPage}–${chapters.length}`;
+      }
+      chapters = grouped;
+    }
+  }
+
+  // Stage 4: Give remaining untitled chapters a readable heading title when one exists
+  if (chapters.length <= 80) {
+    for (const ch of chapters) {
+      if (ch.title || ch.slices.length === 0) continue;
+      const head = await openingHeading(book, ch.slices[0], budget);
+      if (head) ch.title = head;
+    }
+  }
+
+  book.chapters = chapters.slice(0, MAX_CHAPTERS);
+}
+
+/** Reads and concatenates all slices of one logical chapter into plain text blocks. */
+async function readChapterContent(book, chapter) {
+  const slices = chapter.slices ?? [{ entry: chapter.entry }];
+  const blocks = [];
+  let chars = 0;
+  let truncated = false;
+
+  for (const slice of slices) {
+    if (truncated) break;
+    let source = book.docs.get(slice.entry);
+    if (source === undefined) {
+      source = await readDocument(book.archive, slice.entry);
+      book.docs.set(slice.entry, source);
+    }
+    const piece = slice.from !== undefined || slice.to !== undefined ? source.slice(slice.from ?? 0, slice.to) : source;
+    const part = extractBlocks(piece);
+    for (const block of part.blocks) {
+      if (blocks.length >= MAX_CHAPTER_BLOCKS || (block.text && chars >= MAX_CHAPTER_CHARS)) {
+        truncated = true;
+        break;
+      }
+      const room = MAX_CHAPTER_CHARS - chars;
+      if (block.text.length > room) {
+        const kept = cut(block.text, room);
+        const italic = block.italic
+          ?.map(([from, to]) => [from, Math.min(to, kept.length)])
+          .filter(([from, to]) => from < to);
+        if (kept) blocks.push({ type: block.type, text: kept, ...(italic?.length && { italic }) });
+        chars = MAX_CHAPTER_CHARS;
+        truncated = true;
+        break;
+      }
+      blocks.push(block);
+      chars += block.text.length;
+    }
+    if (part.truncated) truncated = true;
+  }
+  return { blocks, truncated };
 }
 
 // ── Metadata ──

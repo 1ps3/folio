@@ -1,10 +1,15 @@
 import React from 'react';
 import type { PreviewChapter } from '../types';
 
-/** The colours of a paper page. BookText reads them from these variables; the reader has a dark set as well. */
+/** The colours of a paper page. BookText reads them from these variables; the reader has dark and sepia sets as well. */
 export const PAPER = {
   '--r-page': '#f3efe8', '--r-ink': '#171614', '--r-text': '#2b2824', '--r-muted': '#6f6a62', '--r-accent': '#a8385f',
-  '--r-rule': 'rgba(23, 22, 20, 0.18)', '--r-chip': '#e8e2d7', '--r-chip-hover': '#ddd5c7', colorScheme: 'light'
+  '--r-rule': 'rgba(23, 22, 20, 0.16)', '--r-chip': '#e8e2d7', '--r-chip-hover': '#ddd5c7', colorScheme: 'light'
+} as React.CSSProperties;
+
+export const SEPIA = {
+  '--r-page': '#ece2cf', '--r-ink': '#1d1711', '--r-text': '#332a20', '--r-muted': '#746656', '--r-accent': '#a8385f',
+  '--r-rule': 'rgba(45, 34, 22, 0.16)', '--r-chip': '#e1d5be', '--r-chip-hover': '#d6c7ac', colorScheme: 'light'
 } as React.CSSProperties;
 
 
@@ -24,23 +29,42 @@ function inked({ text, italic }: PreviewChapter['blocks'][number], alreadyItalic
 }
 
 /** One paragraph, heading, quotation or pause of a book. */
-export function TextBlock({ block, index }: { block: PreviewChapter['blocks'][number]; index: number }) {
+export function TextBlock({
+  block,
+  index,
+  indented = false
+}: {
+  block: PreviewChapter['blocks'][number];
+  index: number;
+  indented?: boolean;
+}) {
   switch (block.type) {
     case 'heading':
       return (
-        <h4 data-block={index} className="font-serif-editorial italic font-normal text-[1.33em] leading-snug text-[var(--r-ink)] text-center mt-9 first:mt-0 mb-5 whitespace-pre-wrap">
+        <h4 data-block={index} className="font-serif-editorial italic font-normal text-[1.36em] leading-snug text-[var(--r-ink)] text-center mt-10 first:mt-0 mb-5 whitespace-pre-wrap">
           {inked(block, true)}
         </h4>
       );
     case 'quote':
       return (
-        <blockquote data-block={index} className="my-4 ml-1 pl-4 border-l border-[var(--r-rule)] italic whitespace-pre-wrap">
+        <blockquote data-block={index} className="my-5 ml-1 pl-4 border-l-2 border-[var(--r-rule)] italic whitespace-pre-wrap opacity-90">
           {inked(block, true)}
         </blockquote>
       );
     case 'break':
-      return <hr data-block={index} className="w-12 mx-auto my-7 border-0 border-t border-[var(--r-rule)]" />;
+      return <hr data-block={index} className="w-12 mx-auto my-8 border-0 border-t border-[var(--r-rule)]" />;
     default:
-      return <p data-block={index} className="m-0 mb-[0.85em] whitespace-pre-wrap">{inked(block)}</p>;
+      return (
+        <p
+          data-block={index}
+          className={
+            indented
+              ? 'm-0 mb-[0.32em] indent-[1.65em] whitespace-pre-wrap'
+              : 'm-0 mb-[0.9em] whitespace-pre-wrap'
+          }
+        >
+          {inked(block)}
+        </p>
+      );
   }
 }
