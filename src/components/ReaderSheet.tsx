@@ -13,6 +13,7 @@ import {
 } from '@phosphor-icons/react';
 import { api } from '../api';
 import { useDialogFocus } from '../dialog';
+import { playBookOpen, playPageTurn, useFoley } from '../foley';
 import { errorText } from '../format';
 import type { Book, BookPreview, PreviewChapter, ReadingPlace } from '../types';
 import { PAPER, SEPIA, TextBlock, languageTag } from './BookText';
@@ -155,6 +156,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
   const asked = useRef(0);
 
   const [look, setLook] = useState(storedLook);
+  const { enabled: soundOn, toggle: toggleSound } = useFoley();
   const isPages = look.flow === 'pages';
 
   const changeLook = useCallback((change: Partial<Look>) => {
@@ -372,6 +374,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
   };
 
   useEffect(() => {
+    playBookOpen();
     let closed = false;
     const load = async () => {
       try {
@@ -407,17 +410,23 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
   const turnPage = (by: -1 | 1) => {
     if (loading || !chapter) return;
     if (!isPages) {
-      stepChapter(by);
+      if (canStepChapter(index + by)) {
+        playPageTurn();
+        stepChapter(by);
+      }
       return;
     }
     const next = pageIdx + by;
     if (next >= 0 && next < pageCount) {
+      playPageTurn();
       setAnimateTurn(true);
       setPageIdx(next);
       syncBlockForPage(next, chapter.index);
     } else if (by === 1 && canStepChapter(index + 1)) {
+      playPageTurn();
       stepChapter(1, false);
     } else if (by === -1 && canStepChapter(index - 1)) {
+      playPageTurn();
       stepChapter(-1, true);
     }
   };
@@ -889,6 +898,24 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
                     </button>
                   ))}
                 </div>
+              </div>
+
+              <div className="flex items-center justify-between pt-2 border-t border-[var(--r-rule)]">
+                <span className="font-mono-editorial text-[9.5px] uppercase tracking-[0.12em] text-[var(--r-muted)]">
+                  Bookshop sound
+                </span>
+                <button
+                  type="button"
+                  onClick={toggleSound}
+                  aria-pressed={soundOn}
+                  className={`h-7 px-3 rounded-full text-[11px] border cursor-pointer transition-colors ${
+                    soundOn
+                      ? 'bg-[var(--r-chip)] border-[var(--r-accent)] text-[var(--r-ink)] font-medium'
+                      : 'bg-transparent border-[var(--r-rule)] text-[var(--r-muted)]'
+                  }`}
+                >
+                  {soundOn ? 'On' : 'Muted'}
+                </button>
               </div>
             </div>
           )}

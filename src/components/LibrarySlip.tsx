@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { CaretDown, Receipt } from '@phosphor-icons/react';
 import { fileKind, isOnKindle, sizeLabel } from '../format';
+import { playBookDrop, playReceiptTear } from '../foley';
 import type { ReceiptRow } from '../receipt';
 import type { Book } from '../types';
 import { downloadShare, isActiveJob } from './DownloadBar';
@@ -178,6 +179,7 @@ export const LibrarySlip: React.FC<LibrarySlipProps> = ({ rows, open, onOpen, on
     }
 
     setTearing(true);
+    playReceiptTear();
     if (acquired.length > 0) {
       timers.current.forEach((id) => window.clearTimeout(id));
       timers.current = [];
@@ -185,6 +187,9 @@ export const LibrarySlip: React.FC<LibrarySlipProps> = ({ rows, open, onOpen, on
       const allKindle = reason === 'kindle' || acquired.every((r) => Boolean(r.book && isOnKindle(r.book)));
       const { run, lastLandMs } = buildPile(acquired, seq, allKindle ? 'Sent to Kindle ✓' : 'Shelved ✓');
       setPile(run);
+      run.books.forEach((b, i) => {
+        schedule(() => playBookDrop(i), b.puffDelayMs);
+      });
       schedule(() => {
         setPile((cur) => (cur && cur.id === seq ? { ...cur, clearing: true } : cur));
       }, lastLandMs + 1350);

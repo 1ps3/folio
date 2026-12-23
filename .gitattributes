@@ -13,6 +13,9 @@
 *.epub binary
 *.pdf binary
 *.wasm binary
+*.mp3 binary
+*.wav binary
+*.ogg binary
 
 # The shelved mock-ups are kept byte for byte.
 design/** -text

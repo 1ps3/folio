@@ -3,6 +3,7 @@ import { ArrowLeft, BookOpen, X } from '@phosphor-icons/react';
 import { api } from '../api';
 import { useDialogFocus } from '../dialog';
 import { canLookInside, isFetchable, languageName } from '../editions';
+import { playBookOpen } from '../foley';
 import { errorText, sizeLabel } from '../format';
 import type { BookPeek as Look, SearchResult, WantedBook } from '../types';
 import { Book3D } from './Book3D';
@@ -249,6 +250,7 @@ export const BookPeek: React.FC<BookPeekProps> = ({ versions, origin, desk, onCl
   }, [describe, work]);
 
   const lookInside = (version: Version) => {
+    playBookOpen();
     setChosen(version);
     setStage('open');
     const key = version.downloadUrl;

@@ -3,6 +3,7 @@ import { CaretLeft, CaretRight } from '@phosphor-icons/react';
 import { api } from '../api';
 import { Book3D } from '../components/Book3D';
 import { NO_FILE_LABEL, fileKind, fileSizeLabel, isOnKindle } from '../format';
+import { playShelfSlide } from '../foley';
 import { DownloadBar } from '../components/DownloadBar';
 import { seriesLabel } from '../libraryList';
 import type { Book, QueueJob } from '../types';
@@ -134,11 +135,17 @@ export const JournalView: React.FC<JournalViewProps> = ({
               pages={book.pages}
               size="hero"
               pose={turned ? 'turned' : 'hero'}
-              onClick={() => setTurned((v) => !v)}
+              onClick={() => {
+                playShelfSlide();
+                setTurned((v) => !v);
+              }}
             />
             <button
               type="button"
-              onClick={() => setTurned((v) => !v)}
+              onClick={() => {
+                playShelfSlide();
+                setTurned((v) => !v);
+              }}
               className="bg-transparent border-0 cursor-pointer font-mono-editorial text-[10.5px] tracking-[0.09em] uppercase text-[#6f6a62] hover:text-[#c9c4ba] py-1 px-2 transition-colors"
             >
               {turned ? 'Show front cover ↻' : 'Inspect spine ↻'}

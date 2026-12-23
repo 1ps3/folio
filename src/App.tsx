@@ -5,7 +5,9 @@ import {
   MagnifyingGlass,
   NotePencil,
   PlugsConnected,
-  Barcode
+  Barcode,
+  SpeakerHigh,
+  SpeakerSlash
 } from '@phosphor-icons/react';
 import { api } from './api';
 import { AddBookModal } from './components/AddBookModal';
@@ -22,6 +24,7 @@ import { TbrView } from './views/TbrView';
 import { AddView } from './views/AddView';
 import { DirectoriesView } from './views/DirectoriesView';
 import { isSameBook } from './duplicates';
+import { useFoley } from './foley';
 import { errorText, isOnKindle } from './format';
 import { receiptRows, storeReceipt, storedReceipt } from './receipt';
 import type { ReceiptEntry } from './receipt';
@@ -83,6 +86,7 @@ export const App: React.FC = () => {
   const [receiptOpen, setReceiptOpen] = useState(false);
   useEffect(() => storeReceipt(receipt), [receipt]);
   const { offline, returns } = useOffline();
+  const { enabled: soundOn, toggle: toggleSound } = useFoley();
 
   const toastTimer = useRef<number | undefined>(undefined);
   const notify = useCallback((msg: string) => {
@@ -581,6 +585,16 @@ export const App: React.FC = () => {
               {offlineLabel}
             </span>
           )}
+          <button
+            type="button"
+            onClick={toggleSound}
+            aria-pressed={soundOn}
+            aria-label={soundOn ? 'Mute bookshop sounds' : 'Unmute bookshop sounds'}
+            title={soundOn ? 'Sound on' : 'Sound muted'}
+            className="w-8 h-8 grid place-items-center rounded-md bg-transparent border-0 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer"
+          >
+            {soundOn ? <SpeakerHigh size={15} /> : <SpeakerSlash size={15} />}
+          </button>
         </div>
       </header>
 
@@ -595,6 +609,18 @@ export const App: React.FC = () => {
                 </span>
                 folio
               </div>
+              <button
+                type="button"
+                onClick={toggleSound}
+                aria-pressed={soundOn}
+                aria-label={soundOn ? 'Mute bookshop sounds' : 'Unmute bookshop sounds'}
+                title={soundOn ? 'Bookshop sounds on' : 'Bookshop sounds muted'}
+                className={`w-7 h-7 grid place-items-center rounded-md bg-transparent hover:bg-[#1e1d1b] border-0 cursor-pointer transition-colors ${
+                  soundOn ? 'text-[#8f887d] hover:text-[#f4f1ea]' : 'text-[#6f6a62] hover:text-[#c9c4ba]'
+                }`}
+              >
+                {soundOn ? <SpeakerHigh size={14} /> : <SpeakerSlash size={14} />}
+              </button>
             </div>
 
             <nav aria-label="Primary navigation" className="flex flex-col gap-0.5">

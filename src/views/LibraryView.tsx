@@ -4,6 +4,7 @@ import { api } from '../api';
 import { Book3D, getBook3DDimensions } from '../components/Book3D';
 import { ShelfDragLayer, ShelfSpine } from '../components/ShelfDragLayer';
 import { NO_FILE_LABEL, fileKind, fileSizeLabel, isOnKindle } from '../format';
+import { playShelfSlide } from '../foley';
 import { BatchBar } from '../components/BatchBar';
 import { DownloadBar } from '../components/DownloadBar';
 import { SORTS, facetsOf, matchesFacet, sameWords, searchBooks, seriesLabel, sortBooks, tagsOf } from '../libraryList';
@@ -621,7 +622,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                             marginLeft={effectiveMargin}
                             chosen={chosen?.has(b.id)}
                             fixed={Boolean(chosen) || !inShelfOrder}
-                            onClick={() => (chosen ? toggleChosen(b.id) : onSelectBook(b))}
+                            onClick={() => {
+                              if (chosen) toggleChosen(b.id);
+                              else {
+                                if (b.id !== pulledId) playShelfSlide();
+                                onSelectBook(b);
+                              }
+                            }}
                           />
                         );
                       })}
