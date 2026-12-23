@@ -149,6 +149,12 @@ function resolveUrl(base, href) {
   }
 }
 
+/** "en" out of "en", "en-GB" or ["en"]; '' for anything that is not a language tag. */
+function languageCode(value) {
+  const tag = textOf(toArray(value)[0]).toLowerCase();
+  return /^[a-z]{2,3}(-[a-z0-9]{2,8})*$/.test(tag) ? tag.split('-')[0] : '';
+}
+
 function result(dir, fields) {
   const title = clip(fields.title || 'Untitled', 300);
   const { spineColor, spineDark } = pickSpineColors(title);
@@ -167,7 +173,10 @@ function result(dir, fields) {
     sourceKind: dir.kind,
     spineColor,
     spineDark,
-    summary: clip(fields.summary || '', 220)
+    // summary says what the book is about, note says something about this copy of it.
+    summary: clip(fields.summary || '', 1200),
+    note: clip(fields.note || '', 160),
+    language: languageCode(fields.language)
   };
 }
 
@@ -212,7 +221,8 @@ async function searchStandardEbooks(dir, query) {
         // forwards to the file; the downloader follows that hop (see acquire.mjs).
         downloadUrl: `https://standardebooks.org${aboutPath}/downloads/${slug}.epub`,
         format: 'EPUB3',
-        summary: 'Curated public-domain edition with fine typography and clean Kindle formatting.'
+        language: 'en',
+        note: 'Carefully edited and typeset'
       });
     });
 }
@@ -248,7 +258,10 @@ async function searchGutenberg(dir, query) {
         coverUrl: resolveUrl(base, formats['image/jpeg']),
         downloadUrl: resolveUrl(base, epubUrl),
         format: epubUrl ? 'EPUB3' : 'Text',
-        summary: toArray(item.subjects).slice(0, 3).join(' · ')
+        language: item.languages,
+        summary:
+          textOf(toArray(item.summaries)[0]).replace(/\s*\(This is an automatically generated summary\.\)\s*$/i, '') ||
+          toArray(item.subjects).slice(0, 4).join(' · ')
       });
     });
 }
@@ -278,11 +291,28 @@ async function searchOpenLibrary(dir, query) {
           ? `https://archive.org/download/${encodeURIComponent(iaId)}/${encodeURIComponent(iaId)}.epub`
           : '',
         format: hasPublicEpub ? 'EPUB (IA)' : 'Metadata',
-        summary: hasPublicEpub
-          ? 'Open-access Internet Archive EPUB available.'
-          : 'Catalog record (add to shelf or route to Shelfmark/Readarr).'
+        note: hasPublicEpub ? 'Made from a scan, so expect some misread words' : 'No file, only a catalog record'
       });
     });
+}
+
+const descriptions = new Map(); // OpenLibrary work -> its description, '' when it has none
+const DESCRIPTIONS_MAX = 300;
+
+/** What OpenLibrary says a work is about. work is its key there, like /works/OL893414W. */
+export async function describeWork(work) {
+  if (!/^\/works\/OL\d{1,12}W$/.test(work)) throw new UserError('That is not an OpenLibrary work.', 400);
+  if (!descriptions.has(work)) {
+    const { json } = await fetchJson(`https://openlibrary.org${work}.json`, { timeoutMs: 8000 });
+    const text = textOf(json?.description?.value ?? json?.description)
+      // Sources and links to other editions follow a rule of dashes.
+      .split(/\n\s*-{5,}/)[0]
+      .replace(/\(\[source\]\[\d+\]\)|\[([^\]]+)\](?:\([^)]*\)|\[\d+\])/gi, '$1')
+      .replace(/[*_]{1,3}(\S[^*_]*)[*_]{1,3}/g, '$1');
+    descriptions.set(work, clip(text, 1200));
+    if (descriptions.size > DESCRIPTIONS_MAX) descriptions.delete(descriptions.keys().next().value);
+  }
+  return descriptions.get(work);
 }
 
 // ── Custom OPDS / Atom catalogs ──
@@ -357,7 +387,8 @@ function bookEntries(feed, baseUrl, dir) {
         coverUrl: cover ? resolveUrl(baseUrl, href(cover)) : '',
         downloadUrl,
         format: acquisition.format,
-        summary: textOf(entry.summary || entry.content).replace(/<[^>]+>/g, '')
+        language: entry.language,
+        summary: textOf(entry.summary || entry.content).replace(/<[^>]+>/g, ' ')
       })
     );
   });
@@ -517,7 +548,7 @@ function searchLocalFolder(dir, query) {
           pages: 300,
           downloadUrl: `local://${encodeURIComponent(dir.id)}/${encodeURIComponent(relative)}`,
           format: path.extname(ent.name).slice(1).toUpperCase(),
-          summary: `${(stat.size / (1024 * 1024)).toFixed(2)} MB local file ready to import.`
+          note: 'Already on your server'
         })
       );
     }
@@ -579,7 +610,7 @@ async function searchShelfmark(dir, query) {
       coverUrl: resolveUrl(base, item.preview || item.cover),
       downloadUrl: item.id ? `shelfmark://${dir.id}/${encodeURIComponent(item.id)}` : '',
       format: String(item.format || 'EPUB').toUpperCase().slice(0, 12),
-      summary: [item.language, item.size, item.publisher].filter(Boolean).join(' · ')
+      note: [item.language, item.size, item.publisher].filter(Boolean).join(' · ')
     })
   );
 }
@@ -600,7 +631,8 @@ async function searchReadarr(dir, query) {
       coverUrl: resolveUrl(base, toArray(item.images).find((img) => img?.coverType === 'cover')?.remoteUrl),
       downloadUrl: item.foreignBookId ? `readarr://${dir.id}/${encodeURIComponent(item.foreignBookId)}` : '',
       format: 'Readarr',
-      summary: item.overview || 'Monitored & fetched via Readarr + Prowlarr.'
+      summary: item.overview,
+      note: 'Fetched through Readarr'
     })
   );
 }

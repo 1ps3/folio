@@ -10,6 +10,7 @@ import { copyToCwaIngest, deliverBookToKindle } from './kindle.mjs';
 import {
   DEFAULT_COVER,
   MAX_COVER_BYTES,
+  dropFromTbr,
   dropUnusedCover,
   enrichShelvedBook,
   epubDetails,
@@ -70,14 +71,15 @@ export function findInterstitialTarget(html, pageUrl) {
  * Downloads a book to destPath and returns its kind ('epub' or 'pdf').
  * A web page in place of the file fails with a clear message.
  */
-async function fetchBookFile(url, destPath, fetchOptions) {
-  let download = await downloadToFile(url, destPath, { ...fetchOptions, maxBytes: MAX_BOOK_BYTES });
+async function fetchBookFile(url, destPath, fetchOptions, onProgress) {
+  const options = { ...fetchOptions, maxBytes: MAX_BOOK_BYTES, onProgress };
+  let download = await downloadToFile(url, destPath, options);
   let kind = sniffBookFile(destPath);
 
   if (kind === 'html' && download.bytes <= MAX_INTERSTITIAL_BYTES) {
     const next = findInterstitialTarget(fs.readFileSync(destPath, 'utf8'), download.url);
     if (next) {
-      download = await downloadToFile(next, destPath, { ...fetchOptions, maxBytes: MAX_BOOK_BYTES });
+      download = await downloadToFile(next, destPath, options);
       kind = sniffBookFile(destPath);
     }
   }
@@ -161,7 +163,7 @@ function schemeOf(downloadUrl) {
   return 'unsupported';
 }
 
-function parseRequest(raw, settings) {
+export function parseRequest(raw, settings) {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new UserError('Send the search result as a JSON object.', 400);
   }
@@ -210,6 +212,24 @@ function setJob(jobId, status, progress, error = '') {
     .run(status, progress, error, jobId);
 }
 
+// The download takes the bar from the first of these to the second; checking and shelving the book do the rest.
+const DOWNLOAD_STARTS = 15;
+const DOWNLOAD_ENDS = 75;
+const PROGRESS_EVERY_MS = 250;
+
+/** Writes a download's progress to its job, but not for every few bytes that arrive. */
+function progressReporter(jobId) {
+  let written = DOWNLOAD_STARTS;
+  let writtenAt = 0;
+  return (bytes, total) => {
+    const progress = DOWNLOAD_STARTS + Math.floor((DOWNLOAD_ENDS - DOWNLOAD_STARTS) * Math.min(1, bytes / total));
+    if (progress <= written || Date.now() - writtenAt < PROGRESS_EVERY_MS) return;
+    written = progress;
+    writtenAt = Date.now();
+    setJob(jobId, 'downloading', progress);
+  };
+}
+
 function pump() {
   while (running < MAX_CONCURRENT_JOBS && waiting.length > 0) {
     const next = waiting.shift();
@@ -242,7 +262,7 @@ export async function whenQueueIdle() {
 }
 
 /** A link from one of the user's own catalogs is fetched as that catalog, while it is switched on. */
-function fetchOptionsFor(item) {
+export function fetchOptionsFor(item) {
   const dir = findDirectory(item.sourceId);
   if (dir && dir.enabled && !dir.built_in && dir.kind === 'opds') return directoryFetchOptions(dir);
   return { allowPrivateHost: privateHostPolicy() };
@@ -256,7 +276,7 @@ async function runJob({ jobId, bookId, item }) {
   let ownCover = null;
   let shelved = false;
   try {
-    setJob(jobId, 'downloading', 15);
+    setJob(jobId, 'downloading', DOWNLOAD_STARTS);
 
     if (item.scheme === 'local') {
       const source = resolveLocalFile(item.downloadUrl);
@@ -273,13 +293,18 @@ async function runJob({ jobId, bookId, item }) {
           title: inside.title || item.title,
           author: inside.author || item.author,
           year: inside.year || item.year,
-          isbn: inside.isbn || item.isbn
+          isbn: inside.isbn || item.isbn,
+          series: inside.series,
+          seriesNo: inside.seriesNo
         };
         ownCover = inside.cover;
         db.prepare('UPDATE queue_jobs SET title = ?, author = ? WHERE id = ?').run(item.title, item.author, jobId);
       }
     } else if (item.scheme === 'http') {
-      kind = await fetchBookFile(item.downloadUrl, partPath, fetchOptionsFor(item));
+      kind = await fetchBookFile(item.downloadUrl, partPath, fetchOptionsFor(item), progressReporter(jobId));
+      // Catalogs seldom say which series a book belongs to; the book itself may.
+      const inside = kind === 'epub' ? await epubDetails(partPath) : null;
+      if (inside) item = { ...item, series: inside.series, seriesNo: inside.seriesNo };
     }
     if (kind) {
       filePath = path.join(EPUB_DIR, `${bookId}.${kind}`);
@@ -298,7 +323,13 @@ async function runJob({ jobId, bookId, item }) {
       // catalog record). It gets this file; no second copy is shelved.
       if (filePath) filePath = storeBookFile(twin, filePath, kind, item.sourceName);
       shelved = true;
-      const coverTaken = enrichShelvedBook(twin, { year: item.year, isbn: item.isbn, coverUrl: cover });
+      const coverTaken = enrichShelvedBook(twin, {
+        year: item.year,
+        isbn: item.isbn,
+        coverUrl: cover,
+        series: item.series,
+        seriesNo: item.seriesNo
+      });
       if (!coverTaken) dropUnusedCover(cover);
       db.prepare('UPDATE queue_jobs SET book_id = ? WHERE id = ?').run(twin.id, jobId);
     } else {
@@ -318,7 +349,9 @@ async function runJob({ jobId, bookId, item }) {
         file_size_bytes: filePath ? fs.statSync(filePath).size : 0,
         source_name: item.sourceName,
         kindle_status: filePath ? 'ready' : 'none',
-        edition_label: item.year ? `${item.year} · Digital` : kind === 'pdf' ? 'Digital PDF' : 'Digital EPUB'
+        edition_label: item.year ? `${item.year} · Digital` : kind === 'pdf' ? 'Digital PDF' : 'Digital EPUB',
+        series: item.series,
+        series_no: item.seriesNo
       });
       shelved = true;
     }
@@ -327,6 +360,7 @@ async function runJob({ jobId, bookId, item }) {
       setJob(jobId, 'cataloged', 100);
       return;
     }
+    dropFromTbr(item);
 
     if (item.autoKindle) {
       try {

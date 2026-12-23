@@ -1,0 +1,116 @@
+import React, { useEffect, useState } from 'react';
+import { PaperPlaneTilt, Trash } from '@phosphor-icons/react';
+import type { Book, Shelf } from '../types';
+
+type Steps = (at: number) => void;
+
+interface BatchBarProps {
+  /** The books chosen so far. */
+  books: Book[];
+  /** How many books could be chosen. */
+  shown: number;
+  shelves: Shelf[];
+  /** Chooses everything on show, or nothing when everything already is. */
+  onAll: () => void;
+  onSend: (books: Book[], onStep: Steps) => Promise<string[]>;
+  onMove: (books: Book[], shelfId: string, onStep: Steps) => Promise<string[]>;
+  onRemove: (books: Book[], onStep: Steps) => Promise<string[]>;
+  /** Called with the ids of the books it did not work for. */
+  onFinished: (left: string[]) => void;
+}
+
+const button =
+  'inline-flex items-center justify-center gap-1.5 h-10 px-3 rounded-lg border text-[12.5px] whitespace-nowrap cursor-pointer disabled:opacity-40 disabled:cursor-default';
+
+/** What can be done to several chosen books at once. It floats above the phone's bottom bar. */
+export const BatchBar: React.FC<BatchBarProps> = ({
+  books,
+  shown,
+  shelves,
+  onAll,
+  onSend,
+  onMove,
+  onRemove,
+  onFinished
+}) => {
+  const [doing, setDoing] = useState('');
+  const [confirming, setConfirming] = useState(false);
+  const none = books.length === 0;
+  const busy = doing !== '';
+
+  // The question was about the books chosen then.
+  const chosenIds = books.map((b) => b.id).join(' ');
+  useEffect(() => setConfirming(false), [chosenIds]);
+
+  const run = async (verb: string, act: (onStep: Steps) => Promise<string[]>) => {
+    setConfirming(false);
+    setDoing(`${verb}…`);
+    const left = await act((at) => setDoing(books.length > 1 ? `${verb} ${at} of ${books.length}…` : `${verb}…`));
+    setDoing('');
+    onFinished(left);
+  };
+
+  return (
+    <>
+      {/* Room for the bar, so that it never covers the last row for good. */}
+      <div className="h-28 md:h-20" aria-hidden="true" />
+      <div
+        role="toolbar"
+        aria-label="Selected books"
+        className="batch-bar fixed z-[39] inset-x-3 bottom-[calc(66px+env(safe-area-inset-bottom,0px))] md:left-[calc(204px+2rem)] md:right-8 md:bottom-5 md:max-w-[860px] md:mx-auto flex items-center gap-2 flex-wrap bg-[#1e1d1b] border border-[#f4f1ea]/15 rounded-xl shadow-2xl p-2.5"
+      >
+        <span aria-live="polite" className="text-[13px] text-[#f4f1ea] font-medium px-1.5 mr-auto">
+          {doing || (none ? 'Tap the books you want' : `${books.length} selected`)}
+        </span>
+        <button
+          type="button"
+          onClick={onAll}
+          disabled={busy || shown === 0}
+          className={`${button} bg-transparent border-transparent text-[#c9c4ba] hover:text-[#f4f1ea]`}
+        >
+          {books.length === shown && !none ? 'Select none' : `Select all ${shown}`}
+        </button>
+        {/* On a phone the three actions share the second row. */}
+        <div className="flex items-center gap-2 basis-full sm:basis-auto min-w-0">
+          <button
+            type="button"
+            onClick={() => run('Sending', (onStep) => onSend(books, onStep))}
+            disabled={none || busy}
+            className={`${button} flex-1 sm:flex-none bg-[#a8385f] hover:bg-[#be436e] border-transparent text-[#f4f1ea] font-medium`}
+          >
+            <PaperPlaneTilt size={14} /> To Kindle
+          </button>
+          <select
+            value=""
+            onChange={(e) => {
+              const shelfId = e.target.value;
+              if (shelfId) run('Moving', (onStep) => onMove(books, shelfId, onStep));
+            }}
+            disabled={none || busy}
+            aria-label="Move the selected books to a shelf"
+            className="h-10 flex-1 sm:flex-none sm:w-[130px] min-w-0 bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg px-2 text-[12.5px] text-[#c9c4ba] disabled:opacity-40"
+          >
+            <option value="">Move to…</option>
+            {shelves.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() => (confirming ? run('Removing', (onStep) => onRemove(books, onStep)) : setConfirming(true))}
+            onBlur={() => setConfirming(false)}
+            disabled={none || busy}
+            title="Remove the selected books and their stored files from Folio"
+            className={`${button} flex-1 sm:flex-none bg-transparent ${
+              confirming ? 'border-[#f87171] text-[#f87171]' : 'border-[#f4f1ea]/15 text-[#c9c4ba]'
+            }`}
+          >
+            <Trash size={14} /> {confirming ? `Remove ${books.length}?` : 'Remove'}
+          </button>
+        </div>
+      </div>
+    </>
+  );
+};

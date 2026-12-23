@@ -215,7 +215,7 @@ export const BarcodeScanner: React.FC<BarcodeScannerProps> = ({ onDetected, onCl
 
   const takesPhotos = window.matchMedia('(pointer: coarse)').matches;
   const quietButton =
-    'min-h-10 bg-transparent border-0 p-0 font-mono-editorial text-[10px] uppercase tracking-[0.08em] text-[#8f887d] hover:text-[#f4f1ea] disabled:opacity-50 cursor-pointer';
+    'min-h-10 bg-transparent border-0 p-0 font-mono-editorial text-[11px] uppercase tracking-[0.08em] text-[#8f887d] hover:text-[#f4f1ea] disabled:opacity-50 cursor-pointer';
   const corner = 'absolute w-5 h-5 border-[#e2729b]';
 
   return (
@@ -262,7 +262,7 @@ export const BarcodeScanner: React.FC<BarcodeScannerProps> = ({ onDetected, onCl
       {/* Two lines are reserved so a longer message does not push the form down. */}
       <p
         aria-live="polite"
-        className="mt-2 mb-0 min-h-[30px] font-mono-editorial text-[10px] leading-[15px] uppercase tracking-[0.08em] text-[#c9c4ba]"
+        className="mt-2 mb-0 min-h-[30px] font-mono-editorial text-[11px] leading-[15px] uppercase tracking-[0.08em] text-[#c9c4ba]"
       >
         {message}
       </p>

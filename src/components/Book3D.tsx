@@ -9,12 +9,22 @@ export interface Book3DProps {
   size?: 'hero' | 'md' | 'sm' | 'xs' | 'shelf';
   pose?: 'hero' | 'angled' | 'turned' | 'spine' | 'resting';
   pulled?: boolean;
+  /** Subtle organic lean in degrees (negative leans left, positive leans right). */
+  tilt?: number;
+  /** Optional Y-axis rotation in degrees for angled covers (default 22). */
+  yaw?: number;
   interactive?: boolean;
   onClick?: () => void;
   /** Spine pose only: extra attributes and a ref for the slot's own button (the shelf's drag handling). */
   slotProps?: React.ComponentPropsWithRef<'button'> & { [data: `data-${string}`]: string };
   /** Spine pose only: extra inline style for the slot's own button. */
   slotStyle?: React.CSSProperties;
+  /** Exact measurements in pixels, in place of the ones that belong to a size. */
+  dims?: { bw: number; bh: number; bd: number };
+  /** The cover lies open on its hinge, with `lining` on its inside and `page` as the first page. */
+  open?: boolean;
+  lining?: React.ReactNode;
+  page?: React.ReactNode;
 }
 
 export function getBook3DDimensions(size: Book3DProps['size'], pages = 320) {
@@ -49,12 +59,18 @@ export const Book3D: React.FC<Book3DProps> = ({
   size = 'sm',
   pose = 'angled',
   pulled = false,
+  tilt = 0,
+  yaw,
   interactive = true,
   onClick,
   slotProps,
-  slotStyle
+  slotStyle,
+  dims,
+  open = false,
+  lining,
+  page
 }) => {
-  const { bw, bh, bd, fs } = getBook3DDimensions(size, pages);
+  const { bw, bh, bd, fs } = dims ? { ...dims, fs: dims.bh / 20 } : getBook3DDimensions(size, pages);
   const compact = size === 'sm' || size === 'xs';
 
   // A cover that fails to load is replaced by the plain cloth binding below,
@@ -62,13 +78,19 @@ export const Book3D: React.FC<Book3DProps> = ({
   const [failedCover, setFailedCover] = useState<string | null>(null);
   const showCover = Boolean(coverUrl) && failedCover !== coverUrl;
 
+  const tiltLift =
+    pose === 'spine' && tilt ? Number(((bd / 2) * Math.sin((Math.abs(tilt) * Math.PI) / 180)).toFixed(2)) : 0;
+
   const cssVars = {
     '--bw': `${bw}px`,
     '--bh': `${bh}px`,
     '--bd': `${bd}px`,
     '--spine-col': spineColor,
     '--spine-dark': spineDark,
-    '--spine-fs': `${fs}px`
+    '--spine-fs': `${fs}px`,
+    ...(pose === 'spine' && tilt ? { '--tilt': `${tilt}deg`, '--tilt-lift': `${tiltLift}px` } : {}),
+    ...(pose === 'angled' && tilt ? { '--book-tilt': `${tilt}deg` } : {}),
+    ...(pose === 'angled' && yaw !== undefined ? { '--book-yaw': `${yaw}deg` } : {})
   } as React.CSSProperties;
 
   const bookInner = (
@@ -79,7 +101,8 @@ export const Book3D: React.FC<Book3DProps> = ({
         pose === 'turned' ? 'pose-turned' : '',
         pose === 'angled' ? 'pose-angled' : '',
         pose === 'spine' ? 'pose-spine' : '',
-        pose === 'resting' ? 'pose-resting' : ''
+        pose === 'resting' ? 'pose-resting' : '',
+        open ? 'open' : ''
       ]
         .filter(Boolean)
         .join(' ')}
@@ -88,8 +111,16 @@ export const Book3D: React.FC<Book3DProps> = ({
       <div className="book3d-back" />
       <div className="book3d-top" />
       <div className="book3d-spine">
-        <span className="book3d-spine-text">{title}</span>
+        <span
+          className="book3d-spine-text"
+          // Chinese, Japanese and Korean titles are read upright.
+          style={/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(title) ? { textOrientation: 'mixed' } : undefined}
+        >
+          {title}
+        </span>
       </div>
+      {page && <div className="book3d-page">{page}</div>}
+      {lining && <div className="book3d-lining">{lining}</div>}
       <div className="book3d-front">
         {showCover ? (
           <img
@@ -107,7 +138,10 @@ export const Book3D: React.FC<Book3DProps> = ({
             }}
           >
             <span className="w-6 h-px bg-[#f4f1ea]/30" />
-            <span className="font-serif-editorial italic text-[14px] leading-tight text-[#f4f1ea]/90">
+            <span
+              className="font-serif-editorial italic text-[14px] leading-tight text-[#f4f1ea]/90"
+              style={dims && { fontSize: dims.bh / 12 }}
+            >
               {title}
             </span>
           </div>

@@ -189,14 +189,14 @@ export const CoverTrimmer: React.FC<CoverTrimmerProps> = ({ picture, onDone, onC
         {problem && (
           <p
             role="alert"
-            className="absolute inset-0 m-0 grid place-items-center p-5 text-center font-mono-editorial text-[10px] leading-[15px] uppercase tracking-[0.08em] text-[#c9c4ba]"
+            className="absolute inset-0 m-0 grid place-items-center p-5 text-center font-mono-editorial text-[11px] leading-[15px] uppercase tracking-[0.08em] text-[#c9c4ba]"
           >
             {problem}
           </p>
         )}
       </div>
 
-      <label className="w-[232px] max-w-full flex items-center gap-3 font-mono-editorial text-[9.5px] uppercase tracking-[0.1em] text-[#8f887d]">
+      <label className="w-[232px] max-w-full flex items-center gap-3 font-mono-editorial text-[10.5px] uppercase tracking-[0.1em] text-[#8f887d]">
         Zoom
         <input
           type="range"
@@ -210,7 +210,7 @@ export const CoverTrimmer: React.FC<CoverTrimmerProps> = ({ picture, onDone, onC
         />
       </label>
 
-      <p className="m-0 max-w-[280px] text-center font-mono-editorial text-[9.5px] leading-[15px] uppercase tracking-[0.08em] text-[#6f6a62]">
+      <p className="m-0 max-w-[280px] text-center font-mono-editorial text-[10.5px] leading-[15px] uppercase tracking-[0.08em] text-[#6f6a62]">
         Drag the picture into place. What shows in the frame becomes the cover.
       </p>
 

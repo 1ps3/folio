@@ -41,7 +41,7 @@ const damaged = () => new UserError('This EPUB is damaged and cannot be opened.'
 const tooLarge = () => new UserError('Part of this EPUB is too large for Folio to open.', 422);
 const copyProtected = () => new UserError('This EPUB is copy-protected, so Folio cannot read it.', 422);
 
-// ── The three questions the app asks ──
+// ── The questions the app asks ──
 
 /**
  * What the book says about itself. Strings are '' when the book does not say.
@@ -73,11 +73,25 @@ export function readEpubChapter(filePath, index) {
   });
 }
 
+/**
+ * What the book is and how it starts, for someone who does not have it yet:
+ * what it says about itself, its size, and the first pages of the story as
+ * { blocks, from } where from names the chapter they were taken from. file is a
+ * path, or an object with the stat, read and close of a file handle.
+ */
+export function readEpubOpening(file) {
+  return withBook(file, async (book) => {
+    const { title, author, language, publisher, year, description } = describeBook(book.metadata);
+    const { size } = await book.archive.handle.stat();
+    return { title, author, language, publisher, year, description, size, ...(await readOpening(book)) };
+  });
+}
+
 /** Opens the book, answers one question about it, and always closes the file. */
-async function withBook(filePath, answer) {
+async function withBook(file, answer) {
   let handle;
   try {
-    handle = await fs.open(filePath, 'r');
+    handle = typeof file?.read === 'function' ? file : await fs.open(file, 'r');
   } catch (err) {
     throw new UserError(
       err?.code === 'ENOENT' ? 'The file for this book is missing.' : 'Folio could not open the file for this book.',
@@ -780,7 +794,8 @@ function describeBook(metadata) {
     publisher: firstText('publisher'),
     year: pickYear(named('date'), metadata),
     isbn: pickIsbn(named('identifier')),
-    description: pickDescription(metadata)
+    description: pickDescription(metadata),
+    ...pickSeries(named('meta'))
   };
 }
 
@@ -867,6 +882,25 @@ function isIsbn(number) {
   return sum % 11 === 0;
 }
 
+/**
+ * The series a book belongs to: Calibre's own note, or else an EPUB 3
+ * collection. A collection of another kind ("set") is a list somebody made.
+ */
+function pickSeries(metas) {
+  const tidy = (number) => singleLine(String(number ?? '')).replace(/^(\d+)\.0+$/, '$1');
+  const noted = (key) => metas.find(({ attrs }) => attrs.name?.trim().toLowerCase() === key)?.attrs.content;
+  const calibre = singleLine(noted('calibre:series') ?? '');
+  if (calibre) return { series: calibre, seriesNo: tidy(noted('calibre:series_index')) };
+
+  const collection = metas.find((meta) => {
+    const kinds = meta.refined('collection-type');
+    return meta.attrs.property?.trim() === 'belongs-to-collection' && meta.text && (kinds.length === 0 || kinds.includes('series'));
+  });
+  return collection
+    ? { series: collection.text, seriesNo: tidy(collection.refined('group-position')[0]) }
+    : { series: '', seriesNo: '' };
+}
+
 /** Descriptions are often a web page's worth of markup, escaped or not. Its text is all we want. */
 function pickDescription(metadata) {
   for (const { name, text, markup } of metadata) {
@@ -876,6 +910,98 @@ function pickDescription(metadata) {
     if (plain) return cut(plain, MAX_DESCRIPTION_CHARS);
   }
   return '';
+}
+
+// ── The first pages ──
+
+const OPENING_CHARS = 9000;
+const OPENING_PAGES = 40; // that many are looked through for the start of the story; a scan has one file per page
+const OPENING_MS = 9000; // for as long as this, when they arrive slowly
+const PROSE_CHARS = 140;
+const FRONT_MATTER = new RegExp(
+  '^(?:(?:the )?(?:half ?)?title ?page|half ?title|cover|copyright.*|imprint|colophon|uncopyright|(?:table of )?contents|' +
+    '(?:list of )?(?:illustrations|plates|figures|maps)|dedication|epigraph|acknowledge?ments?|about the (?:author|publisher)|' +
+    'also by .*|by the same author|praise.*|transcriber.*|(?:the )?(?:full )?project gutenberg.*|foreword|preface.*|introduct.*|' +
+    'editor.*|publisher.*|bibliograph.*|a?\\s*note.*)$',
+  'i'
+);
+const FIRST_CHAPTER = /^(?:(?:chapter|letter|part|book|act|stave|canto|volume|section)\s+(?:1|i|one|the first)(?![\p{L}\p{N}])|(?:1|i|one)(?:[.:]|$)|prologue)/iu;
+// Everything above this line, and the line itself, is Project Gutenberg's own.
+const GUTENBERG_START = /^\*{3}\s*START OF TH(?:E|IS) PROJECT GUTENBERG/i;
+const GUTENBERG_END = /^\*{3}\s*END OF TH(?:E|IS) PROJECT GUTENBERG/i;
+
+// The Internet Archive's scans start with a notice, and carry a line about every page that was hard to read.
+const SCAN_NOTICE = /scanned and converted to EPUB format automatically/i;
+const SCAN_LINE = /^The text on this page is estimated to be only [\d.]+% accurate$/i;
+const LEGAL = /copyright|all rights reserved|\bISBN\b|printed (?:in|by)|published by/i;
+
+const isProse = ({ type, text }) => type !== 'heading' && text.length >= PROSE_CHARS && !LEGAL.test(text.slice(0, 400));
+
+/** Where a page of blocks turns into running text, with the headings just above it; -1 when it never does. */
+function proseStart(blocks) {
+  // One long paragraph alone is a dedication or a quotation as often as not.
+  let at = blocks.findIndex(
+    (block, i) => isProse(block) && (block.text.length >= 3 * PROSE_CHARS || blocks.slice(i + 1, i + 6).some(isProse))
+  );
+  if (at < 0) return -1;
+  while (at > 0 && blocks[at - 1].type === 'heading') at -= 1;
+  return at;
+}
+
+/**
+ * Skips what stands before the story: cover, title page, contents, preface. The
+ * first chapter by name is best; failing that, the first page of running text
+ * that is not called front matter; failing that, the first page with any text.
+ */
+async function readOpening({ archive, chapters }) {
+  const pages = [];
+  const read = async (index) => {
+    pages[index] ??= withoutNotices(extractBlocks(await readDocument(archive, chapters[index].entry)).blocks);
+    return pages[index];
+  };
+
+  let start = null;
+  let fallback = null;
+  const named = chapters.slice(0, 3 * OPENING_PAGES).findIndex(({ title }) => FIRST_CHAPTER.test(title));
+  const order = [...(named >= 0 ? [named] : []), ...chapters.keys()].slice(0, OPENING_PAGES);
+  const giveUpAt = Date.now() + OPENING_MS;
+  for (const index of order) {
+    if (fallback && Date.now() > giveUpAt) break;
+    const blocks = await read(index);
+    // One file can hold the title page, the contents and the first chapter.
+    const heading = blocks.findIndex(
+      (block, i) => block.type === 'heading' && FIRST_CHAPTER.test(block.text) && blocks.slice(i + 1, i + 6).some(isProse)
+    );
+    const at = heading >= 0 ? heading : proseStart(blocks);
+    if (at >= 0 && (heading >= 0 || !FRONT_MATTER.test(chapters[index].title))) {
+      start = { index, at };
+      break;
+    }
+    if (blocks.length > 0) fallback ??= { index, at: Math.max(0, at) };
+  }
+  start ??= fallback;
+  if (!start) return { from: '', blocks: [] };
+
+  const blocks = [];
+  let room = OPENING_CHARS;
+  for (let index = start.index; index < chapters.length && index < start.index + OPENING_PAGES && room > 0; index++) {
+    if (blocks.length > 0 && Date.now() > giveUpAt) break;
+    for (const block of (await read(index)).slice(index === start.index ? start.at : 0)) {
+      if (room <= 0) break;
+      blocks.push(block);
+      room -= block.text.length;
+    }
+  }
+  return { from: chapters[start.index].title, blocks };
+}
+
+/** A page without the words that a library put around the book. */
+function withoutNotices(all) {
+  if (all.some(({ text }) => SCAN_NOTICE.test(text))) return [];
+  const blocks = all.filter(({ text }) => !SCAN_LINE.test(text));
+  const start = blocks.findIndex(({ text }) => GUTENBERG_START.test(text));
+  const end = blocks.findIndex(({ text }) => GUTENBERG_END.test(text));
+  return blocks.slice(start + 1, end > start ? end : undefined);
 }
 
 // ── Cover ──
@@ -948,45 +1074,78 @@ const BLOCK_ELEMENTS = new Set(('address article aside blockquote body caption c
 const HIDDEN_ELEMENTS = new Set(('head title script style svg math template noscript iframe object audio video canvas ' +
   'button select textarea datalist output progress meter').split(' '));
 const HEADING = /^h[1-6]$/;
+const ITALIC_ELEMENTS = new Set(['em', 'i', 'cite', 'dfn', 'var']);
+// These stand in for the tags while a paragraph is put together, and are looked up again at its end.
+const ITALIC_ON = '\ue000';
+const ITALIC_OFF = '\ue001';
+const ITALIC_MARKS = /[\ue000\ue001]/g;
 const HAS_TEXT = /[^\s\u00ad\u200b-\u200f\u2060]/;
 // A line of ornaments between scenes: "* * *", "***", "⁂", "———".
 const SCENE_BREAK = /^(?:\*|[⁂❦❧☙✻✽❖]|(?:[*•·~#_–—⁂❦❧☙✻✽❖-]\s*){3,})$/;
 
 /**
+ * Where the italics of a paragraph lie in its tidied text. Tidying only ever
+ * takes white space out, so the two can be walked side by side.
+ */
+function italicRuns(marked, text) {
+  const runs = [];
+  let at = 0;
+  let depth = 0;
+  let from = 0;
+  const close = () => {
+    if (at > from) runs.push([from, at]);
+  };
+  for (const char of marked) {
+    if (char === ITALIC_ON) {
+      if (depth++ === 0) from = at;
+    } else if (char === ITALIC_OFF) {
+      if (depth > 0 && --depth === 0) close();
+    } else if (text.startsWith(char, at)) at += char.length;
+  }
+  if (depth > 0) close(); // never closed: the paragraph's end closes it
+  return runs;
+}
+
+/**
  * Turns a page into blocks of plain text. A block ends wherever a block-level
  * element starts or ends, so unclosed and badly nested tags still come out as
- * separate paragraphs.
+ * separate paragraphs. Italics are kept beside the text, as [start, end] pairs.
  */
 function extractBlocks(source) {
   const blocks = [];
   let room = MAX_CHAPTER_CHARS;
   let truncated = false;
   let parts = [];
+  let hasItalics = false;
   let inHeading = false;
   let inPre = false;
   let quoteDepth = 0;
   let hidden = ''; // the element whose contents are being ignored
   let hiddenDepth = 0;
 
-  const add = (type, text) => {
+  const add = (type, text, italic = []) => {
     if (blocks.length >= MAX_CHAPTER_BLOCKS || (text && room === 0)) {
       truncated = true;
       return;
     }
     const kept = cut(text, room);
     truncated = kept.length < text.length;
-    if (kept || type === 'break') blocks.push({ type, text: kept });
+    const runs = italic.map(([from, to]) => [from, Math.min(to, kept.length)]).filter(([from, to]) => from < to);
+    if (kept || type === 'break') blocks.push({ type, text: kept, ...(runs.length > 0 && { italic: runs }) });
     room = truncated ? 0 : room - kept.length;
   };
   const flush = () => {
     if (parts.length === 0) return;
-    const joined = parts.join('');
+    const marked = parts.join('');
+    const joined = hasItalics ? marked.replace(ITALIC_MARKS, '') : marked;
     const text = (inPre ? joined : joined.replace(/ {2,}/g, ' ').replace(/ ?\n ?/g, '\n')).trim();
+    const italic = hasItalics ? italicRuns(marked, text) : [];
     parts = [];
+    hasItalics = false;
     if (!HAS_TEXT.test(text)) return;
-    if (inHeading) add('heading', text);
+    if (inHeading) add('heading', text, italic);
     else if (text.length <= 40 && SCENE_BREAK.test(text)) add('break', '');
-    else add(quoteDepth > 0 ? 'quote' : 'paragraph', text);
+    else add(quoteDepth > 0 ? 'quote' : 'paragraph', text, italic);
   };
 
   for (const token of tokenize(source)) {
@@ -1001,7 +1160,8 @@ function extractBlocks(source) {
       }
     }
     if (type === 'text') {
-      parts.push(inPre ? token.text.replace(/\r\n?/g, '\n') : collapseSpace(token.text));
+      const text = token.text.replace(ITALIC_MARKS, '');
+      parts.push(inPre ? text.replace(/\r\n?/g, '\n') : collapseSpace(text));
     } else if (type === 'open' && HIDDEN_ELEMENTS.has(name)) {
       if (!token.selfClosing) {
         hidden = name;
@@ -1009,6 +1169,10 @@ function extractBlocks(source) {
       }
     } else if (name === 'br') {
       if (type === 'open') parts.push('\n');
+    } else if (ITALIC_ELEMENTS.has(name)) {
+      if (token.selfClosing) continue;
+      parts.push(type === 'open' ? ITALIC_ON : ITALIC_OFF);
+      hasItalics = true;
     } else if (BLOCK_ELEMENTS.has(name)) {
       flush();
       const opens = type === 'open' && !token.selfClosing;

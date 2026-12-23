@@ -324,11 +324,12 @@ export async function fetchJson(input, options = {}) {
 
 /**
  * Streams a URL to destPath. Throws on a non-2xx status or when the body
- * exceeds maxBytes; a partial file is removed.
+ * exceeds maxBytes; a partial file is removed. onProgress(bytes, total) is
+ * called as the file arrives, when the server said how large it is.
  * Resolves to { bytes, contentType, url }.
  */
 export async function downloadToFile(input, destPath, options = {}) {
-  const { maxBytes = 200 * 1024 * 1024 } = options;
+  const { maxBytes = 200 * 1024 * 1024, onProgress } = options;
   const { res, url, dispose } = await open(input, {
     timeoutMs: 120000,
     ...options,
@@ -345,9 +346,11 @@ export async function downloadToFile(input, destPath, options = {}) {
       throw new UserError(`The file is larger than the ${formatBytes(maxBytes)} limit.`, 502);
     }
     let bytes = 0;
+    const total = declared > 0 && !res.headers['content-encoding'] ? declared : 0;
     const counter = new Transform({
       transform(chunk, _encoding, callback) {
         bytes += chunk.length;
+        if (total) onProgress?.(bytes, total);
         callback(null, chunk);
       }
     });

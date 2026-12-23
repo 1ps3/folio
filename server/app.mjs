@@ -30,6 +30,7 @@ import {
 import {
   USER_DIRECTORY_KINDS,
   clearSearchCache,
+  describeWork,
   lookupIsbn,
   searchDirectory,
   testDirectoryConnection,
@@ -39,19 +40,23 @@ import { cacheCover, enqueueAcquisition, fetchOfferedCover, removeStaleDownloads
 import { parseAllowedOrigins, parseTrustProxy, registerSecurity } from './auth.mjs';
 import { readEpubChapter, readEpubInfo } from './epub.mjs';
 import { UserError, errorMessage } from './errors.mjs';
-import { deliverBookToKindle, safeFileBase } from './kindle.mjs';
+import { deliverBookToKindle, safeFileBase, sendKindleTest } from './kindle.mjs';
 import {
   DEFAULT_COVER,
   DEFAULT_UPLOAD_COVER,
   MAX_COVER_BYTES,
+  dropFromTbr,
   dropUnusedCover,
   enrichShelvedBook,
   epubDetails,
   findFilelessTwin,
+  findShelvedCopy,
   hasStandInCover,
   storeBookFile,
   storeCoverImage
 } from './library.mjs';
+import { peekAtBook } from './peek.mjs';
+import { addToTbr, deleteFromTbr, listTbr } from './tbr.mjs';
 
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 const SECRET_MASK = '••••••••';
@@ -99,6 +104,16 @@ function coverReference(value) {
   if (!ref) return '';
   if (LOCAL_COVER.test(ref) || /^https?:\/\/\S+$/i.test(ref)) return ref;
   throw new UserError('Cover must be an http(s) image URL.', 400);
+}
+
+/** "Sci-Fi, holiday,  sci-fi" becomes "Sci-Fi, holiday". */
+function cleanTags(value) {
+  const tags = new Map();
+  for (const part of text(value, 2000, 'Tags').split(/[,;\n]/)) {
+    const tag = part.replace(/^[\s#]+/, '').replace(/\s+/g, ' ').trim().slice(0, 40).trim();
+    if (tag && !tags.has(tag.toLowerCase())) tags.set(tag.toLowerCase(), tag);
+  }
+  return [...tags.values()].slice(0, 20).join(', ');
 }
 
 function existingShelf(value) {
@@ -264,7 +279,7 @@ export async function buildApp(options = {}) {
 
   app.setErrorHandler((err, req, reply) => {
     if (err instanceof UserError) {
-      return reply.code(err.statusCode).send({ error: err.message });
+      return reply.code(err.statusCode).send({ error: err.message, ...err.details });
     }
     if (err?.code === 'FST_REQ_FILE_TOO_LARGE') {
       return reply.code(413).send({ error: 'That file is larger than the 100 MB upload limit.' });
@@ -350,7 +365,10 @@ export async function buildApp(options = {}) {
       source_name: text(b.source_name, 80, 'Source'),
       marginalia: text(b.marginalia, 4000, 'Marginalia'),
       reading_progress: isBlank(b.reading_progress) ? 0 : wholeNumber(b.reading_progress, 0, 100, 'Reading progress'),
-      edition_label: text(b.edition_label, 80, 'Edition')
+      edition_label: text(b.edition_label, 80, 'Edition'),
+      series: text(b.series, 120, 'Series'),
+      series_no: text(b.series_no, 10, 'Number in the series'),
+      tags: cleanTags(b.tags)
     });
     return getBook(id);
   });
@@ -373,6 +391,9 @@ export async function buildApp(options = {}) {
     if ('spine_dark' in p) changes.spine_dark = hexColor(p.spine_dark, 'Spine colour');
     if ('marginalia' in p) changes.marginalia = text(p.marginalia, 4000, 'Marginalia');
     if ('edition_label' in p) changes.edition_label = text(p.edition_label, 80, 'Edition') || 'Hardcover';
+    if ('series' in p) changes.series = text(p.series, 120, 'Series');
+    if ('series_no' in p) changes.series_no = text(p.series_no, 10, 'Number in the series');
+    if ('tags' in p) changes.tags = cleanTags(p.tags);
     if ('reading_progress' in p) changes.reading_progress = wholeNumber(p.reading_progress, 0, 100, 'Reading progress');
     if ('kindle_status' in p) {
       if (!KINDLE_STATUSES.includes(p.kindle_status)) throw new UserError('Unknown Kindle status.', 400);
@@ -469,8 +490,17 @@ export async function buildApp(options = {}) {
       if (twin) {
         storeBookFile(twin, partPath, kind, sourceName);
         shelved = true;
-        enrichShelvedBook(twin, { year: inside?.year, isbn: inside?.isbn, coverUrl });
+        enrichShelvedBook(twin, { year: inside?.year, isbn: inside?.isbn, series: inside?.series, seriesNo: inside?.seriesNo, coverUrl });
+        dropFromTbr(twin);
         return { ...getBook(twin.id), filled_existing: true };
+      }
+
+      // The page asks first when this would be a second copy of a book that has its file.
+      const copy = fields.on_duplicate === 'ask' ? findShelvedCopy({ title, author, isbn: inside?.isbn }) : null;
+      if (copy) {
+        throw new UserError(`“${copy.title}” is already in your library.`, 409, {
+          duplicate: { id: copy.id, title: copy.title }
+        });
       }
 
       const finalPath = path.join(EPUB_DIR, `${id}.${kind}`);
@@ -488,9 +518,12 @@ export async function buildApp(options = {}) {
         file_size_bytes: fs.statSync(finalPath).size,
         source_name: sourceName,
         kindle_status: 'ready',
-        edition_label: kind === 'pdf' ? 'Digital PDF' : 'Digital EPUB'
+        edition_label: kind === 'pdf' ? 'Digital PDF' : 'Digital EPUB',
+        series: inside?.series,
+        series_no: inside?.seriesNo
       });
       shelved = true;
+      dropFromTbr({ title, author, isbn: inside?.isbn });
       return getBook(id);
     } catch (err) {
       fs.rmSync(partPath, { force: true });
@@ -523,7 +556,8 @@ export async function buildApp(options = {}) {
       if (!book) throw new UserError('Book not found', 404);
       if (inside?.cover && hasStandInCover(book)) coverUrl = storeCoverImage(book.id, inside.cover);
       storeBookFile(book, partPath, kind, kind === 'pdf' ? 'Uploaded PDF' : 'Uploaded EPUB');
-      enrichShelvedBook(book, { year: inside?.year, isbn: inside?.isbn, coverUrl });
+      enrichShelvedBook(book, { year: inside?.year, isbn: inside?.isbn, series: inside?.series, seriesNo: inside?.seriesNo, coverUrl });
+      dropFromTbr(book);
       return getBook(book.id);
     } catch (err) {
       fs.rmSync(partPath, { force: true });
@@ -561,9 +595,25 @@ export async function buildApp(options = {}) {
     return getBook(existing.id);
   });
 
-  // ── Preview: an EPUB's details and chapters as plain text ──
+  // ── Reading: an EPUB's details and chapters as plain text ──
   // The book's own HTML, styles and scripts never reach the browser.
-  app.get('/api/books/:id/preview', async (req) => readEpubInfo(previewFile(req.params.id)));
+  app.get('/api/books/:id/preview', async (req) => {
+    const info = await readEpubInfo(previewFile(req.params.id));
+    const { read_chapter: chapter, read_block: block } = getBookRow(req.params.id) ?? {};
+    return { ...info, place: { chapter: chapter ?? 0, block: block ?? 0 } };
+  });
+
+  // Where the reader was left, so that any device opens the book at the same page.
+  app.put('/api/books/:id/place', async (req) => {
+    const body = bodyOf(req);
+    const changed = db.prepare('UPDATE books SET read_chapter = ?, read_block = ? WHERE id = ?').run(
+      wholeNumber(body.chapter, 0, 100000, 'Chapter'),
+      wholeNumber(body.block, 0, 100000, 'Paragraph'),
+      req.params.id
+    ).changes;
+    if (!changed) throw new UserError('Book not found', 404);
+    return { ok: true };
+  });
 
   app.get('/api/books/:id/preview/:index', async (req) => {
     const file = previewFile(req.params.id);
@@ -734,6 +784,24 @@ export async function buildApp(options = {}) {
     return reply.send(image.body);
   });
 
+  // The first pages of a search result, before anyone decides to fetch it.
+  app.post('/api/search/peek', async (req) => peekAtBook(req.body));
+
+  // What a book is about, for a result whose catalog sent no description along.
+  app.get('/api/search/about', async (req) => ({
+    description: await describeWork(typeof req.query?.work === 'string' ? req.query.work : '')
+  }));
+
+  // ── To be read ──
+  app.get('/api/tbr', async () => listTbr());
+
+  app.post('/api/tbr', async (req) => addToTbr(req.body));
+
+  app.delete('/api/tbr/:id', async (req) => {
+    deleteFromTbr(req.params.id);
+    return { ok: true };
+  });
+
   // ── Acquisition queue ──
   app.get('/api/queue', async () => {
     return db.prepare('SELECT * FROM queue_jobs ORDER BY created_at DESC, rowid DESC LIMIT 40').all();
@@ -785,6 +853,8 @@ export async function buildApp(options = {}) {
     setSettingsMap(patch);
     return publicSettings();
   });
+
+  app.post('/api/settings/test-kindle', async () => ({ ok: true, ...(await sendKindleTest()) }));
 
   // ── Everything else: the single-page app, or a plain 404 ──
   app.setNotFoundHandler((req, reply) => {

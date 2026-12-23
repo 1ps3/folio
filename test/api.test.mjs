@@ -206,7 +206,7 @@ describe('books', () => {
     assert.equal(res.statusCode, 409);
     assert.match(res.json().error, /no EPUB on file/);
     const pride = (await get('/api/books')).json().find((b) => b.id === 'bk-pride');
-    assert.equal(pride.kindle_status, 'ready', 'status is unchanged');
+    assert.equal(pride.kindle_status, 'none', 'status is unchanged');
     assert.equal((await app.inject({ method: 'POST', url: '/api/books/bk-nope/send-kindle' })).statusCode, 404);
   });
 
@@ -369,7 +369,37 @@ describe('uploads and downloads', () => {
     assert.equal(fs.readdirSync(EPUB_DIR).length, before, 'no partial or orphaned files');
   });
 
-  test('without mail settings, sending hands the file to the ingest folder', async () => {
+  test('asked to, an upload that would be a second copy is held back until it is confirmed', async () => {
+    const before = fs.readdirSync(EPUB_DIR).length;
+    const send = (fields) => app.inject({ method: 'POST', url: '/api/books/upload', ...multipart([
+      ...fields.map(([name, value]) => ({ name, value })),
+      { name: 'file', filename: 'again.epub', content: epub }
+    ]) });
+    const typed = [['title', uploaded.title], ['author', uploaded.author]];
+
+    const asked = await send([...typed, ['on_duplicate', 'ask']]);
+    assert.equal(asked.statusCode, 409, asked.body);
+    assert.deepEqual(asked.json().duplicate, { id: uploaded.id, title: uploaded.title });
+    assert.equal(fs.readdirSync(EPUB_DIR).length, before, 'nothing was stored');
+
+    const other = await send([['title', uploaded.title], ['author', 'Somebody Else'], ['on_duplicate', 'ask']]);
+    assert.equal(other.statusCode, 200, 'the same title by another author is another book');
+    const confirmed = await send(typed);
+    assert.equal(confirmed.statusCode, 200);
+    for (const res of [other, confirmed]) await app.inject({ method: 'DELETE', url: `/api/books/${res.json().id}` });
+  });
+
+  test('with neither mail nor Calibre-Web-Automated set up, sending says so and claims nothing', async () => {
+    const res = await app.inject({ method: 'POST', url: `/api/books/${uploaded.id}/send-kindle` });
+    assert.equal(res.statusCode, 409);
+    assert.match(res.json().error, /isn’t set up yet.*Kindle’s email address and a mail server.*Directories/);
+    assert.deepEqual(fs.readdirSync(CWA_INGEST_DIR), []);
+    assert.equal((await get('/api/books')).json().find((b) => b.id === uploaded.id).kindle_status, 'ready');
+  });
+
+  test('without mail settings, sending hands the file to the ingest folder of Calibre-Web-Automated', async (t) => {
+    process.env.CWA_INGEST_DIR = CWA_INGEST_DIR;
+    t.after(() => delete process.env.CWA_INGEST_DIR);
     const res = await app.inject({ method: 'POST', url: `/api/books/${uploaded.id}/send-kindle` });
     assert.equal(res.statusCode, 200, res.body);
     assert.equal(res.json().mode, 'cwa_ingest');
@@ -561,8 +591,11 @@ describe('what an EPUB says about itself', () => {
       year: '1915',
       isbn: '9780199539307',
       description: '',
+      series: '',
+      seriesNo: '',
       chapters: [{ index: 0, title: 'The Thames' }, { index: 1, title: 'At Sea' }],
-      hasCover: true
+      hasCover: true,
+      place: { chapter: 0, block: 0 }
     });
 
     const chapter = await get(`/api/books/${shelved.id}/preview/1`);
@@ -573,13 +606,22 @@ describe('what an EPUB says about itself', () => {
       chapterCount: 2,
       blocks: [
         { type: 'heading', text: 'At Sea' },
-        { type: 'paragraph', text: 'Plain and simple.' },
+        { type: 'paragraph', text: 'Plain and simple.', italic: [[6, 9]] },
         { type: 'quote', text: 'A letter, quoted.' },
         { type: 'break', text: '' },
         { type: 'paragraph', text: 'After the break,\na new line.' }
       ],
       truncated: false
     });
+  });
+
+  test('the reader’s place is kept until the book gets another file', async () => {
+    const place = async () => (await get(`/api/books/${shelved.id}/preview`)).json().place;
+    assert.equal((await json('PUT', `/api/books/${shelved.id}/place`, { chapter: 1, block: 4 })).statusCode, 200);
+    assert.deepEqual(await place(), { chapter: 1, block: 4 });
+    assert.equal((await json('PUT', `/api/books/${shelved.id}/place`, { chapter: 'x', block: 0 })).statusCode, 400);
+    assert.equal((await json('PUT', '/api/books/bk-nope/place', { chapter: 1, block: 0 })).statusCode, 404);
+    db.prepare('UPDATE books SET read_chapter = 0, read_block = 0 WHERE id = ?').run(shelved.id);
   });
 
   test('a preview that cannot be given says why', async () => {
@@ -994,5 +1036,18 @@ describe('settings', () => {
 
     await json('PUT', '/api/settings', { smtpHost: '', kindleEmail: '', smtpPass: '', autoSendKindle: 'false' });
     assert.equal((await get('/api/settings')).json().smtpPass, '');
+  });
+});
+
+describe('series and tags', () => {
+  test('are saved and tidied', async () => {
+    const made = (await json('POST', '/api/books', { title: 'Leviathan Wakes', author: 'James S. A. Corey', tags: 'sci-fi' })).json();
+    assert.deepEqual([made.series, made.series_no, made.tags], ['', '', 'sci-fi']);
+    const saved = (await json('PATCH', `/api/books/${made.id}`, { series: ' The Expanse ', series_no: 1, tags: ' Sci-Fi, holiday;; #sci-fi,\nspace   opera ,' })).json();
+    assert.deepEqual([saved.series, saved.series_no, saved.tags], ['The Expanse', '1', 'Sci-Fi, holiday, space opera']);
+    const cleared = (await json('PATCH', `/api/books/${made.id}`, { series: '', series_no: '', tags: '' })).json();
+    assert.deepEqual([cleared.series, cleared.series_no, cleared.tags], ['', '', '']);
+    assert.equal((await json('PATCH', `/api/books/${made.id}`, { tags: ['a'] })).statusCode, 400);
+    await app.inject({ method: 'DELETE', url: `/api/books/${made.id}` });
   });
 });

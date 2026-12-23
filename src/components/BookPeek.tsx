@@ -1,0 +1,415 @@
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ArrowLeft, BookOpen, X } from '@phosphor-icons/react';
+import { api } from '../api';
+import { useDialogFocus } from '../dialog';
+import { canLookInside, isFetchable, languageName } from '../editions';
+import { errorText, sizeLabel } from '../format';
+import type { BookPeek as Look, SearchResult, WantedBook } from '../types';
+import { Book3D } from './Book3D';
+import { PAPER, TextBlock, languageTag } from './BookText';
+import { ResultActions } from './ResultActions';
+import type { Desk } from './ResultActions';
+
+/** A copy of a book. One saved on the TBR list has lost what the search said about it. */
+export type Version = WantedBook & Partial<SearchResult>;
+
+interface BookPeekProps {
+  /** The best copy first. */
+  versions: Version[];
+  /** The element around the book on the page that is being picked up. */
+  origin: HTMLElement | null;
+  desk: Desk;
+  onClose: () => void;
+}
+
+/** How long the book takes to travel back (.peek-book in index.css). */
+const TRAVEL_MS = 460;
+
+// ── Where the book is ──
+
+interface Spot {
+  x: number;
+  y: number;
+  scale: number;
+}
+
+/** The book is laid out as large as it lies open, and is scaled down everywhere else. */
+function measure() {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const phone = vw < 768;
+  const top = 58;
+  const room = Math.max(200, vh - top - 92);
+  const widest = phone ? Math.min(vw - 24, 460) : Math.min(430, (vw - 96) / 2);
+  const h = Math.round(Math.min(room, widest * 1.5));
+  const w = Math.round(Math.max(h / 1.5, Math.min(widest, 260)));
+
+  const heldHeight = phone ? Math.max(110, Math.min(210, vh * 0.24)) : Math.min(340, room);
+  const scale = heldHeight / h;
+  const total = Math.min(880, vw - 64);
+  const column = 250;
+  const open: Spot = {
+    x: Math.round(phone ? (vw - w) / 2 : vw / 2),
+    y: Math.round(top + (room - h) / 2),
+    scale: 1
+  };
+  const held: Spot = {
+    x: phone ? (vw - w * scale) / 2 : (vw - total) / 2 + (column - w * scale) / 2,
+    y: phone ? top : (vh - heldHeight) / 2 - 8,
+    scale
+  };
+  const details = phone
+    ? { left: 0, right: 0, top: top + heldHeight + 14, bottom: 0 }
+    : { left: (vw - total) / 2 + column + 44, width: total - column - 44, top: 0, bottom: 0 };
+  return { w, h, phone, open, held, details };
+}
+
+/** Where the book stands on the page; null when it is no longer there or not on screen. */
+function spotOf(origin: HTMLElement | null, width: number): Spot | null {
+  const book = origin?.querySelector<HTMLElement>('.book3d');
+  const scene = book?.parentElement;
+  if (!book || !scene || !book.isConnected) return null;
+  // The scene stands still, while the book in it is tilted and may be lifted by the pointer.
+  const box = scene.getBoundingClientRect();
+  if (box.bottom < 0 || box.top > window.innerHeight) return null;
+  return { x: box.left + book.offsetLeft, y: box.top + book.offsetTop, scale: book.offsetWidth / width };
+}
+
+const about = (version: Version) =>
+  [version.format, languageName(version.language ?? ''), version.year].filter(Boolean).join(' · ');
+
+// ── The pages ──
+
+const Pages: React.FC<{ version: Version; look: Look | null; problem: string }> = ({ version, look, problem }) => (
+  <div style={PAPER} className="h-full overflow-y-auto overscroll-contain no-scrollbar">
+    <div className="px-6 sm:px-8 pt-5 pb-8">
+      <div className="flex justify-between gap-3 pb-2 mb-6 border-b border-dashed border-[var(--r-rule)] font-mono-editorial text-[10.5px] text-[var(--r-muted)]">
+        <span className="truncate">{version.sourceName}</span>
+        {look && look.size > 0 && <span className="shrink-0">{sizeLabel(look.size)}</span>}
+      </div>
+      {problem ? (
+        <p
+          role="alert"
+          className="m-0 py-10 text-center font-serif-editorial italic text-[15px] leading-relaxed text-[var(--r-muted)]"
+        >
+          {problem}
+        </p>
+      ) : !look ? (
+        <div role="status" aria-label="Turning to the first page" className="flex flex-col gap-3 pt-2 motion-safe:animate-pulse">
+          <div className="h-4 w-1/3 mx-auto mb-4 rounded bg-[var(--r-rule)]" />
+          {[100, 96, 99, 92, 97, 64, 98, 95, 40].map((width, i) => (
+            <div key={i} className="h-2.5 rounded bg-[var(--r-rule)]" style={{ width: `${width}%` }} />
+          ))}
+        </div>
+      ) : look.blocks.length === 0 ? (
+        <p className="m-0 py-10 text-center font-serif-editorial italic text-[15px] text-[var(--r-muted)]">
+          The first pages of this copy hold no text.
+        </p>
+      ) : (
+        <article
+          lang={languageTag(look.language)}
+          className="font-serif-editorial text-[15.5px] leading-[1.6] text-[var(--r-text)] break-words"
+        >
+          {look.blocks.map((block, i) => (
+            <TextBlock key={i} block={block} index={i} />
+          ))}
+          <p className="mt-8 mb-0 pt-4 border-t border-dashed border-[var(--r-rule)] text-center font-mono-editorial text-[10.5px] text-[var(--r-muted)]">
+            The preview ends here
+          </p>
+        </article>
+      )}
+    </div>
+  </div>
+);
+
+/** The inside of the cover, with a bookplate. Only a wide screen has room for it. */
+const Lining: React.FC<{ version: Version; look: Look | null }> = ({ version, look }) => {
+  const language = (look?.language || version.language || '').split('-')[0].toLowerCase();
+  const rows = [
+    ['From', version.sourceName],
+    ['Language', languageName(language)],
+    ['Publisher', look?.publisher ?? ''],
+    ['Size', look && look.size > 0 ? sizeLabel(look.size) : '']
+  ].filter(([, value]) => value);
+  return (
+    <div className="h-full grid place-items-center p-8">
+      <div className="w-full max-w-[250px] bg-[#f3efe8] text-[#171614] px-5 py-5 text-center shadow-lg outline outline-1 -outline-offset-[7px] outline-[#171614]/20">
+        <div className="font-mono-editorial text-[10px] tracking-[0.14em] uppercase text-[#a8385f]">Ex libris</div>
+        <div className="font-serif-editorial italic text-[19px] leading-tight mt-2 line-clamp-4">{version.title}</div>
+        <div className="text-[11.5px] text-[#6f6a62] mt-1 line-clamp-2">{version.author}</div>
+        <dl className="m-0 mt-4 pt-3 border-t border-dashed border-[#171614]/20 flex flex-col gap-1 font-mono-editorial text-[10.5px]">
+          {rows.map(([label, value]) => (
+            <div key={label} className="flex justify-between gap-3">
+              <dt className="text-[#6f6a62] shrink-0">{label}</dt>
+              <dd className="m-0 truncate">{value}</dd>
+            </div>
+          ))}
+        </dl>
+      </div>
+    </div>
+  );
+};
+
+// ── The popup ──
+
+/**
+ * A book picked up from the search results. It leaves its place on the page and
+ * comes to hand, with what it is about and the copies there are of it. Choosing
+ * a copy opens the cover onto that copy's first pages; nothing is fetched for
+ * keeps until someone asks for it.
+ */
+export const BookPeek: React.FC<BookPeekProps> = ({ versions, origin, desk, onClose }) => {
+  const [stage, setStage] = useState<'page' | 'held' | 'open' | 'back'>('page');
+  const [chosen, setChosen] = useState<Version>(versions[0]);
+  const [looks, setLooks] = useState<Record<string, Look>>({});
+  const [problems, setProblems] = useState<Record<string, string>>({});
+  const [found, setFound] = useState('');
+  const [place, setPlace] = useState(measure);
+  const [home, setHome] = useState<Spot | null>(() => spotOf(origin, measure().w));
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const best = versions[0];
+  const open = stage === 'open';
+
+  useDialogFocus(dialogRef);
+
+  // The book cannot be in two places: while it is held, its place on the page is empty.
+  useLayoutEffect(() => {
+    if (!origin) return;
+    origin.style.visibility = 'hidden';
+    return () => {
+      origin.style.visibility = '';
+    };
+  }, [origin]);
+
+  // Drawn once in its old place, then sent on its way.
+  useEffect(() => {
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => setStage((now) => (now === 'page' ? 'held' : now)));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
+
+  useEffect(() => {
+    const onResize = () => setPlace(measure());
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const leaving = useRef<number | undefined>(undefined);
+  useEffect(
+    () => () => {
+      window.clearTimeout(leaving.current);
+      leaving.current = undefined;
+    },
+    []
+  );
+  const putBack = useCallback(() => {
+    if (leaving.current !== undefined) return;
+    // The page may have scrolled or changed underneath.
+    setHome(spotOf(origin, measure().w));
+    setStage('back');
+    leaving.current = window.setTimeout(onClose, TRAVEL_MS);
+  }, [origin, onClose]);
+
+  // Keys are taken before the page underneath sees them.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.stopPropagation();
+      if (open) setStage('held');
+      else putBack();
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [open, putBack]);
+
+  // ── What it is about ──
+
+  const summary =
+    versions.find((version) => version.summary)?.summary ||
+    found ||
+    Object.values(looks).find((look) => look.description)?.description ||
+    '';
+  const work = versions.find((version) => version.sourceKind === 'openlibrary')?.id.replace(/^[^:]*:/, '');
+  const describe = Boolean(work) && !versions.some((version) => version.summary);
+  useEffect(() => {
+    if (!describe || !work) return;
+    let gone = false;
+    api.about(work).then(
+      (text) => {
+        if (!gone) setFound(text);
+      },
+      () => {
+        // Without an answer the book simply has no description.
+      }
+    );
+    return () => {
+      gone = true;
+    };
+  }, [describe, work]);
+
+  const lookInside = (version: Version) => {
+    setChosen(version);
+    setStage('open');
+    const key = version.downloadUrl;
+    if (looks[key]) return;
+    setProblems((prev) => ({ ...prev, [key]: '' }));
+    api.peek(version).then(
+      (look) => setLooks((prev) => ({ ...prev, [key]: look })),
+      (err) => setProblems((prev) => ({ ...prev, [key]: errorText(err, 'This copy could not be opened.') }))
+    );
+  };
+
+  const { w, h, phone } = place;
+  const spot = open ? place.open : stage === 'held' ? place.held : (home ?? place.held);
+  const away = stage === 'page' || stage === 'back';
+  const look = looks[chosen.downloadUrl] ?? null;
+  const copies = versions.filter(isFetchable).length;
+  const bookStyle = {
+    width: w,
+    height: h,
+    transform: `translate(${spot.x}px, ${spot.y}px) scale(${spot.scale})`,
+    '--peek-depth': `${w * 10}px`
+  } as React.CSSProperties;
+
+  return (
+    <div
+      ref={dialogRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label={best.title}
+      tabIndex={-1}
+      // Clipped rather than hidden: hidden overflow can still be scrolled, by moving the keyboard to a button for one.
+      className="fixed inset-0 z-50 overflow-clip focus:outline-none"
+    >
+      <div
+        onMouseDown={() => (open ? setStage('held') : putBack())}
+        className={`peek-fade absolute inset-0 bg-[#0d0c0b]/97 ${away ? 'opacity-0' : ''}`}
+      />
+
+      {/* What the book is, and the copies there are of it */}
+      <div
+        style={place.details}
+        inert={stage !== 'held'}
+        className={`peek-fade absolute flex pointer-events-none ${phone ? 'items-start' : 'items-center'} ${
+          stage === 'held' ? '' : 'opacity-0 translate-y-3'
+        }`}
+      >
+        <div className="pointer-events-auto w-full max-h-full overflow-y-auto overscroll-contain no-scrollbar px-5 md:px-0 pb-[calc(2rem+env(safe-area-inset-bottom,0px))] md:py-14 text-center md:text-left">
+          <h2 className="font-serif-editorial italic font-normal text-[25px] md:text-[32px] leading-[1.12] text-[#f4f1ea] m-0">
+            {best.title}
+          </h2>
+          <div className="text-[13px] text-[#8f887d] mt-1.5">
+            {[best.author, versions.find((version) => version.year)?.year].filter(Boolean).join(' · ')}
+          </div>
+          {summary && (
+            <p className="text-[13.5px] leading-[1.6] text-[#c9c4ba] m-0 mt-3.5 text-left line-clamp-6 md:line-clamp-8">
+              {summary}
+            </p>
+          )}
+
+          <div className="mt-5 text-left">
+            <div className="font-mono-editorial text-[10.5px] tracking-[0.12em] uppercase text-[#8f887d] pb-2">
+              {copies > 1
+                ? `${copies} copies · choose one to look inside`
+                : copies === 1
+                  ? 'Look inside before you get it'
+                  : 'No file found'}
+            </div>
+            <ul className="list-none m-0 p-0 border-t border-[#f4f1ea]/10">
+              {versions.map((version, i) => {
+                const text = (
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center gap-2 flex-wrap">
+                      <span className="text-[14px] font-medium text-[#f4f1ea]">{version.sourceName}</span>
+                      {i === 0 && copies > 1 && (
+                        <span className="font-mono-editorial text-[10px] text-[#86efac] whitespace-nowrap">Best copy</span>
+                      )}
+                    </span>
+                    <span className="block font-mono-editorial text-[11px] text-[#8f887d] mt-0.5">{about(version)}</span>
+                    {version.note && <span className="block text-[12px] text-[#8f887d] mt-0.5">{version.note}</span>}
+                  </span>
+                );
+                return (
+                  <li key={version.id} className="border-b border-[#f4f1ea]/10">
+                    {canLookInside(version) ? (
+                      <button
+                        type="button"
+                        onClick={() => lookInside(version)}
+                        className="group w-full flex items-center gap-3 py-3 px-0 bg-transparent border-0 text-left cursor-pointer"
+                      >
+                        {text}
+                        <span className="shrink-0 inline-flex items-center gap-1.5 text-[12.5px] text-[#e2729b] group-hover:text-[#f4f1ea] transition-colors">
+                          <BookOpen size={16} /> Look inside
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-3 py-3">
+                        {text}
+                        {versions.length > 1 && <ResultActions item={version} desk={desk} />}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+
+          <div className="mt-5 flex justify-center md:justify-start">
+            <ResultActions
+              item={best}
+              desk={desk}
+              look="buttons"
+              align={phone ? 'center' : 'start'}
+              getLabel={copies > 1 ? 'Get the best copy' : undefined}
+            />
+          </div>
+        </div>
+      </div>
+
+      <div className={`peek-book ${open ? 'opened' : ''} ${stage === 'back' && !home ? 'opacity-0' : ''}`} style={bookStyle}>
+        <Book3D
+          title={best.title}
+          coverUrl={api.searchCoverSrc(best.coverUrl || versions.find((version) => version.coverUrl)?.coverUrl || '')}
+          spineColor={best.spineColor || undefined}
+          spineDark={best.spineDark || undefined}
+          dims={{ bw: w, bh: h, bd: Math.round((h / 168) * 20) }}
+          pose="angled"
+          interactive={false}
+          open={open}
+          lining={<Lining version={chosen} look={look} />}
+          page={<Pages key={chosen.id} version={chosen} look={look} problem={problems[chosen.downloadUrl] ?? ''} />}
+        />
+      </div>
+
+      {/* Below the open book */}
+      <div
+        inert={!open}
+        className={`peek-fade absolute inset-x-0 bottom-0 flex items-center justify-between md:justify-center gap-3 md:gap-8 px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] ${
+          open ? '' : 'opacity-0 translate-y-3 pointer-events-none'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => setStage('held')}
+          className="h-11 inline-flex items-center gap-2 bg-transparent border-0 px-1 text-[13px] text-[#c9c4ba] hover:text-[#f4f1ea] whitespace-nowrap cursor-pointer"
+        >
+          <ArrowLeft size={15} />
+          <span className="max-[359px]:sr-only">{versions.length > 1 ? 'Other copies' : 'Close the book'}</span>
+        </button>
+        <ResultActions key={chosen.id} item={chosen} desk={desk} look="buttons" />
+      </div>
+
+      <button
+        type="button"
+        onClick={putBack}
+        aria-label="Put the book back"
+        className={`peek-fade absolute top-[calc(0.4rem+env(safe-area-inset-top,0px))] right-3 w-11 h-11 grid place-items-center rounded-full bg-transparent border-0 text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer ${
+          away ? 'opacity-0' : ''
+        }`}
+      >
+        <X size={20} />
+      </button>
+    </div>
+  );
+};

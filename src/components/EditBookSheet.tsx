@@ -5,12 +5,15 @@ import { CLOTHS, STOCK_COVER, clothFrom, clothFromPicture } from '../cover';
 import { useDialogFocus } from '../dialog';
 import type { Cloth } from '../cover';
 import { BOOK_FILE_TYPES, MAX_UPLOAD_BYTES, errorText, fileKind, fileSizeLabel } from '../format';
+import { facetsOf, sameWords, tagsOf } from '../libraryList';
 import type { Book, Shelf } from '../types';
 import { Book3D } from './Book3D';
 import { CoverTrimmer } from './CoverTrimmer';
 
 interface EditBookSheetProps {
   book: Book;
+  /** The whole library, for the series and tags already in use. */
+  books: Book[];
   shelves: Shelf[];
   onClose: () => void;
   /** The server's copy of the book, after a change to it was saved. */
@@ -33,6 +36,9 @@ interface Draft {
   shelf_id: string;
   spine_color: string;
   spine_dark: string;
+  series: string;
+  series_no: string;
+  tags: string;
 }
 
 const draftOf = (book: Book): Draft => ({
@@ -44,17 +50,20 @@ const draftOf = (book: Book): Draft => ({
   edition_label: book.edition_label,
   shelf_id: book.shelf_id || '',
   spine_color: book.spine_color,
-  spine_dark: book.spine_dark
+  spine_dark: book.spine_dark,
+  series: book.series,
+  series_no: book.series_no,
+  tags: book.tags
 });
 
 const sameColour = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
-const label = 'font-mono-editorial text-[9px] tracking-[0.12em] uppercase text-[#6f6a62]';
+const label = 'font-mono-editorial text-[10px] tracking-[0.12em] uppercase text-[#6f6a62]';
 const field =
   'w-full min-w-0 bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 text-[13px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]';
 // The two below also dress <label>s that hold a hidden file or colour input, hence focus-within.
 const chip =
-  'relative inline-flex items-center gap-1 min-h-8 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/10 focus-within:border-[#e2729b] rounded-md px-2.5 font-mono-editorial text-[9.5px] text-[#c9c4ba] cursor-pointer';
+  'relative inline-flex items-center gap-1 min-h-8 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/10 focus-within:border-[#e2729b] rounded-md px-2.5 font-mono-editorial text-[10.5px] text-[#c9c4ba] cursor-pointer';
 const quietLink =
   'relative bg-transparent border-0 border-b border-[#f4f1ea]/20 hover:border-[#f4f1ea] focus-within:border-[#e2729b] p-0 pb-0.5 text-[12.5px] text-[#8f887d] hover:text-[#f4f1ea] no-underline cursor-pointer transition-colors';
 
@@ -68,6 +77,7 @@ const pickerValue = (colour: string) => (/^#[0-9a-f]{6}$/i.test(colour) ? colour
  */
 export const EditBookSheet: React.FC<EditBookSheetProps> = ({
   book,
+  books,
   shelves,
   onClose,
   onChanged,
@@ -144,6 +154,12 @@ export const EditBookSheet: React.FC<EditBookSheetProps> = ({
   const kind = fileKind(book);
   const hasFile = Boolean(book.epub_path);
   const busy = saving || storingFile || removing;
+
+  const inUse = facetsOf(books);
+  const ownTags = tagsOf(draft);
+  const otherTags = inUse
+    .filter(({ kind, value }) => kind === 'tag' && !ownTags.some((tag) => sameWords(tag, value)))
+    .slice(0, 12);
 
   const pickCloth = ([spine, dark]: Cloth) => {
     set({ spine_color: spine, spine_dark: dark });
@@ -283,7 +299,7 @@ export const EditBookSheet: React.FC<EditBookSheetProps> = ({
                 <button
                   type="button"
                   onClick={() => setSpineOut((v) => !v)}
-                  className="bg-transparent border-0 cursor-pointer font-mono-editorial text-[9.5px] tracking-[0.09em] uppercase text-[#6f6a62] hover:text-[#c9c4ba] py-1 px-2 transition-colors"
+                  className="bg-transparent border-0 cursor-pointer font-mono-editorial text-[10.5px] tracking-[0.09em] uppercase text-[#6f6a62] hover:text-[#c9c4ba] py-1 px-2 transition-colors"
                 >
                   {spineOut ? 'Show front cover ↻' : 'Inspect spine ↻'}
                 </button>
@@ -461,17 +477,75 @@ export const EditBookSheet: React.FC<EditBookSheetProps> = ({
                   ))}
                 </select>
               </label>
+              <div className="col-span-2 grid grid-cols-[minmax(0,1fr)_84px] gap-2">
+                <label className="flex flex-col gap-1 min-w-0">
+                  <span className={label}>Series</span>
+                  <input
+                    type="text"
+                    value={draft.series}
+                    onChange={(e) => set({ series: e.target.value })}
+                    maxLength={120}
+                    list="edit-series"
+                    placeholder="e.g. The Expanse"
+                    className={field}
+                  />
+                </label>
+                <label className="flex flex-col gap-1 min-w-0">
+                  <span className={label}>Book no.</span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={draft.series_no}
+                    onChange={(e) => set({ series_no: e.target.value })}
+                    maxLength={10}
+                    placeholder="1"
+                    className={field}
+                  />
+                </label>
+                <datalist id="edit-series">
+                  {inUse.filter(({ kind }) => kind === 'series').map(({ value }) => <option key={value} value={value} />)}
+                </datalist>
+              </div>
+              <div className="col-span-2 flex flex-col gap-1.5">
+                <label className="flex flex-col gap-1">
+                  <span className={label}>Tags · commas between them</span>
+                  <input
+                    type="text"
+                    value={draft.tags}
+                    onChange={(e) => set({ tags: e.target.value })}
+                    maxLength={800}
+                    placeholder="sci-fi, holiday"
+                    autoCapitalize="none"
+                    className={field}
+                  />
+                </label>
+                {otherTags.length > 0 && (
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {otherTags.map(({ value }) => (
+                      <button
+                        key={value}
+                        type="button"
+                        onClick={() => set({ tags: [...ownTags, value].join(', ') })}
+                        aria-label={`Add the tag ${value}`}
+                        className={chip}
+                      >
+                        + {value}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
 
             <div className="flex flex-col gap-2 pt-4 border-t border-[#f4f1ea]/10">
               <div className={label}>File</div>
               <div className="flex items-center gap-x-4 gap-y-2 flex-wrap">
-                <span className="font-mono-editorial text-[10px] tracking-[0.08em] uppercase text-[#c9c4ba]">
+                <span className="font-mono-editorial text-[11px] tracking-[0.08em] uppercase text-[#c9c4ba]">
                   {storingFile ? 'Storing the file…' : hasFile ? (fileSizeLabel(book) ?? kind) : 'No file yet'}
                 </span>
                 {hasFile && kind === 'EPUB' && (
                   <button type="button" onClick={() => onPreview(book)} className={quietLink}>
-                    Preview
+                    Read
                   </button>
                 )}
                 {hasFile && kind === 'PDF' && (
@@ -509,7 +583,7 @@ export const EditBookSheet: React.FC<EditBookSheetProps> = ({
                 onBlur={() => setConfirmRemove(false)}
                 disabled={busy}
                 title={hasFile ? 'Remove this book and its stored file from Folio' : 'Remove this book from Folio'}
-                className={`inline-flex items-center gap-1 min-h-10 bg-[#1e1d1b] hover:bg-[#262421] border rounded-lg px-3 font-mono-editorial text-[10px] cursor-pointer ${
+                className={`inline-flex items-center gap-1 min-h-10 bg-[#1e1d1b] hover:bg-[#262421] border rounded-lg px-3 font-mono-editorial text-[11px] cursor-pointer ${
                   confirmRemove ? 'border-[#f87171] text-[#f87171]' : 'border-[#f4f1ea]/10 text-[#c9c4ba]'
                 }`}
               >

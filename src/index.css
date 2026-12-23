@@ -39,7 +39,13 @@ html, body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   min-height: 100%;
-  overflow-x: hidden;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  /* Two quick taps on a button are two taps, not a zoom. Pinching still zooms. */
+  touch-action: manipulation;
+  /* clip rather than hidden: overflow-x: hidden on html+body turns body into a scroll
+     container and breaks position: sticky on the desktop sidebar and mobile header. */
+  overflow-x: clip;
   scrollbar-width: thin;
   scrollbar-color: rgba(244, 241, 234, 0.14) transparent;
 }
@@ -64,6 +70,15 @@ html, body {
   }
 }
 
+/* An iPhone or iPad zooms into any box whose text is smaller than 16px, and stays zoomed in. */
+@media (max-width: 767px), (hover: none) and (pointer: coarse) {
+  input:not([type='checkbox'], [type='radio'], [type='range']),
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
 .font-serif-editorial { font-family: var(--font-serif); }
 .font-mono-editorial { font-family: var(--font-mono); }
 
@@ -73,7 +88,7 @@ html, body {
 /* ══════════════════════════════════════════════════
    UNIFIED TRUE-3D CLOTHBOUND HARDCOVER BOOK
    Same spine geometry powers Journal, 3D Covers,
-   Spine Shelf bookcase, Dig Next, and Shelf Slip!
+   Spine Shelf bookcase, Dig Next, and Add a book!
 ══════════════════════════════════════════════════ */
 .book3d-scene {
   perspective: 1150px;
@@ -100,10 +115,10 @@ html, body {
   transform: rotateY(74deg) rotateX(-1deg) translateY(-2px) !important;
 }
 .book3d.pose-angled {
-  transform: rotateY(22deg) rotateX(-2deg);
+  transform: rotateY(var(--book-yaw, 22deg)) rotateX(-2deg) rotateZ(var(--book-tilt, 0deg));
 }
 .book3d-scene.interactive:hover .book3d.pose-angled {
-  transform: rotateY(6deg) rotateX(0deg) translateY(-6px);
+  transform: rotateY(6deg) rotateX(0deg) rotateZ(0deg) translateY(-6px);
 }
 .book3d.pose-resting {
   transform: rotateY(26deg) rotateX(-2deg);
@@ -146,17 +161,44 @@ html, body {
   pointer-events: none;
   transform-origin: 0% 100%;
   /* Spine sits at x=0, z=[-bd/2..+bd/2]. TranslateX(bd/2) then rotateY(90deg) aligns spine
-     pixel-for-pixel inside x=[0..bd] with book depth extending cleanly back into -Z. */
-  transform: translateX(calc(var(--bd) / 2)) rotateY(90deg);
+     pixel-for-pixel inside x=[0..bd] with book depth extending cleanly back into -Z.
+     --tilt leans the spine naturally on the shelf; --tilt-lift keeps the lower corner flush on the plank. */
+  transform: translateX(calc(var(--bd) / 2)) translateY(calc(var(--tilt-lift, 0px) * -1)) rotateZ(var(--tilt, 0deg)) rotateY(90deg);
   transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .book3d-shelf-slot:hover:not(.pulled) .book3d.pose-spine {
-  transform: translateX(calc(var(--bd) / 2)) translateY(-9px) rotateY(90deg);
+  transform: translateX(calc(var(--bd) / 2)) translateY(-9px) rotateZ(0deg) rotateY(90deg);
 }
 
 .book3d-shelf-slot.pulled .book3d.pose-spine {
-  transform: translateX(calc(var(--bd) / 2)) translateY(-10px) translateZ(20px) rotateY(64deg);
+  transform: translateX(calc(var(--bd) / 2)) translateY(-10px) translateZ(20px) rotateZ(0deg) rotateY(64deg);
+}
+
+/* Choosing several books: a chosen spine stands proud in a rosewood frame, the others step back. */
+.book3d-shelf-slot[data-chosen='false'] {
+  opacity: 0.55;
+}
+.book3d-shelf-slot[data-chosen='true'] .book3d.pose-spine,
+.book3d-shelf-slot[data-chosen='true']:hover:not(.pulled) .book3d.pose-spine {
+  transform: translateX(calc(var(--bd) / 2)) translateY(-14px) rotateZ(0deg) rotateY(90deg);
+}
+.book3d-shelf-slot[data-chosen='true']::after {
+  content: '';
+  position: absolute;
+  inset: -17px -3px 11px;
+  border: 2px solid var(--accent);
+  border-radius: 5px;
+  pointer-events: none;
+}
+
+/* A see-through rim on every face. Without it some graphics setups draw the tilted
+   edges as hard stair-steps, and the page block shows through the cover as pale dashes. */
+.book3d-front,
+.book3d-spine,
+.book3d-back,
+.book3d-top {
+  outline: 1px solid transparent;
 }
 
 /* Front Hardcover Face */
@@ -255,7 +297,8 @@ html, body {
 
 .book3d-spine-text {
   writing-mode: vertical-rl;
-  text-orientation: mixed;
+  /* Not mixed: that stands a curly apostrophe upright, with a gap around it. */
+  text-orientation: sideways;
   font-family: var(--font-serif);
   font-size: var(--spine-fs, 11px);
   font-weight: 500;
@@ -268,6 +311,62 @@ html, body {
   white-space: nowrap;
   margin: auto 0;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+
+/* ── A book that opens: the cover turns on its hinge, the first page lies flat behind it ── */
+.book3d-page {
+  position: absolute;
+  inset: 3px 5px 3px 0;
+  transform: translateZ(calc(var(--bd) / 2 - 1px));
+  background: linear-gradient(90deg, rgba(23, 22, 20, 0.2), rgba(23, 22, 20, 0.05) 3%, transparent 8%), var(--paper);
+  color: var(--paper-ink);
+  border-radius: 0 3px 3px 0;
+  overflow: hidden;
+}
+.book3d-lining {
+  position: absolute;
+  inset: 0;
+  transform-origin: left center;
+  transform: translateZ(calc(var(--bd) / 2)) rotateY(0deg) translateX(var(--bw)) rotateY(180deg);
+  transition: transform 0.85s cubic-bezier(0.45, 0.05, 0.25, 1);
+  backface-visibility: hidden;
+  border-radius: 5px 2px 2px 5px;
+  overflow: hidden;
+  background:
+    linear-gradient(270deg, rgba(0, 0, 0, 0.42), transparent 9%),
+    linear-gradient(150deg, var(--spine-col), var(--spine-dark));
+}
+.book3d.open .book3d-lining {
+  transform: translateZ(calc(var(--bd) / 2)) rotateY(-174deg) translateX(var(--bw)) rotateY(180deg);
+}
+.book3d-lining ~ .book3d-front {
+  transform-origin: left center;
+  transition: transform 0.85s cubic-bezier(0.45, 0.05, 0.25, 1);
+}
+.book3d.open .book3d-front {
+  transform: translateZ(calc(var(--bd) / 2)) rotateY(-174deg);
+}
+/* Exactly in the plane of the screen, so that the text on the page is drawn sharp. */
+.book3d.open.pose-angled {
+  transform: translateZ(calc(var(--bd) / -2 + 1px));
+}
+
+/* The popup that holds the book: it travels by its own transform, laid out at its opened size. */
+.peek-book {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  transition: transform 0.62s cubic-bezier(0.22, 0.9, 0.3, 1), opacity 0.3s ease;
+}
+/* As wide as the book itself, not as its shadow, so that the book lies exactly where it was put. */
+.peek-book .book3d-scene { perspective: var(--peek-depth); width: 100%; }
+.peek-book .book3d-shadow { transition: opacity 0.3s ease; }
+.peek-book.opened .book3d-shadow { opacity: 0; }
+.peek-fade { transition: opacity 0.28s ease, transform 0.42s cubic-bezier(0.22, 0.9, 0.3, 1); }
+
+@media (prefers-reduced-motion: reduce) {
+  .peek-book, .peek-fade, .peek-book .book3d, .book3d-lining, .book3d-lining ~ .book3d-front { transition: none; }
 }
 
 .book3d-back {
@@ -309,4 +408,31 @@ html, body {
   height: 14px;
   background: linear-gradient(180deg, #3b2d22 0%, #271d16 55%, #18110c 100%);
   box-shadow: 0 8px 18px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 244, 230, 0.14);
+}
+
+/* The checkout slip. It comes out of the bottom edge, grows a line per book, and is torn off when done. */
+.receipt-paper {
+  rotate: 1.2deg;
+  transform-origin: bottom right;
+}
+.receipt-line { display: grid; grid-template-rows: 1fr; }
+
+/* Choosing several books puts its own bar where the receipt lies. */
+body:has(.batch-bar) .receipt { display: none; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .receipt-paper { animation: receipt-print 0.42s cubic-bezier(0.2, 0.8, 0.2, 1); }
+  .receipt-line { animation: receipt-line 0.38s ease-out; }
+}
+.receipt-paper.receipt-tearing { animation: receipt-tear 0.36s ease-in forwards; }
+
+@keyframes receipt-print {
+  from { transform: translateY(56px); opacity: 0; }
+}
+@keyframes receipt-line {
+  from { grid-template-rows: 0fr; opacity: 0; }
+}
+@keyframes receipt-tear {
+  30% { transform: translateY(6px) rotate(-3deg); opacity: 1; }
+  to { transform: translateY(150px) rotate(7deg); opacity: 0; }
 }

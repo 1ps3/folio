@@ -163,20 +163,43 @@ function followPointer(onMove: (point: Point) => void): () => void {
 interface ShelfSpineProps {
   book: Book;
   pulled: boolean;
+  /** Organic lean in degrees on the shelf. */
+  tilt?: number;
+  /** Extra left spacing (px) so tilted spines never overlap their neighbor. */
+  marginLeft?: number;
+  /** Whether it is among the chosen books; undefined while nobody is choosing. */
+  chosen?: boolean;
+  /** Dragging makes no sense while the books stand in another order than on the shelf. */
+  fixed?: boolean;
   onClick: () => void;
 }
 
 /** A spine on the shelf that can be picked up. The spine itself is the unified Book3D. */
-export const ShelfSpine: React.FC<ShelfSpineProps> = ({ book, pulled, onClick }) => {
-  const { setNodeRef, listeners, isDragging, active } = useDraggable({ id: book.id });
+export const ShelfSpine: React.FC<ShelfSpineProps> = ({
+  book,
+  pulled,
+  tilt = 0,
+  marginLeft = 0,
+  chosen,
+  fixed,
+  onClick
+}) => {
+  const { setNodeRef, listeners, isDragging, active } = useDraggable({ id: book.id, disabled: fixed });
   return (
     <SpineBook
       book={book}
       pulled={pulled}
+      tilt={chosen !== undefined ? 0 : tilt}
       onClick={onClick}
-      slotProps={{ ref: setNodeRef, 'data-book-id': book.id, ...listeners }}
+      slotProps={{
+        ref: setNodeRef,
+        'data-book-id': book.id,
+        ...(chosen !== undefined && { 'data-chosen': String(chosen), 'aria-pressed': chosen }),
+        ...listeners
+      }}
       slotStyle={{
         ...SPINE_STYLE,
+        ...(marginLeft > 0 ? { marginLeft: pulled ? Math.max(marginLeft, 2) : marginLeft } : {}),
         opacity: isDragging ? 0.35 : undefined,
         // Spines the pointer passes over must not rise as if hovered.
         pointerEvents: active ? 'none' : undefined
@@ -185,10 +208,10 @@ export const ShelfSpine: React.FC<ShelfSpineProps> = ({ book, pulled, onClick })
   );
 };
 
-type SpineBookProps = ShelfSpineProps &
+type SpineBookProps = Omit<ShelfSpineProps, 'chosen' | 'fixed' | 'marginLeft'> &
   Pick<React.ComponentProps<typeof Book3D>, 'slotProps' | 'slotStyle'>;
 
-const SpineBook: React.FC<SpineBookProps> = ({ book, ...rest }) => (
+const SpineBook: React.FC<SpineBookProps> = ({ book, tilt, ...rest }) => (
   <Book3D
     title={book.title}
     coverUrl={book.cover_url}
@@ -197,6 +220,7 @@ const SpineBook: React.FC<SpineBookProps> = ({ book, ...rest }) => (
     pages={book.pages}
     size="shelf"
     pose="spine"
+    tilt={tilt}
     {...rest}
   />
 );

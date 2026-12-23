@@ -96,9 +96,45 @@ db.exec(`
     value TEXT NOT NULL
   );
 
+  -- To be read: books saved from a search, not on a shelf yet.
+  CREATE TABLE IF NOT EXISTS tbr (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    author TEXT NOT NULL,
+    year TEXT NOT NULL DEFAULT '',
+    isbn TEXT NOT NULL DEFAULT '',
+    pages INTEGER NOT NULL DEFAULT 320,
+    cover_url TEXT NOT NULL DEFAULT '',
+    download_url TEXT NOT NULL DEFAULT '',
+    format TEXT NOT NULL DEFAULT '',
+    source_id TEXT NOT NULL DEFAULT '',
+    source_name TEXT NOT NULL DEFAULT '',
+    spine_color TEXT NOT NULL DEFAULT '',
+    spine_dark TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
   CREATE INDEX IF NOT EXISTS idx_books_shelf_slot ON books (shelf_id, slot_index);
   CREATE INDEX IF NOT EXISTS idx_queue_jobs_created ON queue_jobs (created_at);
 `);
+
+// Columns that came after the first release, added to a library that lacks them.
+const LATER_BOOK_COLUMNS = {
+  series: "TEXT NOT NULL DEFAULT ''",
+  // Text, because a series can have a book 2.5.
+  series_no: "TEXT NOT NULL DEFAULT ''",
+  // Comma-separated, as cleanTags() in app.mjs writes them.
+  tags: "TEXT NOT NULL DEFAULT ''",
+  // Where the reader was left: a chapter, and the first paragraph on screen.
+  read_chapter: 'INTEGER NOT NULL DEFAULT 0',
+  read_block: 'INTEGER NOT NULL DEFAULT 0'
+};
+{
+  const present = new Set(db.prepare('PRAGMA table_info(books)').all().map(({ name }) => name));
+  for (const [name, type] of Object.entries(LATER_BOOK_COLUMNS)) {
+    if (!present.has(name)) db.exec(`ALTER TABLE books ADD COLUMN ${name} ${type}`);
+  }
+}
 
 /** Runs fn inside a transaction; rolls back if it throws. */
 export function transaction(fn) {
@@ -214,49 +250,49 @@ function seedIfEmpty() {
     const seedBooks = [
       [
         'bk-montecristo', 'The Count of Monte Cristo', 'Alexandre Dumas', '1844', '9780140449266', 1276,
-        'study-wall-a', 0, '/covers/montecristo.jpg', '#7d1d1c', '#430d0c', '', 3250585,
+        'study-wall-a', 0, '/covers/montecristo.jpg', '#7d1d1c', '#430d0c', '', 0,
         'Standard Ebooks', 'Found a battered cloth copy in a secondhand shop. Still the greatest revenge story ever written.',
-        'sent', 64, '1844 · Hardcover', 'No. 0042'
+        'none', 64, '1844 · Hardcover', 'No. 0042'
       ],
       [
         'bk-gatsby', 'The Great Gatsby', 'F. Scott Fitzgerald', '1925', '9780743273565', 218,
-        'study-wall-a', 1, '/covers/gatsby.jpg', '#114b70', '#092a40', '', 1468006,
+        'study-wall-a', 1, '/covers/gatsby.jpg', '#114b70', '#092a40', '', 0,
         'Standard Ebooks', 'Read on a rainy night flight; kept the cloth hardcover on the top shelf ever since.',
-        'sent', 100, '1925 · Cloth', 'No. 0014'
+        'none', 100, '1925 · Cloth', 'No. 0014'
       ],
       [
         'bk-dracula', 'Dracula', 'Bram Stoker', '1897', '9780141439846', 418,
-        'living-oak', 0, '/covers/dracula.jpg', '#2b3d4a', '#17222b', '', 1677721,
+        'living-oak', 0, '/covers/dracula.jpg', '#2b3d4a', '#17222b', '', 0,
         'Standard Ebooks', 'Started it during an October thunderstorm—the diary entries feel tailor-made for E-Ink.',
-        'sent', 82, '1897 · Paperback', 'No. 0051'
+        'none', 82, '1897 · Paperback', 'No. 0051'
       ],
       [
         'bk-dalloway', 'Mrs. Dalloway', 'Virginia Woolf', '1925', '9780156628709', 194,
-        'study-wall-a', 2, '/covers/dalloway.jpg', '#6d5f50', '#3f362d', '', 943718,
+        'study-wall-a', 2, '/covers/dalloway.jpg', '#6d5f50', '#3f362d', '', 0,
         'Project Gutenberg', 'One single June day in London—unhurried, luminous, and impossibly modern.',
-        'ready', 12, '1925 · Trade PB', 'No. 0063'
+        'none', 12, '1925 · Trade PB', 'No. 0063'
       ],
       [
         'bk-mobydick', 'Moby Dick', 'Herman Melville', '1851', '9780142437247', 635,
-        'living-oak', 1, '/covers/mobydick.jpg', '#4d4c36', '#2b2a1c', '', 2936012,
+        'living-oak', 1, '/covers/mobydick.jpg', '#4d4c36', '#2b2a1c', '', 0,
         'Project Gutenberg', 'Half encyclopedic whale treatise, half fever dream. Saved for a long winter weekend.',
-        'ready', 38, '1851 · Hardcover', 'No. 0077'
+        'none', 38, '1851 · Hardcover', 'No. 0077'
       ],
       [
         'bk-doriangray', 'The Picture of Dorian Gray', 'Oscar Wilde', '1890', '9780141439570', 254,
-        'bedside', 0, '/covers/doriangray.jpg', '#4e3932', '#2b1e1a', '', 1153433,
+        'bedside', 0, '/covers/doriangray.jpg', '#4e3932', '#2b1e1a', '', 0,
         'Standard Ebooks', 'Every second sentence is underlined on my Kindle—pure velvet venom.',
-        'sent', 100, '1890 · Edition', 'No. 0089'
+        'none', 100, '1890 · Edition', 'No. 0089'
       ],
       [
         'bk-pride', 'Pride and Prejudice', 'Jane Austen', '1813', '9780141439518', 432,
-        'living-oak', 2, '/covers/pride.jpg', '#5a4b38', '#332a1f', '', 1572864,
+        'living-oak', 2, '/covers/pride.jpg', '#5a4b38', '#332a1f', '', 0,
         'Standard Ebooks', 'Sharpest social comedy ever printed—still reads effortlessly two centuries later.',
-        'ready', 0, '1813 · Cloth', 'No. 0095'
+        'none', 0, '1813 · Cloth', 'No. 0095'
       ],
       [
         'bk-wuthering', 'Wuthering Heights', 'Emily Brontë', '1847', '9780141439556', 416,
-        'study-wall-a', 3, '/covers/wuthering.jpg', '#314a37', '#1c2c20', '', 1363148,
+        'study-wall-a', 3, '/covers/wuthering.jpg', '#314a37', '#1c2c20', '', 0,
         'OpenLibrary / IA', 'Bleak Yorkshire moors, relentless obsession, and prose that hits like cold wind.',
         'none', 0, '1847 · Paperback', 'No. 0104'
       ]
@@ -475,8 +511,9 @@ export function insertBook(fields) {
     INSERT INTO books (
       id, title, author, year, isbn, pages, shelf_id, slot_index,
       cover_url, spine_color, spine_dark, epub_path, file_size_bytes,
-      source_name, marginalia, kindle_status, reading_progress, edition_label, catalog_no
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      source_name, marginalia, kindle_status, reading_progress, edition_label, catalog_no,
+      series, series_no, tags
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
     fields.title,
@@ -496,7 +533,10 @@ export function insertBook(fields) {
     fields.kindle_status || 'none',
     fields.reading_progress || 0,
     fields.edition_label || 'Hardcover',
-    nextCatalogNo()
+    nextCatalogNo(),
+    fields.series || '',
+    fields.series_no || '',
+    fields.tags || ''
   );
   return id;
 }
@@ -556,6 +596,13 @@ export function runStartupMaintenance() {
     const rehome = db.prepare('UPDATE books SET shelf_id = ?, slot_index = ? WHERE id = ?');
     for (const { id } of strays) rehome.run(home, slot++, id);
   });
+
+  // Older builds seeded sample books with a file size and a Kindle status but
+  // no file. A book without a file has neither.
+  db.prepare(`
+    UPDATE books SET kindle_status = 'none', file_size_bytes = 0
+    WHERE epub_path = '' AND (kindle_status <> 'none' OR file_size_bytes <> 0)
+  `).run();
 
   // Jobs that were mid-flight when the server stopped can never finish.
   db.prepare(`

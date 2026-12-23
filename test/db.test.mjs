@@ -111,6 +111,10 @@ createOldLibrary(dataDir, (old) => {
   book.run('bk-7', 'Seven', 'A', 'attic', 0, 'C:\\gone\\missing.epub', 'No. 0012', '2026-03-07 10:00:00');
   book.run('bk-8', 'Eight', 'A', 'a-shelf-deleted-long-ago', 1, '', 'Shelf 3', '2026-03-08 10:00:00');
 
+  // Earlier builds gave sample books these without any file behind them.
+  old.exec("UPDATE books SET kindle_status = 'sent', file_size_bytes = 5000 WHERE id IN ('bk-1', 'bk-2')");
+  old.exec("UPDATE books SET kindle_status = 'ready', file_size_bytes = 5000 WHERE id = 'bk-3'");
+
   const job = old.prepare('INSERT INTO queue_jobs (id, title, author, source_name, status, progress, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
   for (let i = 0; i < 250; i++) {
     job.run(`job-old-${String(i).padStart(3, '0')}`, `Old ${i}`, 'A', 'Standard Ebooks', 'ready', 100, `2026-04-01 ${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}:00`);
@@ -170,6 +174,16 @@ describe('a library created by the first release', () => {
     assert.equal(byId['bk-6'], 'bk-6.epub', 'a path from inside the container');
     assert.equal(byId['bk-7'], '', 'a file that no longer exists');
     assert.equal(server.resolveBookFile(server.getBookRow('bk-1')), path.join(epubDir, 'bk-1.epub'));
+  });
+
+  test('only a book with a file keeps its file size and Kindle status', () => {
+    const state = (id) => {
+      const book = server.getBookRow(id);
+      return [book.kindle_status, book.file_size_bytes];
+    };
+    assert.deepEqual(state('bk-1'), ['sent', 5000]);
+    assert.deepEqual(state('bk-2'), ['none', 0]);
+    assert.deepEqual(state('bk-3'), ['none', 0]);
   });
 
   test('built-in sources are brought up to date and custom ones left alone', () => {

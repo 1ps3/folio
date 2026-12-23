@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { CheckCircle, PlugsConnected, Plus, Trash } from '@phosphor-icons/react';
+import { CheckCircle, PaperPlaneTilt, PlugsConnected, Plus, Trash } from '@phosphor-icons/react';
 import { api } from '../api';
 import { errorText } from '../format';
 import type { AppSettings, DirectoryKind, DirectorySource } from '../types';
@@ -59,6 +59,8 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
   const editSettings = (patch: Partial<AppSettings>) => setSettingsDraft((draft) => ({ ...draft, ...patch }));
   const [savingSettings, setSavingSettings] = useState(false);
   const [addingDirectory, setAddingDirectory] = useState(false);
+  const [testingKindle, setTestingKindle] = useState(false);
+  const [kindleTest, setKindleTest] = useState<{ ok: boolean; message: string } | null>(null);
 
   const handleAddDirectory = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -148,12 +150,35 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
     }
   };
 
+  const hasUnsaved = (Object.keys(settingsDraft) as Array<keyof AppSettings>).some(
+    (key) => settingsDraft[key] !== settings[key]
+  );
+
+  /** The test uses what is saved, so anything typed is saved first. */
+  const handleTestKindle = async () => {
+    if (testingKindle || savingSettings) return;
+    setTestingKindle(true);
+    setKindleTest(null);
+    try {
+      if (hasUnsaved) {
+        await onSaveSettings(formSettings);
+        setSettingsDraft({});
+      }
+      const { message } = await api.testKindle();
+      setKindleTest({ ok: true, message });
+    } catch (err) {
+      setKindleTest({ ok: false, message: errorText(err, 'The test could not be sent') });
+    } finally {
+      setTestingKindle(false);
+    }
+  };
+
   return (
     <section className="flex flex-col gap-9">
       {/* Section 1: Searchable Directories */}
       <div>
         <div className="pb-4 border-b border-[#f4f1ea]/10 mb-5">
-          <div className="font-mono-editorial text-[9px] tracking-[0.14em] text-[#e2729b] uppercase mb-0.5">
+          <div className="font-mono-editorial text-[10px] tracking-[0.14em] text-[#e2729b] uppercase mb-0.5">
             MULTI-SOURCE SEARCH ENGINE
           </div>
           <h2 className="text-[28px] sm:text-[34px] font-bold tracking-[-0.04em] leading-none m-0">
@@ -176,16 +201,16 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="font-medium text-[14px] text-[#f4f1ea]">{dir.name}</span>
-                    <span className="font-mono-editorial text-[9px] uppercase tracking-[0.08em] px-2 py-0.5 rounded-full bg-[#1e1d1b] text-[#e2729b]">
+                    <span className="font-mono-editorial text-[10px] uppercase tracking-[0.08em] px-2 py-0.5 rounded-full bg-[#1e1d1b] text-[#e2729b]">
                       {dir.kind.replace('_', ' ')}
                     </span>
                   </div>
-                  <div className="font-mono-editorial text-[10px] text-[#6f6a62] truncate mt-0.5">
+                  <div className="font-mono-editorial text-[11px] text-[#6f6a62] truncate mt-0.5">
                     {dir.url || 'Built-in endpoint'}
                   </div>
                   {tr && (
                     <div
-                      className={`font-mono-editorial text-[10px] mt-1 ${
+                      className={`font-mono-editorial text-[11px] mt-1 ${
                         tr.ok ? 'text-[#86efac]' : 'text-[#f87171]'
                       }`}
                     >
@@ -200,7 +225,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                     type="button"
                     onClick={() => handleTest(dir)}
                     disabled={testingId === dir.id}
-                    className="inline-flex items-center gap-1.5 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/12 rounded-md px-2.5 py-1.5 font-mono-editorial text-[10px] text-[#c9c4ba] cursor-pointer"
+                    className="inline-flex items-center gap-1.5 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/12 rounded-md px-2.5 py-1.5 font-mono-editorial text-[11px] text-[#c9c4ba] cursor-pointer"
                   >
                     <PlugsConnected size={12} />
                     {testingId === dir.id ? 'Testing…' : 'Test'}
@@ -210,7 +235,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                     type="button"
                     onClick={() => handleToggle(dir)}
                     aria-pressed={Boolean(dir.enabled)}
-                    className={`font-mono-editorial text-[10px] px-2.5 py-1.5 rounded-md border cursor-pointer ${
+                    className={`font-mono-editorial text-[11px] px-2.5 py-1.5 rounded-md border cursor-pointer ${
                       dir.enabled
                         ? 'bg-[#e2729b]/15 border-[#e2729b] text-[#f4f1ea]'
                         : 'bg-transparent border-[#f4f1ea]/15 text-[#6f6a62]'
@@ -239,7 +264,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
         {/* Add Custom Directory Form */}
         <div className="bg-[#12110f] border border-[#f4f1ea]/10 rounded-xl p-4 sm:p-5">
           <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
-            <span className="font-mono-editorial text-[10px] tracking-[0.12em] uppercase text-[#e2729b]">
+            <span className="font-mono-editorial text-[11px] tracking-[0.12em] uppercase text-[#e2729b]">
               + Add Another Directory
             </span>
             <div className="flex gap-1.5 flex-wrap">
@@ -248,7 +273,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                   key={p.name}
                   type="button"
                   onClick={() => applyPreset(p)}
-                  className="bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/10 rounded-full px-2.5 py-0.5 font-mono-editorial text-[9px] text-[#c9c4ba] cursor-pointer"
+                  className="bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/10 rounded-full px-2.5 py-0.5 font-mono-editorial text-[10px] text-[#c9c4ba] cursor-pointer"
                 >
                   {p.name}
                 </button>
@@ -349,7 +374,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
       {/* Section 2: Kindle & Home Server Delivery */}
       <div>
         <div className="pb-4 border-b border-[#f4f1ea]/10 mb-5">
-          <div className="font-mono-editorial text-[9px] tracking-[0.14em] text-[#e2729b] uppercase mb-0.5">
+          <div className="font-mono-editorial text-[10px] tracking-[0.14em] text-[#e2729b] uppercase mb-0.5">
             DELIVERY PIPELINE
           </div>
           <h3 className="font-serif-editorial italic font-normal text-[24px] text-[#f4f1ea] m-0">
@@ -359,7 +384,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
 
         <form onSubmit={handleSaveDelivery} className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
           <div>
-            <label htmlFor="settings-kindleEmail" className="block font-mono-editorial text-[9.5px] uppercase tracking-[0.08em] text-[#8f887d] mb-1">
+            <label htmlFor="settings-kindleEmail" className="block font-mono-editorial text-[10.5px] uppercase tracking-[0.08em] text-[#8f887d] mb-1">
               Kindle Email (@kindle.com)
             </label>
             <input
@@ -373,7 +398,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
           </div>
 
           <div>
-            <label htmlFor="settings-cwaIngestDir" className="block font-mono-editorial text-[9.5px] uppercase tracking-[0.08em] text-[#8f887d] mb-1">
+            <label htmlFor="settings-cwaIngestDir" className="block font-mono-editorial text-[10.5px] uppercase tracking-[0.08em] text-[#8f887d] mb-1">
               Calibre-Web-Automated Ingest Folder
             </label>
             <input
@@ -387,7 +412,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
           </div>
 
           <div>
-            <label htmlFor="settings-smtpHost" className="block font-mono-editorial text-[9.5px] uppercase tracking-[0.08em] text-[#8f887d] mb-1">
+            <label htmlFor="settings-smtpHost" className="block font-mono-editorial text-[10.5px] uppercase tracking-[0.08em] text-[#8f887d] mb-1">
               SMTP Host (Direct Send-to-Kindle)
             </label>
             <input
@@ -401,7 +426,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
           </div>
 
           <div>
-            <label htmlFor="settings-smtpPort" className="block font-mono-editorial text-[9.5px] uppercase tracking-[0.08em] text-[#8f887d] mb-1">
+            <label htmlFor="settings-smtpPort" className="block font-mono-editorial text-[10.5px] uppercase tracking-[0.08em] text-[#8f887d] mb-1">
               SMTP Port
             </label>
             <input
@@ -416,7 +441,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
           </div>
 
           <div>
-            <label htmlFor="settings-smtpUser" className="block font-mono-editorial text-[9.5px] uppercase tracking-[0.08em] text-[#8f887d] mb-1">
+            <label htmlFor="settings-smtpUser" className="block font-mono-editorial text-[10.5px] uppercase tracking-[0.08em] text-[#8f887d] mb-1">
               SMTP Username / Approved Sender Email
             </label>
             <input
@@ -436,7 +461,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
           </div>
 
           <div>
-            <label htmlFor="settings-smtpPass" className="block font-mono-editorial text-[9.5px] uppercase tracking-[0.08em] text-[#8f887d] mb-1">
+            <label htmlFor="settings-smtpPass" className="block font-mono-editorial text-[10.5px] uppercase tracking-[0.08em] text-[#8f887d] mb-1">
               SMTP App Password
             </label>
             <input
@@ -461,15 +486,38 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
               Auto-email fetched EPUBs directly to Kindle
             </label>
 
-            <button
-              type="submit"
-              disabled={savingSettings}
-              className="inline-flex items-center gap-1.5 bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12.5px] font-medium px-4 py-2 rounded-lg border-0 cursor-pointer"
-            >
-              <CheckCircle size={15} />
-              {savingSettings ? 'Saving…' : 'Save Delivery Settings'}
-            </button>
+            <div className="flex items-center gap-2 flex-wrap ml-auto">
+              <button
+                type="button"
+                onClick={handleTestKindle}
+                disabled={testingKindle || savingSettings}
+                className="inline-flex items-center gap-1.5 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/15 text-[#f4f1ea] text-[12.5px] font-medium px-4 py-2 rounded-lg cursor-pointer disabled:opacity-60"
+              >
+                <PaperPlaneTilt size={15} />
+                {testingKindle ? 'Sending…' : hasUnsaved ? 'Save & send a test' : 'Send a test to my Kindle'}
+              </button>
+              <button
+                type="submit"
+                disabled={savingSettings || testingKindle}
+                className="inline-flex items-center gap-1.5 bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12.5px] font-medium px-4 py-2 rounded-lg border-0 cursor-pointer"
+              >
+                <CheckCircle size={15} />
+                {savingSettings ? 'Saving…' : 'Save Delivery Settings'}
+              </button>
+            </div>
           </div>
+
+          {kindleTest && (
+            <p
+              role={kindleTest.ok ? undefined : 'alert'}
+              className={`sm:col-span-2 m-0 text-[13px] leading-relaxed break-words ${
+                kindleTest.ok ? 'text-[#86efac]' : 'text-[#f87171]'
+              }`}
+            >
+              {kindleTest.ok ? '✓ ' : '✕ '}
+              {kindleTest.message}
+            </p>
+          )}
         </form>
       </div>
     </section>

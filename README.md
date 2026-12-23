@@ -2,13 +2,38 @@
 
 A personal book library, virtual home bookshelf mirror, multi-directory EPUB discovery portal, and Send-to-Kindle app built for home servers, tablets, and phones (installable PWA).
 
+![The folio journal — editorial book spread with 3D clothbound cover and inline marginalia](docs/screenshots/journal.png)
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/screenshots/library-spines.png" alt="Virtual Spine Shelf bookcase with pulled volume and focal 3D inspector" />
+      <br /><sub><strong>Spine Shelf</strong> — virtual walnut bookcase with drag-and-drop shelf ordering</sub>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/library-covers.png" alt="3D Covers library grid view" />
+      <br /><sub><strong>3D Covers</strong> — filter by room, series, tags, or Kindle sync status</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/screenshots/dig.png" alt="Dig next multi-directory EPUB search and Kindle acquisition ledger" />
+      <br /><sub><strong>Dig next</strong> — parallel search across public directories, custom OPDS, and local folders</sub>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/book-peek.png" alt="Look inside a book's opening pages before fetching" />
+      <br /><sub><strong>Look inside</strong> — open a copy to read its first pages before downloading</sub>
+    </td>
+  </tr>
+</table>
+
 ## Install
 
 Folio is one small web server that keeps everything in one folder. Install it on a machine that stays on, then open it from any phone, tablet or computer on your network.
 
 ### With Docker (recommended for a home server)
 
-Needs `git` and Docker with the Compose plugin (`docker compose version` prints a version number). The repository is private, so the server has to sign in to GitHub once before it can clone: `gh auth login` with the GitHub CLI, or a read-only deploy key added to the repository.
+Needs `git` and Docker with the Compose plugin (`docker compose version` prints a version number).
 
 ```bash
 git clone https://github.com/1ps3/folio.git
@@ -127,7 +152,7 @@ Several entries are separated by commas. List only your proxy: whoever connects 
 ### Sending to a Kindle
 
 * **By email:** fill in the Kindle address and the SMTP details of a mail account under **Directories** (or in `.env`). Amazon's side is under *Manage Your Content and Devices → Preferences → Personal Document Settings*: that page shows the Kindle's own `@kindle.com` address, and the address Folio sends from has to be on its *Approved Personal Document E-mail List*. Amazon accepts files up to 50 MB. With a Gmail account the SMTP details are `smtp.gmail.com`, port `587`, your address, and an app password rather than your usual one.
-* **Without email:** Folio copies the file into Calibre-Web-Automated's ingest folder and CWA takes it from there.
+* **Without email:** with the Docker setup, or an ingest folder set under **Directories**, Folio copies the file into Calibre-Web-Automated's ingest folder and CWA takes it from there. With neither, **Send to Kindle** says that it is not set up yet.
 
 Every book Folio fetches is also copied into that ingest folder, so it shows up in Calibre-Web-Automated as well.
 
@@ -141,19 +166,26 @@ Cover art in search results is fetched by the Folio server rather than by your p
 
 ### Adding books
 
+The **Add** page scans, looks up or uploads one book after another. The barcode button in **Dig next** opens the same form.
+
 * **By ISBN:** type the number, or press **Scan** and point the camera at the barcode on the back cover. The barcode is read on your device, and no picture leaves it. Browsers give a page the live camera only over HTTPS or on `localhost`, so on a plain `http://` address the scanner asks for a photo of the barcode instead. That works everywhere.
 * **By file:** upload an EPUB or PDF, or fetch one under **Dig next**, which also lists the files in the server's `watch/` folder. What an EPUB says about itself (title, author, year, ISBN, cover) fills in whatever you leave blank.
 * **A file goes to the book it belongs to.** When a book already stands on a shelf without a file (one you added by ISBN, say) and a file for it arrives, Folio attaches the file to that book instead of shelving a second copy. The two match when they share an ISBN, or a title and an author. The book keeps its shelf, its note and its cover. A blank year or ISBN is filled in, and a stand-in cover gives way to the real one.
+* **The receipt.** Every download and every uploaded file adds a line to a small receipt in the corner. From there you can watch the progress, try a failed download again, and send everything on it to your Kindle at once. **Done** puts it away; the books stay on your shelf.
+* **TBR** (to be read): **+ TBR** on a search result saves it without downloading it. The list is beside the search in **Dig next**.
+* **Look inside first.** Click a book in **Dig next** to pick it up: you see what it is about and every copy your sources have, the best one first. Choose a copy and the book opens on its first pages. Folio reads only the part it needs and keeps nothing until you press **Get this copy**. PDFs cannot be looked into. The results can be shown as a grid or as a list.
 
-### Editing, previewing and arranging
+### Reading, editing and arranging
 
 * **Edit details** (in the journal, and under a pulled book in the library) changes the title, author, year, ISBN, page count, edition and shelf, picks the cloth of the spine, and replaces the cover with a picture from your device, which you first trim to the shape of a book. It is also where a book gets its file, or a new one.
-* **Preview** opens an EPUB chapter by chapter as plain text, without the book's pictures or styling. A PDF opens in the browser's own reader.
+* **Read** opens an EPUB in Folio: chapter by chapter, with a text size and a light or dark page of your choice. It opens where you left off, on any device. It shows the text without the book's pictures.
+* **Select** in the library sends, moves or removes several books at once. **Series** and **tags** are set under *Edit details* and become filters above the shelves.
+* **PDF:** a PDF opens in the browser's own reader.
 * **Drag a spine** on the Spine Shelf to move it. With a mouse, just drag; on a touch screen, hold the spine for a moment first. Under *All rooms* a book can be dropped onto another shelf. The `← Left` / `Right →` buttons and the *Move to* list do the same without dragging.
 
 ### Offline and the home screen
 
-Folio can be installed to the home screen of a phone or tablet. Over HTTPS (or on `localhost`) it also opens when the server is out of reach: after one visit while connected, the app, your shelves and the 300 covers you saw most recently are kept on the device, and Folio marks them **Offline · saved copy**. The saved copy is for looking. Adding, editing, previewing, fetching and sending need the server, and Folio reads the shelves again as soon as the server answers. Over plain `http://` on a network address browsers allow none of this, and Folio needs the server every time, as before.
+Folio can be installed to the home screen of a phone or tablet. Over HTTPS (or on `localhost`) it also opens when the server is out of reach: after one visit while connected, the app, your shelves and the 300 covers you saw most recently are kept on the device, and Folio marks them **Offline · saved copy**. The saved copy is for looking. Adding, editing, reading, fetching and sending need the server, and Folio reads the shelves again as soon as the server answers. Over plain `http://` on a network address browsers allow none of this, and Folio needs the server every time, as before.
 
 With sign-in on, the saved shelves and covers are erased from a device as soon as the server asks it to sign in again.
 

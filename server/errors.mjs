@@ -4,8 +4,10 @@
  * generic 500.
  */
 export class UserError extends Error {
-  constructor(message, statusCode = 400) {
+  /** `details` are sent beside the message, for a page that can do more than show it. */
+  constructor(message, statusCode = 400, details = undefined) {
     super(message);
+    this.details = details;
     this.name = 'UserError';
     this.statusCode = statusCode;
   }

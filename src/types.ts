@@ -30,6 +30,11 @@ export interface Book {
   reading_progress: number;
   edition_label: string;
   catalog_no: string;
+  series: string;
+  /** Its number in the series, as text: there are books 2.5. */
+  series_no: string;
+  /** Comma-separated. tagsOf() in libraryList.ts takes them apart. */
+  tags: string;
   created_at: string;
   /** Only in the answer to an upload: true when the file went to a book that was already shelved. */
   filled_existing?: boolean;
@@ -46,6 +51,14 @@ export interface BookPreview {
   description: string;
   hasCover: boolean;
   chapters: Array<{ index: number; title: string }>;
+  /** Where the reader was left. Missing until the server knows about places. */
+  place?: ReadingPlace;
+}
+
+/** A chapter, and the first paragraph on screen in it. */
+export interface ReadingPlace {
+  chapter: number;
+  block: number;
 }
 
 /** One chapter of an EPUB as plain text. The book's own markup never reaches the page. */
@@ -53,7 +66,12 @@ export interface PreviewChapter {
   index: number;
   title: string;
   chapterCount: number;
-  blocks: Array<{ type: 'heading' | 'paragraph' | 'quote' | 'break'; text: string }>;
+  blocks: Array<{
+    type: 'heading' | 'paragraph' | 'quote' | 'break';
+    text: string;
+    /** Stretches of `text` set in italics, as [start, end]. */
+    italic?: Array<[number, number]>;
+  }>;
   /** True when a very long chapter was cut short. */
   truncated: boolean;
 }
@@ -96,7 +114,35 @@ export interface SearchResult {
   sourceKind: DirectoryKind;
   spineColor: string;
   spineDark: string;
+  /** What the book is about; '' when the source does not say. */
   summary: string;
+  /** Something about this copy of it. */
+  note: string;
+  /** A two- or three-letter code; '' when the source does not say. */
+  language: string;
+}
+
+/** A look into a book that has not been fetched. */
+export interface BookPeek {
+  title: string;
+  author: string;
+  language: string;
+  publisher: string;
+  year: string;
+  description: string;
+  /** The whole file's, in bytes. */
+  size: number;
+  /** The chapter that the pages were taken from. */
+  from: string;
+  blocks: PreviewChapter['blocks'];
+}
+
+/** What is needed to show a book from a search and to fetch it. */
+export type WantedBook = Omit<SearchResult, 'sourceKind' | 'summary' | 'note' | 'language'>;
+
+/** A book saved to be read later. */
+export interface TbrItem extends WantedBook {
+  created_at: string;
 }
 
 export interface SearchSourceStatus {
@@ -145,5 +191,5 @@ export interface HealthInfo {
 /** What the server sends in place of a stored password or API key. */
 export const SECRET_MASK = '••••••••';
 
-export const VIEW_IDS = ['journal', 'library', 'dig', 'slip', 'directories'] as const;
+export const VIEW_IDS = ['journal', 'library', 'dig', 'tbr', 'add', 'directories'] as const;
 export type ViewId = (typeof VIEW_IDS)[number];

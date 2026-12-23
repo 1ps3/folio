@@ -1,37 +1,69 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Barcode, Plus, SlidersHorizontal } from '@phosphor-icons/react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Barcode, ListBullets, Plus, SlidersHorizontal, SquaresFour } from '@phosphor-icons/react';
 import { api } from '../api';
 import { Book3D } from '../components/Book3D';
+import { BookPeek } from '../components/BookPeek';
+import { DigTabs } from '../components/DigTabs';
+import { downloadShare } from '../components/DownloadBar';
+import { ResultActions, liveVersion } from '../components/ResultActions';
+import type { Desk } from '../components/ResultActions';
+import { groupEditions } from '../editions';
+import type { Edition } from '../editions';
 import { errorText } from '../format';
-import type { DirectorySource, QueueJob, SearchResult, SearchSourceStatus } from '../types';
+import type { DirectorySource, SearchResult, SearchSourceStatus } from '../types';
 
 interface DigViewProps {
+  /** What to search for on arrival; blank opens on the general listing. */
+  initialQuery: string;
+  /** Hears of every search, so that coming back from the TBR list repeats the last one. */
+  onSearched: (query: string) => void;
+  onOpenTab: (view: 'dig' | 'tbr') => void;
+  desk: Desk;
   directories: DirectorySource[];
-  queue: QueueJob[];
-  /** Resolves to true once the request is in the queue. */
-  onAcquire: (item: SearchResult) => Promise<boolean>;
   onOpenDirectories: () => void;
   onOpenScanner: () => void;
 }
 
-/** Folio downloads http(s) links and copies local files; anything else is shelved as a catalog record. */
-const isFetchable = (item: SearchResult) => /^(https?|local):/i.test(item.downloadUrl);
 const formatWord = (format: string) => (/pdf/i.test(format) ? 'PDF' : 'EPUB');
 
+const RESULTS_SHOWN = 24;
+const titleButton =
+  'bg-transparent border-0 p-0 font-serif-editorial italic leading-tight text-[#f4f1ea] hover:text-[#e2729b] cursor-pointer transition-colors';
+
+const LAYOUT_KEY = 'folio-dig-layout';
+type Layout = 'grid' | 'list';
+
+function storedLayout(): Layout {
+  try {
+    return window.localStorage.getItem(LAYOUT_KEY) === 'list' ? 'list' : 'grid';
+  } catch {
+    return 'grid';
+  }
+}
+
 export const DigView: React.FC<DigViewProps> = ({
+  initialQuery,
+  onSearched,
+  onOpenTab,
+  desk,
   directories,
-  queue,
-  onAcquire,
   onOpenDirectories,
   onOpenScanner
 }) => {
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(initialQuery);
   const [selectedSource, setSelectedSource] = useState('all');
   const [results, setResults] = useState<SearchResult[]>([]);
   const [sourceStats, setSourceStats] = useState<SearchSourceStatus[]>([]);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
-  const [requestedIds, setRequestedIds] = useState<Record<string, boolean>>({});
+  const [layout, setLayout] = useState(storedLayout);
+  /** The book that was picked up, and the element it was picked up from. */
+  const [held, setHeld] = useState<{ edition: Edition; origin: HTMLElement | null } | null>(null);
+  const putBack = useCallback(() => setHeld(null), []);
+  const places = useRef(new Map<string, HTMLElement>());
+
+  const editions = useMemo(() => groupEditions(results), [results]);
+  const { queue, tbr } = desk;
 
   const enabledDirs = directories.filter((d) => d.enabled);
 
@@ -40,6 +72,7 @@ export const DigView: React.FC<DigViewProps> = ({
 
   const runSearch = async (q = query, src = selectedSource) => {
     const ticket = ++latestSearch.current;
+    onSearched(q);
     setSearching(true);
     setSearchError(null);
     try {
@@ -58,7 +91,7 @@ export const DigView: React.FC<DigViewProps> = ({
   };
 
   useEffect(() => {
-    runSearch('', 'all');
+    runSearch(initialQuery, 'all');
     // An answer that arrives after leaving this view is ignored.
     return () => {
       latestSearch.current += 1;
@@ -70,21 +103,28 @@ export const DigView: React.FC<DigViewProps> = ({
     runSearch(query, selectedSource);
   };
 
-  /** True when the last fetch of this result failed, so it can be tried again. */
-  const fetchFailed = (item: SearchResult) =>
-    Boolean(item.downloadUrl) && queue.find((job) => job.download_url === item.downloadUrl)?.status === 'failed';
-
-  const handleAcquire = async (item: SearchResult) => {
-    setRequestedIds((prev) => ({ ...prev, [item.id]: true }));
-    const queued = await onAcquire(item);
-    if (!queued) setRequestedIds((prev) => ({ ...prev, [item.id]: false }));
+  const pickLayout = (next: Layout) => {
+    setLayout(next);
+    try {
+      window.localStorage.setItem(LAYOUT_KEY, next);
+    } catch {
+      // Storage is off: the choice lasts until the page is closed.
+    }
   };
+
+  const pickUp = (edition: Edition) => setHeld({ edition, origin: places.current.get(edition.id) ?? null });
+  const placeRef = (id: string) => (element: HTMLElement | null) => {
+    if (element) places.current.set(id, element);
+    else places.current.delete(id);
+  };
+  const offeredBy = ({ versions }: Edition) =>
+    versions.length > 1 ? `${versions.length} copies` : `${versions[0].sourceName} · ${versions[0].format}`;
 
   return (
     <section>
       <div className="flex items-end justify-between gap-3 pb-4 border-b border-[#f4f1ea]/10 mb-5 flex-wrap">
         <div>
-          <div className="font-mono-editorial text-[9px] tracking-[0.14em] text-[#e2729b] uppercase mb-0.5">
+          <div className="font-mono-editorial text-[10px] tracking-[0.14em] text-[#e2729b] uppercase mb-0.5">
             PUBLIC DIRECTORIES + CUSTOM OPDS + OPTIONAL *ARR
           </div>
           <h2 className="text-[28px] sm:text-[34px] font-bold tracking-[-0.04em] leading-none m-0">
@@ -92,13 +132,16 @@ export const DigView: React.FC<DigViewProps> = ({
           </h2>
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenDirectories}
-          className="inline-flex items-center gap-1.5 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/15 rounded-lg px-3 py-1.5 font-mono-editorial text-[10px] text-[#c9c4ba] cursor-pointer transition-colors"
-        >
-          <Plus size={12} /> Add directory
-        </button>
+        <div className="flex items-center gap-2 flex-wrap">
+          <DigTabs current="dig" tbrCount={tbr.length} onOpen={onOpenTab} />
+          <button
+            type="button"
+            onClick={onOpenDirectories}
+            className="inline-flex items-center gap-1.5 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 font-mono-editorial text-[11px] text-[#c9c4ba] cursor-pointer transition-colors"
+          >
+            <Plus size={12} /> Add directory
+          </button>
+        </div>
       </div>
 
       {/* Search + ISBN Barcode Scan */}
@@ -116,8 +159,8 @@ export const DigView: React.FC<DigViewProps> = ({
         <button
           type="button"
           onClick={onOpenScanner}
-          title="Scan or type the ISBN of a physical book"
-          aria-label="Add a physical book by its ISBN"
+          title="Scan a barcode or upload a file"
+          aria-label="Scan a barcode or upload a file"
           className="w-10 h-10 rounded-lg border border-[#f4f1ea]/15 bg-[#1e1d1b] hover:bg-[#262421] text-[#c9c4ba] grid place-items-center cursor-pointer shrink-0"
         >
           <Barcode size={18} />
@@ -139,7 +182,7 @@ export const DigView: React.FC<DigViewProps> = ({
             setSelectedSource('all');
             runSearch(query, 'all');
           }}
-          className={`font-mono-editorial text-[10px] px-2.5 py-1 rounded-full border whitespace-nowrap cursor-pointer transition-colors ${
+          className={`font-mono-editorial text-[11px] px-2.5 py-1 rounded-full border whitespace-nowrap cursor-pointer transition-colors ${
             selectedSource === 'all'
               ? 'bg-[#e2729b]/15 border-[#e2729b] text-[#f4f1ea]'
               : 'bg-transparent border-[#f4f1ea]/10 text-[#8f887d] hover:text-[#f4f1ea]'
@@ -156,7 +199,7 @@ export const DigView: React.FC<DigViewProps> = ({
               setSelectedSource(dir.id);
               runSearch(query, dir.id);
             }}
-            className={`font-mono-editorial text-[10px] px-2.5 py-1 rounded-full border whitespace-nowrap cursor-pointer transition-colors ${
+            className={`font-mono-editorial text-[11px] px-2.5 py-1 rounded-full border whitespace-nowrap cursor-pointer transition-colors ${
               selectedSource === dir.id
                 ? 'bg-[#e2729b]/15 border-[#e2729b] text-[#f4f1ea]'
                 : 'bg-transparent border-[#f4f1ea]/10 text-[#8f887d] hover:text-[#f4f1ea]'
@@ -169,15 +212,15 @@ export const DigView: React.FC<DigViewProps> = ({
         <button
           type="button"
           onClick={onOpenDirectories}
-          className="inline-flex items-center gap-1 font-mono-editorial text-[10px] px-2.5 py-1 rounded-full border border-dashed border-[#f4f1ea]/20 text-[#8f887d] hover:text-[#f4f1ea] whitespace-nowrap cursor-pointer bg-transparent"
+          className="inline-flex items-center gap-1 font-mono-editorial text-[11px] px-2.5 py-1 rounded-full border border-dashed border-[#f4f1ea]/20 text-[#8f887d] hover:text-[#f4f1ea] whitespace-nowrap cursor-pointer bg-transparent"
         >
           <SlidersHorizontal size={11} /> Manage
         </button>
       </div>
 
-      {/* Live Source Status Telemetry */}
-      {sourceStats.length > 0 && (
-        <div className="flex flex-wrap gap-x-4 gap-y-1 mb-5 font-mono-editorial text-[9.5px] text-[#6f6a62]">
+      {/* Live Source Status Telemetry, and how the results are laid out */}
+      <div className="flex items-center justify-between gap-4 mb-5">
+        <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono-editorial text-[10.5px] text-[#6f6a62]">
           {sourceStats.map((s) => (
             <span key={s.sourceId} className="inline-flex items-center gap-1.5">
               <span
@@ -187,7 +230,28 @@ export const DigView: React.FC<DigViewProps> = ({
             </span>
           ))}
         </div>
-      )}
+        <div
+          role="group"
+          aria-label="Layout"
+          className="shrink-0 inline-flex bg-[#12110f] border border-[#f4f1ea]/10 rounded-lg p-[3px] gap-0.5"
+        >
+          {(['grid', 'list'] as const).map((id) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => pickLayout(id)}
+              aria-pressed={layout === id}
+              aria-label={id === 'grid' ? 'Show as a grid' : 'Show as a list'}
+              title={id === 'grid' ? 'Grid' : 'List'}
+              className={`w-9 h-8 grid place-items-center rounded-md border-0 cursor-pointer transition-colors ${
+                layout === id ? 'bg-[#262421] text-[#f4f1ea]' : 'bg-transparent text-[#8f887d] hover:text-[#f4f1ea]'
+              }`}
+            >
+              {id === 'grid' ? <SquaresFour size={16} /> : <ListBullets size={16} />}
+            </button>
+          ))}
+        </div>
+      </div>
 
       {/* Search Results as Living 3D Hardcovers */}
       {searching ? (
@@ -202,53 +266,106 @@ export const DigView: React.FC<DigViewProps> = ({
         <div className="py-12 text-center font-serif-editorial italic text-[#8f887d]">
           No matches yet. Try searching an author like “Jane Austen”, “Verne”, or “Dumas”, or add another OPDS directory.
         </div>
-      ) : (
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-x-5 gap-y-7 mb-8">
-          {results.slice(0, 16).map((item) => {
-            const done = Boolean(requestedIds[item.id]) && !fetchFailed(item);
-            return (
-              <div key={item.id} className="flex flex-col items-center text-center gap-1.5">
-                <Book3D
-                  title={item.title}
-                  coverUrl={api.searchCoverSrc(item.coverUrl)}
-                  spineColor={item.spineColor}
-                  spineDark={item.spineDark}
-                  pages={item.pages}
-                  size="sm"
-                  pose="angled"
-                />
-                <div className="font-mono-editorial text-[8.5px] tracking-[0.08em] text-[#e2729b] uppercase mt-0.5">
-                  {item.sourceName} · {item.format}
-                </div>
-                <div className="font-serif-editorial italic text-[14.5px] leading-tight text-[#f4f1ea] line-clamp-2">
-                  {item.title}
-                </div>
-                <div className="text-[11px] text-[#8f887d] truncate w-full">{item.author}</div>
-                <button
-                  type="button"
-                  disabled={done}
-                  onClick={() => handleAcquire(item)}
-                  className={`bg-transparent border-0 border-b pb-0.5 font-mono-editorial text-[10px] mt-0.5 cursor-pointer transition-colors ${
-                    done
-                      ? 'text-[#86efac] border-[#86efac] cursor-default'
-                      : 'text-[#f4f1ea] border-[#e2729b] hover:text-[#e2729b]'
-                  }`}
+      ) : layout === 'list' ? (
+        <div className="max-h-[min(60dvh,620px)] overflow-y-auto overscroll-contain rounded-[10px] border border-[#f4f1ea]/10 bg-[#12110f]/45 px-4 sm:px-5 mb-7">
+          <ul className="list-none m-0 p-0">
+            {editions.slice(0, RESULTS_SHOWN).map((edition, idx, arr) => {
+              const [best] = edition.versions;
+              const year = edition.versions.find((version) => version.year)?.year;
+              const about = edition.versions.find((version) => version.summary)?.summary;
+              return (
+                <li
+                  key={edition.id}
+                  className={`flex items-center gap-4 sm:gap-5 py-3.5 ${idx < arr.length - 1 ? 'border-b border-[#f4f1ea]/10' : ''}`}
                 >
-                  {done
-                    ? 'Queued ✓'
-                    : isFetchable(item)
-                      ? `+ Fetch ${formatWord(item.format)} →`
-                      : '+ Add to Shelf →'}
-                </button>
-              </div>
-            );
-          })}
+                  <div ref={placeRef(edition.id)} className="shrink-0">
+                    <Book3D
+                      title={best.title}
+                      coverUrl={api.searchCoverSrc(best.coverUrl)}
+                      spineColor={best.spineColor}
+                      spineDark={best.spineDark}
+                      dims={{ bw: 56, bh: 84, bd: 10 }}
+                      pose="angled"
+                      onClick={() => pickUp(edition)}
+                    />
+                  </div>
+                  <div className="min-w-0 flex-1 sm:flex sm:items-center sm:gap-6">
+                    <div className="min-w-0 flex-1">
+                      <button
+                        type="button"
+                        onClick={() => pickUp(edition)}
+                        className={`${titleButton} text-left text-[16px] line-clamp-2`}
+                      >
+                        {best.title}
+                      </button>
+                      <div className="text-[12px] text-[#8f887d] truncate mt-0.5">
+                        {[best.author, year].filter(Boolean).join(' · ')}
+                      </div>
+                      {about && (
+                        <p className="hidden sm:[display:-webkit-box] text-[12.5px] leading-snug text-[#8f887d] m-0 mt-1.5 line-clamp-2">
+                          {about}
+                        </p>
+                      )}
+                      <div className="font-mono-editorial text-[10px] tracking-[0.08em] text-[#e2729b] uppercase mt-1.5">
+                        {offeredBy(edition)}
+                      </div>
+                    </div>
+                    <div className="shrink-0 mt-2 sm:mt-0 sm:w-[190px]">
+                      <ResultActions item={liveVersion(edition.versions, desk)} desk={desk} align="start" />
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
         </div>
+      ) : (
+        <div className="max-h-[min(60dvh,620px)] overflow-y-auto overscroll-contain rounded-[10px] border border-[#f4f1ea]/10 bg-[#12110f]/45 px-4 sm:px-5 py-5 mb-7">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-x-5 gap-y-7">
+            {editions.slice(0, RESULTS_SHOWN).map((edition) => {
+              const [best] = edition.versions;
+              return (
+                <div key={edition.id} className="flex flex-col items-center text-center gap-1.5">
+                  <div ref={placeRef(edition.id)}>
+                    <Book3D
+                      title={best.title}
+                      coverUrl={api.searchCoverSrc(best.coverUrl)}
+                      spineColor={best.spineColor}
+                      spineDark={best.spineDark}
+                      pages={best.pages}
+                      size="sm"
+                      pose="angled"
+                      onClick={() => pickUp(edition)}
+                    />
+                  </div>
+                  <div className="font-mono-editorial text-[10px] tracking-[0.08em] text-[#e2729b] uppercase mt-0.5">
+                    {offeredBy(edition)}
+                  </div>
+                  <button type="button" onClick={() => pickUp(edition)} className={`${titleButton} text-[14.5px] line-clamp-2`}>
+                    {best.title}
+                  </button>
+                  <div className="text-[11px] text-[#8f887d] truncate w-full">{best.author}</div>
+                  <ResultActions item={liveVersion(edition.versions, desk)} desk={desk} />
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {held && (
+        <BookPeek
+          key={held.edition.id}
+          versions={held.edition.versions}
+          origin={held.origin}
+          desk={desk}
+          onClose={putBack}
+        />
       )}
 
       {/* Kindle Acquisition Ledger */}
       <div className="border-t border-[#f4f1ea]/10 pt-5">
-        <div className="flex justify-between items-center font-mono-editorial text-[9.5px] tracking-[0.12em] text-[#6f6a62] uppercase mb-2.5 flex-wrap gap-2">
+        <div className="flex justify-between items-center font-mono-editorial text-[10.5px] tracking-[0.12em] text-[#6f6a62] uppercase mb-2.5 flex-wrap gap-2">
           <span>KINDLE ACQUISITION LEDGER</span>
           <span>DOWNLOAD → CALIBRE FIX → @KINDLE.COM</span>
         </div>
@@ -258,7 +375,7 @@ export const DigView: React.FC<DigViewProps> = ({
             No recent downloads yet. Tap “+ Fetch EPUB →” on any book above to pull it straight to your home server.
           </div>
         ) : (
-          <div>
+          <div className="max-h-[240px] overflow-y-auto overscroll-contain">
             {queue.map((job) => (
               <div
                 key={job.id}
@@ -270,16 +387,16 @@ export const DigView: React.FC<DigViewProps> = ({
                     <span className="text-[11px] text-[#8f887d]">· {job.author}</span>
                   </div>
                   {job.error && (
-                    <div className="font-mono-editorial text-[10px] text-[#f87171] mt-0.5 break-words">
+                    <div className="font-mono-editorial text-[11px] text-[#f87171] mt-0.5 break-words">
                       {job.error}
                     </div>
                   )}
                 </div>
-                <span className="hidden sm:inline font-mono-editorial text-[10px] text-[#8f887d] truncate">
+                <span className="hidden sm:inline font-mono-editorial text-[11px] text-[#8f887d] truncate">
                   {job.source_name}
                 </span>
                 <span
-                  className={`font-mono-editorial text-[10px] whitespace-nowrap ${
+                  className={`font-mono-editorial text-[11px] whitespace-nowrap ${
                     job.status === 'sent_to_kindle' || job.status === 'ready' || job.status === 'cataloged'
                       ? 'text-[#86efac]'
                       : job.status === 'failed'
@@ -297,8 +414,8 @@ export const DigView: React.FC<DigViewProps> = ({
                           ? '✕ Failed'
                           : `↓ ${job.status}`}
                 </span>
-                <span className="hidden sm:inline font-mono-editorial text-[10px] text-[#6f6a62] text-right">
-                  {job.progress}%
+                <span className="hidden sm:inline font-mono-editorial text-[11px] text-[#6f6a62] text-right">
+                  {downloadShare(job) > 0 && `${downloadShare(job)}%`}
                 </span>
               </div>
             ))}

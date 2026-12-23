@@ -207,6 +207,8 @@ describe('whole books', () => {
       year: '1813',
       isbn: '9780141439518',
       description: 'A novel\nof manners.',
+      series: '',
+      seriesNo: '',
       hasCover: true,
       chapters: [{ index: 0, title: 'Chapter One' }, { index: 1, title: 'Chapter Two' }]
     });
@@ -243,6 +245,8 @@ describe('whole books', () => {
       year: '1815',
       isbn: '080442957X',
       description: 'A comedy.',
+      series: '',
+      seriesNo: '',
       hasCover: true,
       chapters: [{ index: 0, title: 'Volume I' }]
     });
@@ -251,10 +255,43 @@ describe('whole books', () => {
 
   test('a book that says nothing gives empty strings', async () => {
     assert.deepEqual(await describedBy(''), {
-      title: '', author: '', language: '', publisher: '', year: '', isbn: '', description: '', hasCover: false,
+      title: '', author: '', language: '', publisher: '', year: '', isbn: '', description: '', series: '', seriesNo: '', hasCover: false,
       chapters: [{ index: 0, title: '' }]
     });
     assert.equal(await coverOf({}), null);
+  });
+});
+
+describe('the series a book belongs to', () => {
+  const seriesOf = async (metadata) => {
+    const { series, seriesNo } = await describedBy(metadata);
+    return [series, seriesNo];
+  };
+
+  test('from Calibre', async () => {
+    assert.deepEqual(await seriesOf('<meta name="calibre:series" content="The Expanse"/><meta name="calibre:series_index" content="2.0"/>'), ['The Expanse', '2']);
+    assert.deepEqual(await seriesOf('<meta name="calibre:series" content="The Expanse"/><meta name="calibre:series_index" content="2.5"/>'), ['The Expanse', '2.5']);
+  });
+
+  test('from an EPUB 3 collection, unless it is only a list the book is on', async () => {
+    const collection = (id, name, kind, position) => `<meta property="belongs-to-collection" id="${id}">${name}</meta>
+      <meta refines="#${id}" property="collection-type">${kind}</meta><meta refines="#${id}" property="group-position">${position}</meta>`;
+    assert.deepEqual(await seriesOf(collection('a', 'Best Novels', 'set', 7) + collection('b', 'Barsetshire', 'series', 3)), ['Barsetshire', '3']);
+    assert.deepEqual(await seriesOf(collection('a', 'Best Novels', 'set', 7)), ['', '']);
+  });
+});
+
+describe('italics in a chapter', () => {
+  const read = async (html) => {
+    const [block] = (await chapterOf({ pages: { 'one.xhtml': html } })).blocks;
+    return (block.italic ?? []).map(([from, to]) => block.text.slice(from, to));
+  };
+
+  test('are marked by where they stand in the tidied text', async () => {
+    assert.deepEqual(await read('<p>  She   read <i> Emma </i>  and <em>wept <i>a</i> little</em>.</p>'), ['Emma ', 'wept a little']);
+    assert.deepEqual(await read('<p>No end <em>in sight</p>'), ['in sight']);
+    assert.deepEqual(await read('<p>Nothing <i></i> at all</p>'), []);
+    assert.deepEqual(await read('<p>\ue000Private\ue001 <i>marks</i> 🎩 <i>hat</i></p>'), ['marks', 'hat']);
   });
 });
 
@@ -547,7 +584,7 @@ describe('chapter text', () => {
       '<p>1 < 2 and <3 &bogus; & AT&T</p>': ['1 < 2 and <3 &bogus; & AT&T'],
       '<p class=big id=x>unquoted</p><p title="a > b">gt</p><P>upper</P>': ['unquoted', 'gt', 'upper'],
       '<p class="oops>runaway</p><p class="b">next</p>': ['runaway', 'next'],
-      '<p><b>bad <i>nesting</b> here</i></p></div></blockquote><p>end</p>': ['bad nesting here', 'end'],
+      '<p><b>bad <u>nesting</b> here</u></p></div></blockquote><p>end</p>': ['bad nesting here', 'end'],
       '<p>cut <b': ['cut'],
       '<p>x<!-- never closed <p>y': ['x'],
       '<p a="1" <b>x</b></p': ['x']

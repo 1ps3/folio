@@ -5,19 +5,26 @@ import {
   MagnifyingGlass,
   NotePencil,
   PlugsConnected,
-  Plus,
-  Receipt
+  Barcode
 } from '@phosphor-icons/react';
 import { api } from './api';
 import { AddBookModal } from './components/AddBookModal';
+import { LibrarySlip } from './components/LibrarySlip';
 import { EditBookSheet } from './components/EditBookSheet';
-import { PreviewSheet } from './components/PreviewSheet';
+import { isActiveJob } from './components/DownloadBar';
+import { requestKey } from './components/ResultActions';
+import type { Desk } from './components/ResultActions';
+import { ReaderSheet } from './components/ReaderSheet';
 import { JournalView } from './views/JournalView';
 import { LibraryView } from './views/LibraryView';
 import { DigView } from './views/DigView';
-import { SlipView } from './views/SlipView';
+import { TbrView } from './views/TbrView';
+import { AddView } from './views/AddView';
 import { DirectoriesView } from './views/DirectoriesView';
-import { errorText } from './format';
+import { isSameBook } from './duplicates';
+import { errorText, isOnKindle } from './format';
+import { receiptRows, storeReceipt, storedReceipt } from './receipt';
+import type { ReceiptEntry } from './receipt';
 import { startOffline, useOffline } from './offline';
 import { placeBeside } from './shelfOrder';
 import type { DropTarget } from './shelfOrder';
@@ -27,28 +34,33 @@ import type {
   Book,
   DirectorySource,
   QueueJob,
-  SearchResult,
   Shelf,
-  ViewId
+  TbrItem,
+  ViewId,
+  WantedBook
 } from './types';
 
 /** The view named in the address bar (#/library), so a reload or the back button keeps your place. */
 function viewFromHash(): ViewId {
   const name = window.location.hash.replace(/^#\/?/, '');
+  // The Add page took the place of the slip page; old bookmarks still lead somewhere.
+  if (name === 'slip') return 'add';
   return (VIEW_IDS as readonly string[]).includes(name) ? (name as ViewId) : 'journal';
 }
 
 startOffline();
 
-const isActiveJob = (job: QueueJob) =>
-  job.status === 'queued' || job.status === 'downloading' || job.status === 'processing';
-
 export const App: React.FC = () => {
   const [view, setView] = useState<ViewId>(viewFromHash);
+  /** The title "Find this book" is looking for in Dig. */
+  const [digQuery, setDigQuery] = useState('');
   const [books, setBooks] = useState<Book[]>([]);
   const [shelves, setShelves] = useState<Shelf[]>([]);
   const [directories, setDirectories] = useState<DirectorySource[]>([]);
   const [queue, setQueue] = useState<QueueJob[]>([]);
+  const [tbr, setTbr] = useState<TbrItem[]>([]);
+  /** The last search in Dig, repeated when someone comes back to it from the TBR list. */
+  const lastSearch = useRef('');
   const [settings, setSettings] = useState<AppSettings>({
     kindleEmail: '',
     smtpHost: '',
@@ -67,6 +79,9 @@ export const App: React.FC = () => {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [receipt, setReceipt] = useState<ReceiptEntry[]>(storedReceipt);
+  const [receiptOpen, setReceiptOpen] = useState(false);
+  useEffect(() => storeReceipt(receipt), [receipt]);
   const { offline, returns } = useOffline();
 
   const toastTimer = useRef<number | undefined>(undefined);
@@ -94,6 +109,7 @@ export const App: React.FC = () => {
     const rest = Promise.allSettled([
       api.getDirectories().then(setDirectories),
       api.getQueue().then(setQueue),
+      api.getTbr().then(setTbr),
       api.getSettings().then(setSettings)
     ]);
     const seen = local.current.changes;
@@ -152,6 +168,7 @@ export const App: React.FC = () => {
 
   // While a download is running, refresh the ledger and the shelves. One request
   // at a time: the next is scheduled only after the previous has answered.
+  const requests = useRef(0);
   const hasActiveJob = queue.some(isActiveJob);
   useEffect(() => {
     if (!hasActiveJob) return;
@@ -160,6 +177,7 @@ export const App: React.FC = () => {
     const tick = async () => {
       try {
         // The ledger first, the shelves second: a job seen finished in the one has its book in the other.
+        const asked = requests.current;
         const q = await api.getQueue();
         const seen = local.current.changes;
         const b = await api.getBooks();
@@ -167,18 +185,28 @@ export const App: React.FC = () => {
         const fresh = local.current.unanswered === 0 && local.current.changes === seen;
         if (fresh) setBooks(b);
         // Without a fresh list the ledger is not allowed to end the refreshing yet.
-        if (fresh || q.some(isActiveJob)) setQueue(q);
+        // Nor may a ledger from before a new request, which would leave that request out.
+        if (requests.current === asked && (fresh || q.some(isActiveJob))) setQueue(q);
       } catch {
         // The server may be restarting; try again on the next tick.
       }
-      if (!cancelled) timer = window.setTimeout(tick, 1800);
+      if (!cancelled) timer = window.setTimeout(tick, 800);
     };
-    timer = window.setTimeout(tick, 1800);
+    timer = window.setTimeout(tick, 800);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
   }, [hasActiveJob]);
+
+  // A book leaves the TBR list on the server once its file has arrived.
+  const refreshTbr = useCallback(() => {
+    api.getTbr().then(setTbr, () => {});
+  }, []);
+  const finishedJobs = queue.filter((job) => !isActiveJob(job)).map((job) => job.id).join(' ');
+  useEffect(() => {
+    if (finishedJobs) refreshTbr();
+  }, [finishedJobs, refreshTbr]);
 
   // A shelf filter that points at a shelf which no longer exists falls back to everything.
   useEffect(() => {
@@ -209,6 +237,78 @@ export const App: React.FC = () => {
     }
   };
 
+  /**
+   * Does one thing to several books, one after the other, telling onStep which
+   * one it is at. Resolves to the books it did not work for, and the first reason.
+   */
+  const forEachBook = async (list: Book[], onStep: (at: number) => void, act: (book: Book) => Promise<void>) => {
+    const failed: Book[] = [];
+    let reason = '';
+    for (const [i, book] of list.entries()) {
+      onStep(i + 1);
+      try {
+        await act(book);
+      } catch (err) {
+        failed.push(book);
+        reason ||= `“${book.title}”: ${errorText(err, 'it did not work')}`;
+      }
+    }
+    return { failed: failed.map((book) => book.id), reason };
+  };
+  const countOf = (n: number) => `${n} ${n === 1 ? 'book' : 'books'}`;
+
+  // Each of these three resolves to the ids of the books it did not work for.
+  const handleSendMany = async (list: Book[], onStep: (at: number) => void) => {
+    const ready = list.filter((b) => b.epub_path);
+    const without = list.length - ready.length;
+    const { failed, reason } = await forEachBook(ready, onStep, async (book) => {
+      await api.sendToKindle(book.id);
+      commitBooks((prev) => prev.map((b) => (b.id === book.id ? { ...b, kindle_status: 'sent' } : b)));
+    });
+    const sent = ready.length - failed.length;
+    notify(
+      [
+        sent > 0 && `Sent ${countOf(sent)} to your Kindle.`,
+        failed.length > 0 && `${countOf(failed.length)} did not go. ${reason}`,
+        without > 0 && `${countOf(without)} ${without === 1 ? 'has' : 'have'} no file yet.`
+      ]
+        .filter(Boolean)
+        .join(' ')
+    );
+    return failed;
+  };
+
+  const handleMoveMany = async (list: Book[], shelfId: string, onStep: (at: number) => void) => {
+    const moving = list.filter((b) => b.shelf_id !== shelfId);
+    const { failed, reason } = await forEachBook(moving, onStep, async (book) => {
+      await api.updateBook(book.id, { shelf_id: shelfId });
+    });
+    await api.getBooks().then(commitBooks, () => {});
+    const name = shelves.find((s) => s.id === shelfId)?.name || 'that shelf';
+    notify(
+      failed.length > 0
+        ? `${countOf(failed.length)} did not move. ${reason}`
+        : moving.length === 0
+          ? `Already on ${name}`
+          : `Moved ${countOf(moving.length)} to ${name}`
+    );
+    return failed;
+  };
+
+  const handleRemoveMany = async (list: Book[], onStep: (at: number) => void) => {
+    const { failed, reason } = await forEachBook(list, onStep, async (book) => {
+      await api.deleteBook(book.id);
+      commitBooks((prev) => prev.filter((b) => b.id !== book.id));
+    });
+    await api.getBooks().then(commitBooks, () => {});
+    notify(
+      failed.length > 0
+        ? `${countOf(failed.length)} could not be removed. ${reason}`
+        : `Removed ${countOf(list.length)} from your shelves`
+    );
+    return failed;
+  };
+
   /** Resolves to true once the note is saved. */
   const handleUpdateMarginalia = async (book: Book, note: string) => {
     try {
@@ -220,29 +320,6 @@ export const App: React.FC = () => {
       notify(errorText(err, 'Could not save the note'));
       return false;
     }
-  };
-
-  // The slider moves the number at once; the server hears about it when the dragging pauses.
-  const progressTimers = useRef(new Map<string, number>());
-  const handleUpdateProgress = (book: Book, progress: number) => {
-    commitBooks((prev) => prev.map((b) => (b.id === book.id ? { ...b, reading_progress: progress } : b)));
-    const timers = progressTimers.current;
-    const waiting = timers.get(book.id);
-    if (waiting === undefined) local.current.unanswered += 1;
-    else window.clearTimeout(waiting);
-    timers.set(
-      book.id,
-      window.setTimeout(() => {
-        timers.delete(book.id);
-        api
-          .updateBook(book.id, { reading_progress: progress })
-          .catch((err) => notify(errorText(err, 'Could not save reading progress')))
-          .finally(() => {
-            local.current.unanswered -= 1;
-            local.current.changes += 1;
-          });
-      }, 350)
-    );
   };
 
   const handleMoveBookShelf = async (book: Book, shelfId: string) => {
@@ -334,6 +411,7 @@ export const App: React.FC = () => {
   /** The edit sheet saved a change. The book may have changed shelf, so the whole list is taken again. */
   const handleBookChanged = async (updated: Book) => {
     commitBooks((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+    refreshTbr();
     try {
       commitBooks(await api.getBooks());
     } catch {
@@ -366,35 +444,117 @@ export const App: React.FC = () => {
     }
   };
 
+  /** What was asked for since the page was opened, so that its button can say so. */
+  const [requested, setRequested] = useState<ReadonlySet<string>>(new Set());
+  const markRequested = (item: WantedBook, asked: boolean) =>
+    setRequested((prev) => {
+      const next = new Set(prev);
+      if (asked) next.add(requestKey(item));
+      else next.delete(requestKey(item));
+      return next;
+    });
+
+  /** Adds a line to the receipt. A new receipt comes up open; one that was folded away stays folded. */
+  const addToReceipt = (entry: ReceiptEntry) => {
+    if (receiptRows(receipt, queue, books).length === 0) setReceiptOpen(true);
+    setReceipt((prev) => [
+      // Trying a failed download again replaces its line.
+      ...prev.filter(
+        (e) =>
+          e.id !== entry.id &&
+          !(
+            entry.item &&
+            e.item?.downloadUrl === entry.item.downloadUrl &&
+            queue.some((job) => job.id === e.id && job.status === 'failed')
+          )
+      ),
+      entry
+    ]);
+  };
+
   /** Resolves to true once the request is in the queue. */
-  const handleAcquire = async (item: SearchResult) => {
+  const handleAcquire = async (item: WantedBook) => {
+    markRequested(item, true);
     try {
       const job = await api.acquire(item);
       // Asking twice for a download that is still running returns the same job.
+      requests.current += 1;
       setQueue((prev) => [job, ...prev.filter((j) => j.id !== job.id)]);
-      notify(
-        /^(https?|local):/i.test(item.downloadUrl)
-          ? `Fetching “${item.title}” from ${item.sourceName}`
-          : `Adding “${item.title}” to your shelf`
-      );
+      if (/^(https?|local):/i.test(item.downloadUrl)) {
+        addToReceipt({ id: job.id, bookId: job.book_id, title: job.title, author: job.author, item });
+      } else {
+        notify(`Adding “${item.title}” to your shelf`);
+      }
       return true;
     } catch (err) {
+      markRequested(item, false);
       notify(errorText(err, 'Could not start that request'));
       return false;
     }
   };
 
-  const goToView = (v: ViewId) => {
+  /** A book was added by hand, by scanning, or by uploading its file. */
+  const handleCreated = async (created: Book) => {
+    setActiveBookId(created.id);
+    refreshTbr();
+    commitBooks((prev) =>
+      prev.some((b) => b.id === created.id)
+        ? prev.map((b) => (b.id === created.id ? created : b))
+        : [...prev, created]
+    );
+    if (created.epub_path) {
+      addToReceipt({ id: created.id, bookId: created.id, title: created.title, author: created.author });
+    }
+    // An upload that matched a book already on a shelf went to that book.
+    if (created.filled_existing) notify(`Added the file to “${created.title}”, already on your shelf`);
+    else if (!created.epub_path) notify(`Shelved “${created.title}”`);
+    try {
+      commitBooks(await api.getBooks());
+    } catch {
+      // The book is saved; the list catches up on the next refresh.
+    }
+  };
+
+  const handleToggleTbr = async (item: WantedBook, saved: TbrItem | undefined) => {
+    try {
+      if (saved) {
+        await api.removeFromTbr(saved.id);
+        setTbr((prev) => prev.filter((entry) => entry.id !== saved.id));
+        notify(`Took “${saved.title}” off your TBR`);
+      } else {
+        const entry = await api.addToTbr(item);
+        setTbr((prev) => [entry, ...prev.filter((other) => other.id !== entry.id)]);
+        notify(`Saved “${entry.title}” to your TBR`);
+      }
+    } catch (err) {
+      notify(errorText(err, 'Could not change your TBR'));
+      refreshTbr();
+    }
+  };
+
+  const jobFor = (book: Book) =>
+    book.epub_path ? undefined : queue.find((job) => isActiveJob(job) && isSameBook(book, job));
+
+  const desk: Desk = { books, queue, tbr, requested, onAcquire: handleAcquire, onToggleTbr: handleToggleTbr };
+
+  const rows = receiptRows(receipt, queue, books);
+
+  const goToView = (v: ViewId, search = '') => {
+    if (v === 'dig') setDigQuery(search);
     if (viewFromHash() !== v) window.location.hash = `/${v}`;
     setView(v);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const handleFindBook = (book: Book) => goToView('dig', book.title);
+
+  const openDigTab = (v: 'dig' | 'tbr') => goToView(v, v === 'dig' ? lastSearch.current : '');
+
   const navItems: Array<{ id: ViewId; label: string; mobileLabel: string; icon: React.ReactNode; badge?: number }> = [
     { id: 'journal', label: 'Journal', mobileLabel: 'Journal', icon: <NotePencil size={16} /> },
     { id: 'library', label: 'Library', mobileLabel: 'Shelves', icon: <Books size={16} />, badge: books.length },
     { id: 'dig', label: 'Dig next', mobileLabel: 'Dig', icon: <MagnifyingGlass size={16} /> },
-    { id: 'slip', label: 'Shelf slip', mobileLabel: 'Slip', icon: <Receipt size={16} /> },
+    { id: 'add', label: 'Add a book', mobileLabel: 'Add', icon: <Barcode size={16} /> },
     {
       id: 'directories',
       label: 'Directories',
@@ -417,23 +577,16 @@ export const App: React.FC = () => {
 
         <div className="flex items-center gap-2">
           {offline && (
-            <span className="font-mono-editorial text-[9px] uppercase tracking-[0.08em] text-[#8f887d] whitespace-nowrap">
+            <span className="font-mono-editorial text-[10px] uppercase tracking-[0.08em] text-[#8f887d] whitespace-nowrap">
               {offlineLabel}
             </span>
           )}
-          <button
-            type="button"
-            onClick={() => setAddOpen(true)}
-            className="inline-flex items-center gap-1 bg-[#1e1d1b] border border-[#f4f1ea]/15 rounded-lg px-2.5 py-1.5 font-mono-editorial text-[10px] text-[#f4f1ea] cursor-pointer"
-          >
-            <Plus size={12} /> Add
-          </button>
         </div>
       </header>
 
       <div className="grid grid-cols-1 md:grid-cols-[204px_minmax(0,1fr)] min-h-screen">
         {/* Tablet / Desktop Quiet Left Rail */}
-        <aside className="hidden md:flex flex-col justify-between bg-[#12110f] border-r border-[#f4f1ea]/10 px-3.5 pt-5 pb-4 sticky top-0 h-screen overflow-y-auto">
+        <aside className="hidden md:flex flex-col justify-between bg-[#12110f] border-r border-[#f4f1ea]/10 px-3.5 pt-5 pb-4 sticky top-0 self-start h-dvh overflow-y-auto">
           <div>
             <div className="flex items-center justify-between px-2 pb-5">
               <div className="flex items-center gap-2 font-semibold text-[15px] tracking-[-0.025em]">
@@ -442,20 +595,11 @@ export const App: React.FC = () => {
                 </span>
                 folio
               </div>
-              <button
-                type="button"
-                onClick={() => setAddOpen(true)}
-                title="Add book by ISBN or upload EPUB"
-                aria-label="Add book by ISBN or upload EPUB"
-                className="w-6 h-6 rounded-md bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/10 text-[#c9c4ba] grid place-items-center cursor-pointer"
-              >
-                <Plus size={13} />
-              </button>
             </div>
 
             <nav aria-label="Primary navigation" className="flex flex-col gap-0.5">
               {navItems.map((item) => {
-                const active = view === item.id;
+                const active = view === item.id || (view === 'tbr' && item.id === 'dig');
                 return (
                   <button
                     key={item.id}
@@ -471,7 +615,7 @@ export const App: React.FC = () => {
                     <span className={active ? 'text-[#e2729b]' : 'opacity-75'}>{item.icon}</span>
                     <span>{item.label}</span>
                     {item.badge !== undefined && (
-                      <span className="ml-auto font-mono-editorial text-[10px] text-[#6f6a62]">
+                      <span className="ml-auto font-mono-editorial text-[11px] text-[#6f6a62]">
                         {item.badge}
                       </span>
                     )}
@@ -481,7 +625,7 @@ export const App: React.FC = () => {
             </nav>
 
             <div className="h-px bg-[#f4f1ea]/10 my-4 mx-1.5" />
-            <div className="font-mono-editorial text-[9.5px] tracking-[0.12em] text-[#6f6a62] uppercase px-2.5 pb-1.5">
+            <div className="font-mono-editorial text-[10.5px] tracking-[0.12em] text-[#6f6a62] uppercase px-2.5 pb-1.5">
               Home Shelves
             </div>
 
@@ -502,7 +646,7 @@ export const App: React.FC = () => {
                   <span className="w-1.5 h-1.5 rounded-full bg-[#8f887d]" />
                   All books
                 </span>
-                <span className="font-mono-editorial text-[10px] text-[#6f6a62]">{books.length}</span>
+                <span className="font-mono-editorial text-[11px] text-[#6f6a62]">{books.length}</span>
               </button>
 
               {shelves.map((s) => (
@@ -523,7 +667,7 @@ export const App: React.FC = () => {
                     <span className="w-1.5 h-1.5 rounded-full" style={{ background: s.color }} />
                     <span className="truncate">{s.name}</span>
                   </span>
-                  <span className="font-mono-editorial text-[10px] text-[#6f6a62]">
+                  <span className="font-mono-editorial text-[11px] text-[#6f6a62]">
                     {books.filter((b) => b.shelf_id === s.id).length}
                   </span>
                 </button>
@@ -545,9 +689,23 @@ export const App: React.FC = () => {
                   <span className="w-1.5 h-1.5 rounded-full bg-[#86efac]" />
                   On Kindle
                 </span>
-                <span className="font-mono-editorial text-[10px] text-[#6f6a62]">
-                  {books.filter((b) => b.kindle_status === 'sent').length}
+                <span className="font-mono-editorial text-[11px] text-[#6f6a62]">
+                  {books.filter(isOnKindle).length}
                 </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => goToView('tbr')}
+                className={`flex items-center justify-between px-2.5 py-1.5 rounded-md text-[12px] border-0 cursor-pointer transition-colors ${
+                  view === 'tbr' ? 'bg-[#1e1d1b] text-[#f4f1ea]' : 'bg-transparent text-[#c9c4ba] hover:bg-[#1e1d1b]'
+                }`}
+              >
+                <span className="inline-flex items-center gap-2">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#c9c4ba]" />
+                  TBR
+                </span>
+                <span className="font-mono-editorial text-[11px] text-[#6f6a62]">{tbr.length}</span>
               </button>
             </div>
           </div>
@@ -558,7 +716,7 @@ export const App: React.FC = () => {
             </div>
             <div className="min-w-0">
               <div className="text-[12px] font-medium truncate">Home Server</div>
-              <div className="font-mono-editorial text-[9px] text-[#6f6a62] flex items-center gap-1.5">
+              <div className="font-mono-editorial text-[10px] text-[#6f6a62] flex items-center gap-1.5">
                 <span className={`w-1.5 h-1.5 rounded-full ${offline ? 'bg-[#6f6a62]' : 'bg-[#86efac]'}`} />
                 {offline ? <span className="whitespace-nowrap tracking-[-0.02em]">{offlineLabel}</span> : `${directories.filter((d) => d.enabled).length} sources live`}
               </div>
@@ -567,16 +725,17 @@ export const App: React.FC = () => {
         </aside>
 
         {/* Main Content Canvas */}
-        <main className="min-w-0 w-full max-w-[960px] mx-auto px-4 sm:px-8 pt-4 sm:pt-6 pb-24 md:pb-12">
+        <main className={`min-w-0 w-full max-w-[960px] mx-auto px-4 sm:px-8 pt-4 sm:pt-6 ${rows.length > 0 ? 'pb-40 md:pb-28' : 'pb-24 md:pb-12'}`}>
           {view === 'journal' && (
             <JournalView
               books={books}
               activeBook={activeBook}
               onSelectBook={(b) => setActiveBookId(b.id)}
               onSendKindle={handleSendKindle}
+              onFindBook={handleFindBook}
               onUpdateMarginalia={handleUpdateMarginalia}
-              onOpenSlip={() => goToView('slip')}
-              onOpenAdd={() => setAddOpen(true)}
+              onOpenAdd={() => goToView('add')}
+              jobFor={jobFor}
               onEditBook={(b) => setEditingId(b.id)}
               onPreviewBook={(b) => setPreviewId(b.id)}
               sendingId={sendingId}
@@ -595,14 +754,18 @@ export const App: React.FC = () => {
                 setActiveBookId(b.id);
                 goToView('journal');
               }}
-              onOpenSlip={() => goToView('slip')}
               onSendKindle={handleSendKindle}
+              onFindBook={handleFindBook}
               onMoveBookShelf={handleMoveBookShelf}
               onReorderBook={handleReorderBook}
               onPlaceBook={handlePlaceBook}
               onDeleteBook={handleDeleteBook}
               onEditBook={(b) => setEditingId(b.id)}
               onPreviewBook={(b) => setPreviewId(b.id)}
+              jobFor={jobFor}
+              onSendMany={handleSendMany}
+              onMoveMany={handleMoveMany}
+              onRemoveMany={handleRemoveMany}
               onCreateShelf={handleCreateShelf}
               onDeleteShelf={handleDeleteShelf}
               sendingId={sendingId}
@@ -611,20 +774,36 @@ export const App: React.FC = () => {
 
           {view === 'dig' && (
             <DigView
+              // Looking for another title starts over, also from inside this view.
+              key={digQuery}
+              initialQuery={digQuery}
+              onSearched={(q) => {
+                lastSearch.current = q;
+              }}
+              onOpenTab={openDigTab}
+              desk={desk}
               directories={directories}
-              queue={queue}
-              onAcquire={handleAcquire}
               onOpenDirectories={() => goToView('directories')}
               onOpenScanner={() => setAddOpen(true)}
             />
           )}
 
-          {view === 'slip' && (
-            <SlipView
-              book={activeBook}
-              onSendKindle={handleSendKindle}
-              onUpdateProgress={handleUpdateProgress}
-              sendingId={sendingId}
+          {view === 'tbr' && (
+            <TbrView
+              desk={desk}
+              onOpenTab={openDigTab}
+              onFind={(item) => goToView('dig', item.title)}
+              onRemove={(item) => handleToggleTbr(item, item)}
+            />
+          )}
+
+          {view === 'add' && (
+            <AddView
+              books={books}
+              shelves={shelves}
+              onCreated={handleCreated}
+              onEditBook={(b) => setEditingId(b.id)}
+              onNotify={notify}
             />
           )}
 
@@ -646,14 +825,14 @@ export const App: React.FC = () => {
         className="md:hidden fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 bg-[#12110f]/95 backdrop-blur-md border-t border-[#f4f1ea]/10 pt-2 pb-[calc(10px+env(safe-area-inset-bottom,0px))] px-1"
       >
         {navItems.map((item) => {
-          const active = view === item.id;
+          const active = view === item.id || (view === 'tbr' && item.id === 'dig');
           return (
             <button
               key={item.id}
               type="button"
               onClick={() => goToView(item.id)}
               aria-current={active ? 'page' : undefined}
-              className={`bg-transparent border-0 flex flex-col items-center gap-1 font-mono-editorial text-[8.5px] tracking-[0.03em] cursor-pointer ${
+              className={`bg-transparent border-0 flex flex-col items-center gap-1 font-mono-editorial text-[10px] tracking-[0.03em] cursor-pointer ${
                 active ? 'text-[#f4f1ea]' : 'text-[#6f6a62]'
               }`}
             >
@@ -664,38 +843,31 @@ export const App: React.FC = () => {
         })}
       </nav>
 
-      {/* Add Book / ISBN / Upload Modal */}
+      {/* The add form over Dig */}
       <AddBookModal
         open={addOpen}
+        books={books}
         shelves={shelves}
         onClose={() => setAddOpen(false)}
-        onCreated={async (created) => {
-          setActiveBookId(created.id);
-          // An upload that matched a book already on a shelf went to that book.
-          notify(
-            created.filled_existing
-              ? `Added the file to “${created.title}”, already on your shelf`
-              : `Shelved “${created.title}”`
-          );
-          try {
-            commitBooks(await api.getBooks());
-          } catch {
-            // The book is saved; the list catches up on the next refresh.
-            commitBooks((prev) =>
-              prev.some((b) => b.id === created.id)
-                ? prev.map((b) => (b.id === created.id ? created : b))
-                : [...prev, created]
-            );
-          }
-        }}
+        onCreated={handleCreated}
         onNotify={notify}
       />
 
-      {/* Edit sheet for one book, and the EPUB preview that can lie on top of it */}
+      <LibrarySlip
+        rows={rows}
+        open={receiptOpen}
+        onOpen={setReceiptOpen}
+        onSend={handleSendMany}
+        onRetry={({ entry }) => entry.item && handleAcquire(entry.item)}
+        onDone={(done) => setReceipt((prev) => prev.filter((e) => !done.some((row) => row.entry.id === e.id)))}
+      />
+
+      {/* Edit sheet for one book, and the reader that can lie on top of it */}
       {editingBook && (
         <EditBookSheet
           key={editingBook.id}
           book={editingBook}
+          books={books}
           shelves={shelves}
           onClose={closeEdit}
           onChanged={handleBookChanged}
@@ -704,14 +876,14 @@ export const App: React.FC = () => {
           onNotify={notify}
         />
       )}
-      {previewBook && <PreviewSheet key={previewBook.id} book={previewBook} onClose={closePreview} />}
+      {previewBook && <ReaderSheet key={previewBook.id} book={previewBook} onClose={closePreview} />}
 
-      {/* Quiet Editorial Toast. It never takes a tap: buttons underneath it (Save, bottom nav) stay usable. */}
+      {/* Quiet Editorial Toast. It never takes a tap: buttons underneath it stay usable. The bottom of the page belongs to the receipt and the selection bar. */}
       {toast && (
         <div
           role="status"
           aria-live="polite"
-          className="pointer-events-none fixed bottom-20 md:bottom-6 right-4 z-[70] max-w-[320px] bg-[#f3efe8] text-[#171614] px-3.5 py-2.5 rounded-lg shadow-2xl font-mono-editorial text-[10.5px] border border-[#171614]/15"
+          className="pointer-events-none fixed top-[calc(60px+env(safe-area-inset-top,0px))] md:top-5 inset-x-4 mx-auto w-fit z-[70] max-w-[360px] bg-[#f3efe8] text-[#171614] px-3.5 py-2.5 rounded-lg shadow-2xl font-mono-editorial text-[11px] border border-[#171614]/15"
         >
           {toast}
         </div>

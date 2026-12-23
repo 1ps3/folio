@@ -124,15 +124,56 @@ export function findFilelessTwin({ title, author = '', isbn = '' }) {
 }
 
 /**
+ * A shelved book that already has a file and that this arrival would double, or
+ * null. It only leads to a question, so a missing author does not rule one out.
+ */
+export function findShelvedCopy({ title, author = '', isbn = '' }) {
+  const wantedIsbn = isbn13(isbn);
+  const rows = db.prepare('SELECT * FROM books ORDER BY created_at').all();
+  return (
+    rows.find((row) => {
+      const sameEdition = wantedIsbn !== '' && isbn13(row.isbn) === wantedIsbn;
+      const bothNamed = authorIsKnown(row.author) && authorIsKnown(author);
+      const sameWork = sameTitle(row.title, title) && (!bothNamed || sameAuthor(row.author, author));
+      return (sameEdition || sameWork) && resolveBookFile(row) !== null;
+    }) ?? null
+  );
+}
+
+// ── To be read ──
+
+/** The rows of the TBR list that are this book: the same link, the same edition, or the same title and writer. */
+export function findOnTbr({ title, author = '', isbn = '', downloadUrl = '' }) {
+  const wantedIsbn = isbn13(isbn);
+  return db.prepare('SELECT * FROM tbr').all().filter((row) => {
+    if (downloadUrl && row.download_url === downloadUrl) return true;
+    if (wantedIsbn && isbn13(row.isbn) === wantedIsbn) return true;
+    const bothNamed = authorIsKnown(row.author) && authorIsKnown(author);
+    return sameTitle(row.title, title) && (!bothNamed || sameAuthor(row.author, author));
+  });
+}
+
+export function removeFromTbr(row) {
+  db.prepare('DELETE FROM tbr WHERE id = ?').run(row.id);
+  dropUnusedCover(row.cover_url);
+}
+
+/** A book whose file has arrived is no longer waiting to be fetched. */
+export function dropFromTbr(book) {
+  for (const row of findOnTbr(book)) removeFromTbr(row);
+}
+
+/**
  * Adds what a new copy knows to a book that is already shelved, without
- * overwriting anything the owner has there: a blank year or ISBN is filled in,
+ * overwriting anything the owner has there: a blank year, ISBN or series is filled in,
  * and a stand-in cover gives way to real artwork. Returns true when coverUrl
  * became the book's cover.
  */
-export function enrichShelvedBook(book, { year = '', isbn = '', coverUrl = '' } = {}) {
+export function enrichShelvedBook(book, { year = '', isbn = '', coverUrl = '', series = '', seriesNo = '' } = {}) {
   const changes = {};
   if (!book.year && year) changes.year = year;
   if (!book.isbn && isbn) changes.isbn = isbn;
+  if (!book.series && series) Object.assign(changes, { series, series_no: seriesNo });
   if (coverUrl && coverUrl !== book.cover_url && hasStandInCover(book)) changes.cover_url = coverUrl;
 
   const keys = Object.keys(changes);
@@ -147,7 +188,7 @@ export function enrichShelvedBook(book, { year = '', isbn = '', coverUrl = '' } 
 
 /**
  * What an EPUB says about itself, for filling in what nobody typed:
- * { title, author, year, isbn, cover } with '' or null for anything missing.
+ * { title, author, year, isbn, series, seriesNo, cover } with '' or null for anything missing.
  * A file the reader cannot make sense of is still a file the owner chose to
  * shelve, so trouble here is not an error: the answer is null.
  */
@@ -161,6 +202,8 @@ export async function epubDetails(filePath) {
       author: line(info.author, 200),
       year: /^\d{4}$/.test(info.year) ? info.year : '',
       isbn: line(info.isbn, 20).replace(/[^0-9Xx-]/g, ''),
+      series: line(info.series, 120),
+      seriesNo: line(info.seriesNo, 10),
       cover: cover && cover.data.length <= MAX_COVER_BYTES ? cover.data : null
     };
   } catch {
@@ -187,7 +230,7 @@ export function storeBookFile(book, sourcePath, kind, sourceName) {
   }
 
   try {
-    db.prepare("UPDATE books SET epub_path = ?, file_size_bytes = ?, kindle_status = 'ready', source_name = ? WHERE id = ?")
+    db.prepare("UPDATE books SET epub_path = ?, file_size_bytes = ?, kindle_status = 'ready', source_name = ?, read_chapter = 0, read_block = 0 WHERE id = ?")
       .run(path.basename(finalPath), fs.statSync(finalPath).size, sourceName || book.source_name, book.id);
   } catch (err) {
     // Unless it took the place of the old file, do not leave a file that no book points to.
@@ -231,9 +274,10 @@ export function storeCoverImage(bookId, body) {
   return `/data/covers/${name}`;
 }
 
-/** Deletes a stored cover that no book shows any more. The bundled sample covers are never touched. */
+/** Deletes a stored cover that no book, shelved or to be read, shows any more. The bundled sample covers are never touched. */
 export function dropUnusedCover(coverUrl) {
   if (typeof coverUrl !== 'string' || !coverUrl.startsWith('/data/covers/')) return;
   if (db.prepare('SELECT 1 FROM books WHERE cover_url = ? LIMIT 1').get(coverUrl)) return;
+  if (db.prepare('SELECT 1 FROM tbr WHERE cover_url = ? LIMIT 1').get(coverUrl)) return;
   fs.rmSync(path.join(COVER_CACHE_DIR, path.basename(coverUrl)), { force: true });
 }

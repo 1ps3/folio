@@ -1,17 +1,23 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CaretLeft, CaretRight } from '@phosphor-icons/react';
 import { api } from '../api';
 import { Book3D } from '../components/Book3D';
-import { fileKind, fileSizeLabel } from '../format';
-import type { Book } from '../types';
+import { NO_FILE_LABEL, fileKind, fileSizeLabel, isOnKindle } from '../format';
+import { DownloadBar } from '../components/DownloadBar';
+import { seriesLabel } from '../libraryList';
+import type { Book, QueueJob } from '../types';
 
 interface JournalViewProps {
   books: Book[];
   activeBook: Book | null;
   onSelectBook: (book: Book) => void;
   onSendKindle: (book: Book) => Promise<void>;
+  /** Searches the directories for a file for this book. */
+  onFindBook: (book: Book) => void;
+  /** The download that is fetching this book's file right now. */
+  jobFor: (book: Book) => QueueJob | undefined;
   /** Resolves to true once the note is saved. */
   onUpdateMarginalia: (book: Book, note: string) => Promise<boolean>;
-  onOpenSlip: () => void;
   onOpenAdd: () => void;
   onEditBook: (book: Book) => void;
   /** Opens the book's EPUB for reading. */
@@ -33,8 +39,9 @@ export const JournalView: React.FC<JournalViewProps> = ({
   activeBook,
   onSelectBook,
   onSendKindle,
+  onFindBook,
+  jobFor,
   onUpdateMarginalia,
-  onOpenSlip,
   onOpenAdd,
   onEditBook,
   onPreviewBook,
@@ -45,11 +52,37 @@ export const JournalView: React.FC<JournalViewProps> = ({
   const [draftNote, setDraftNote] = useState('');
   const [savingNote, setSavingNote] = useState(false);
 
-  const kindleCount = books.filter((b) => b.kindle_status === 'sent').length;
+  const kindleCount = books.filter(isOnKindle).length;
   const waitingCount = Math.max(0, books.length - kindleCount);
   const today = mastheadDate();
 
   const book = activeBook || books[0] || null;
+
+  // The newest arrival stands first; books that arrived together keep their shelf order.
+  const strip = useMemo(() => [...books].sort((a, b) => b.created_at.localeCompare(a.created_at)), [books]);
+
+  // A mouse cannot swipe the strip, so it gets arrows whenever there is more to see.
+  const stripRef = useRef<HTMLDivElement>(null);
+  const [more, setMore] = useState({ left: false, right: false });
+  const measureStrip = useCallback(() => {
+    const el = stripRef.current;
+    if (!el) return;
+    const left = el.scrollLeft > 4;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
+    setMore((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+  }, []);
+  useEffect(() => {
+    const el = stripRef.current;
+    if (!el) return;
+    measureStrip();
+    const observer = new ResizeObserver(measureStrip);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [measureStrip, strip.length]);
+  const turnStrip = (direction: -1 | 1) => {
+    const el = stripRef.current;
+    if (el) el.scrollBy({ left: direction * Math.max(120, el.clientWidth - 120), behavior: 'smooth' });
+  };
 
   const startEditNote = () => {
     if (!book) return;
@@ -66,12 +99,13 @@ export const JournalView: React.FC<JournalViewProps> = ({
     if (saved) setEditingNote(false);
   };
 
+  const incoming = book && jobFor(book);
   const kind = book ? fileKind(book) : 'EPUB';
-  const sizeLabel = (book && fileSizeLabel(book)) || 'PHYSICAL EDITION';
+  const sizeLabel = (book && fileSizeLabel(book)) || (book?.epub_path ? kind : NO_FILE_LABEL);
 
   return (
     <section>
-      <div className="flex items-center justify-between font-mono-editorial text-[9.5px] tracking-[0.14em] text-[#6f6a62] py-2 border-y border-[#f4f1ea]/10">
+      <div className="flex items-center justify-between font-mono-editorial text-[10.5px] tracking-[0.14em] text-[#6f6a62] py-2 border-y border-[#f4f1ea]/10">
         <span>VOL. 1</span>
         <span>{book?.catalog_no || 'NO. 0001'}</span>
         <span>{today}</span>
@@ -105,20 +139,16 @@ export const JournalView: React.FC<JournalViewProps> = ({
             <button
               type="button"
               onClick={() => setTurned((v) => !v)}
-              className="bg-transparent border-0 cursor-pointer font-mono-editorial text-[9.5px] tracking-[0.09em] uppercase text-[#6f6a62] hover:text-[#c9c4ba] py-1 px-2 transition-colors"
+              className="bg-transparent border-0 cursor-pointer font-mono-editorial text-[10.5px] tracking-[0.09em] uppercase text-[#6f6a62] hover:text-[#c9c4ba] py-1 px-2 transition-colors"
             >
               {turned ? 'Show front cover ↻' : 'Inspect spine ↻'}
             </button>
           </div>
 
           <div className="flex flex-col gap-1.5 min-w-0">
-            <div className="font-mono-editorial text-[10.5px] tracking-[0.14em] text-[#e2729b] uppercase">
+            <div className="font-mono-editorial text-[11px] tracking-[0.14em] text-[#e2729b] uppercase">
               {(book.shelf_name || 'Personal Shelf').toUpperCase()} ·{' '}
-              {book.kindle_status === 'sent'
-                ? 'ON KINDLE'
-                : book.kindle_status === 'ready'
-                  ? `${kind} READY`
-                  : 'PHYSICAL'}
+              {!book.epub_path ? NO_FILE_LABEL : isOnKindle(book) ? 'ON KINDLE' : `${kind} READY`}
             </div>
 
             <h2 className="font-serif-editorial italic font-normal text-[30px] sm:text-[38px] leading-[1.06] tracking-[-0.02em] text-[#f4f1ea] m-0">
@@ -128,6 +158,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
             <div className="text-[13.5px] text-[#8f887d] mb-1.5">
               {book.author}
               {book.year ? ` · ${book.year}` : ''}
+              {book.series ? ` · ${seriesLabel(book)}` : ''}
             </div>
 
             {editingNote ? (
@@ -180,35 +211,33 @@ export const JournalView: React.FC<JournalViewProps> = ({
               </p>
             )}
 
-            <div className="font-mono-editorial text-[10px] tracking-[0.11em] text-[#6f6a62] uppercase mb-3">
+            <div className="font-mono-editorial text-[11px] tracking-[0.11em] text-[#6f6a62] uppercase mb-3">
               {sizeLabel} · {book.source_name} · {book.pages} PAGES
             </div>
 
             <div className="inline-flex items-center justify-center sm:justify-start gap-5 flex-wrap">
-              <button
-                type="button"
-                disabled={sendingId === book.id}
-                onClick={() => onSendKindle(book)}
-                className={`bg-transparent border-0 border-b-[1.5px] pb-1 text-[13px] font-medium cursor-pointer transition-colors ${
-                  book.kindle_status === 'sent'
-                    ? 'text-[#86efac] border-[#86efac]'
-                    : 'text-[#f4f1ea] border-[#e2729b] hover:text-[#e2729b]'
-                }`}
-              >
-                {sendingId === book.id
-                  ? 'Sending to Kindle…'
-                  : book.kindle_status === 'sent'
-                    ? 'Send to Kindle again →'
-                    : `Send ${kind} to Kindle →`}
-              </button>
-
-              <button
-                type="button"
-                onClick={onOpenSlip}
-                className="bg-transparent border-0 border-b border-[#f4f1ea]/20 hover:border-[#f4f1ea] pb-1 text-[13px] text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer transition-colors"
-              >
-                Open library slip
-              </button>
+              {incoming ? (
+                <DownloadBar job={incoming} className="min-w-[130px] text-left" />
+              ) : (
+                <button
+                  type="button"
+                  disabled={sendingId === book.id}
+                  onClick={() => (book.epub_path ? onSendKindle(book) : onFindBook(book))}
+                  className={`bg-transparent border-0 border-b-[1.5px] pb-1 text-[13px] font-medium cursor-pointer transition-colors ${
+                    isOnKindle(book)
+                      ? 'text-[#86efac] border-[#86efac]'
+                      : 'text-[#f4f1ea] border-[#e2729b] hover:text-[#e2729b]'
+                  }`}
+                >
+                  {sendingId === book.id
+                    ? 'Sending to Kindle…'
+                    : !book.epub_path
+                      ? 'Find this book →'
+                      : isOnKindle(book)
+                        ? 'Send to Kindle again →'
+                        : `Send ${kind} to Kindle →`}
+                </button>
+              )}
 
               {book.epub_path &&
                 (kind === 'PDF' ? (
@@ -226,7 +255,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
                     onClick={() => onPreviewBook(book)}
                     className="bg-transparent border-0 border-b border-[#f4f1ea]/20 hover:border-[#f4f1ea] pb-1 text-[13px] text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer transition-colors"
                   >
-                    Preview
+                    Read
                   </button>
                 ))}
 
@@ -266,20 +295,48 @@ export const JournalView: React.FC<JournalViewProps> = ({
       <div className="border-t border-[#f4f1ea]/10 pt-5">
         <div className="flex items-baseline justify-between mb-4 gap-3">
           <div>
-            <div className="font-mono-editorial text-[9px] tracking-[0.14em] text-[#e2729b] uppercase mb-0.5">
+            <div className="font-mono-editorial text-[10px] tracking-[0.14em] text-[#e2729b] uppercase mb-0.5">
               YOUR COLLECTION
             </div>
             <h3 className="font-serif-editorial italic font-normal text-[21px] text-[#f4f1ea] m-0">
               Still waiting on the shelf
             </h3>
           </div>
-          <span className="font-mono-editorial text-[9.5px] tracking-[0.1em] text-[#6f6a62] shrink-0">
-            {books.length} VOLUMES
-          </span>
+          <div className="flex items-center gap-3 shrink-0">
+            <span className="font-mono-editorial text-[10.5px] tracking-[0.1em] text-[#6f6a62]">
+              {books.length} VOLUMES
+            </span>
+            {(more.left || more.right) && (
+              <div className="hidden sm:flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => turnStrip(-1)}
+                  disabled={!more.left}
+                  aria-label="Earlier books in the row"
+                  className="w-8 h-8 grid place-items-center rounded-lg bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/10 text-[#c9c4ba] cursor-pointer disabled:opacity-35 disabled:cursor-default transition-colors"
+                >
+                  <CaretLeft size={14} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => turnStrip(1)}
+                  disabled={!more.right}
+                  aria-label="More books in the row"
+                  className="w-8 h-8 grid place-items-center rounded-lg bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/10 text-[#c9c4ba] cursor-pointer disabled:opacity-35 disabled:cursor-default transition-colors"
+                >
+                  <CaretRight size={14} />
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
-        <div className="flex gap-5 overflow-x-auto no-scrollbar pt-2 pb-3 px-1 snap-x">
-          {books.map((item) => {
+        <div
+          ref={stripRef}
+          onScroll={measureStrip}
+          className="flex gap-5 overflow-x-auto no-scrollbar pt-2 pb-3 px-1 snap-x"
+        >
+          {strip.map((item) => {
             const isActive = book?.id === item.id;
             return (
               <button

@@ -67,6 +67,13 @@ before(async () => {
       case '/dl/slow.epub':
         await new Promise((resolve) => setTimeout(resolve, 250));
         return send('application/epub+zip', epub);
+      case '/dl/pieces.epub':
+        res.writeHead(200, { 'content-type': 'application/epub+zip', 'content-length': epub.length });
+        for (let i = 0; i < 4; i++) {
+          res.write(epub.subarray(Math.floor((i * epub.length) / 4), Math.floor(((i + 1) * epub.length) / 4)));
+          await new Promise((resolve) => setTimeout(resolve, 300));
+        }
+        return res.end();
       case '/dl/moved.epub':
         res.writeHead(302, { location: `${elsewhere.origin}/file.epub` });
         return res.end();
@@ -601,6 +608,59 @@ describe('importing from a folder on the server', () => {
   });
 });
 
+describe('the TBR list', () => {
+  const tbr = async () => (await get('/api/tbr')).json();
+  const wanted = (extra) => ({ title: 'Middlemarch', author: 'George Eliot', sourceId: catalogDir.id, sourceName: 'Home Catalog', ...extra });
+
+  test('keeps a search result with its cover, once', async () => {
+    const saved = await json('POST', '/api/tbr', wanted({ downloadUrl: `${catalog.origin}/dl/good.epub?middlemarch`, coverUrl: `${catalog.origin}/c/cover.jpg` }));
+    assert.equal(saved.statusCode, 200, saved.body);
+    assert.match(saved.json().coverUrl, /^\/data\/covers\/tbr-/);
+    const again = await json('POST', '/api/tbr', wanted({ author: 'Eliot, George', downloadUrl: '' }));
+    assert.equal(again.json().id, saved.json().id);
+    assert.equal((await tbr()).length, 1);
+    assert.equal((await json('POST', '/api/tbr', { title: '' })).statusCode, 400);
+    assert.equal((await json('POST', '/api/tbr', wanted({ downloadUrl: 'file:///etc/passwd' }))).statusCode, 400);
+  });
+
+  test('a book leaves it once its file is here, and keeps the cover', async () => {
+    const [entry] = await tbr();
+    const failed = await acquire({ ...entry, downloadUrl: `${catalog.origin}/dl/page.epub` });
+    assert.equal(failed.status, 'failed');
+    assert.equal((await tbr()).length, 1, 'a failed download changes nothing');
+    assert.ok(fs.existsSync(path.join(COVER_CACHE_DIR, path.basename(entry.coverUrl))));
+
+    const job = await acquire(entry);
+    assert.equal(job.status, 'ready', job.error);
+    assert.deepEqual(await tbr(), []);
+    assert.equal(bookFor(job).cover_url, entry.coverUrl);
+    assert.ok(fs.existsSync(path.join(COVER_CACHE_DIR, path.basename(entry.coverUrl))));
+  });
+
+  test('taking a book off deletes the cover nobody else shows', async () => {
+    const entry = (await json('POST', '/api/tbr', wanted({ title: 'Romola', coverUrl: `${catalog.origin}/c/cover.jpg` }))).json();
+    const file = path.join(COVER_CACHE_DIR, path.basename(entry.coverUrl));
+    assert.ok(fs.existsSync(file));
+    assert.equal((await app.inject({ method: 'DELETE', url: `/api/tbr/${entry.id}` })).statusCode, 200);
+    assert.equal(fs.existsSync(file), false);
+    assert.equal((await app.inject({ method: 'DELETE', url: `/api/tbr/${entry.id}` })).statusCode, 404);
+  });
+});
+
+describe('the progress of a download', () => {
+  test('is written to the job while the file arrives', async () => {
+    const started = (await json('POST', '/api/acquire', { title: 'In Pieces', sourceId: catalogDir.id, downloadUrl: `${catalog.origin}/dl/pieces.epub` })).json();
+    const seen = new Set();
+    await waitFor(() => {
+      const row = db.prepare('SELECT * FROM queue_jobs WHERE id = ?').get(started.id);
+      if (row.status === 'downloading') seen.add(row.progress);
+      return FINISHED.includes(row.status);
+    }, 8000, 'the pieces to arrive');
+    const between = [...seen].filter((progress) => progress > 15 && progress <= 75);
+    assert.ok(between.length > 0, `saw ${[...seen]}`);
+  });
+});
+
 describe('delivering to the Kindle by email', () => {
   let smtp;
   let rejecting;
@@ -679,6 +739,20 @@ describe('delivering to the Kindle by email', () => {
     assert.match(smtp.messages.at(-1).data, /Northanger Abbey\.epub/);
   });
 
+  test('the test button sends a small page the same way', async () => {
+    const res = await app.inject({ method: 'POST', url: '/api/settings/test-kindle' });
+    assert.equal(res.statusCode, 200, res.body);
+    assert.match(res.json().message, /accepted it.*add approved@example\.org to the approved senders/);
+    assert.match(smtp.messages.at(-1).to[0], /<reader@kindle\.com>/);
+    assert.match(smtp.messages.at(-1).data, /filename="?Folio test\.txt"?/);
+
+    await json('PUT', '/api/settings', { kindleEmail: '' });
+    const unset = await app.inject({ method: 'POST', url: '/api/settings/test-kindle' });
+    assert.equal(unset.statusCode, 409);
+    assert.match(unset.json().error, /isn’t set up yet\. Add your Kindle’s email address/);
+    await json('PUT', '/api/settings', { kindleEmail: 'reader@kindle.com' });
+  });
+
   test('when the mail server refuses, the book stays and the failure is reported', async () => {
     await json('PUT', '/api/settings', { smtpPort: rejecting.port });
 
@@ -698,7 +772,7 @@ describe('delivering to the Kindle by email', () => {
     await json('PUT', '/api/settings', { smtpPort: 1 });
     const res = await app.inject({ method: 'POST', url: `/api/books/${book.id}/send-kindle` });
     assert.equal(res.statusCode, 502);
-    assert.match(res.json().error, /mail server did not accept the delivery/);
+    assert.match(res.json().error, /could not connect to the mail server/);
   });
 
   test('a sender address is required', async () => {
