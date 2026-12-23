@@ -218,9 +218,12 @@ function answerOf(network) {
   return Promise.race([network.catch(() => null), silence]).finally(() => clearTimeout(timer));
 }
 
-/** A library saved while signed in must not be readable by someone who is not. */
+/**
+ * What was saved while signed in must not be readable by someone who is not:
+ * the shelves, and the covers, which show what stands on them.
+ */
 function forgetLibrary() {
-  return caches.delete(LIBRARY_CACHE);
+  return Promise.all([caches.delete(LIBRARY_CACHE), caches.delete(COVER_CACHE)]);
 }
 
 async function saved(cacheName, request) {
