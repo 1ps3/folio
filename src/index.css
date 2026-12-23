@@ -422,6 +422,312 @@ html, body {
 .shelf-tier-row {
   position: relative;
   z-index: 5;
+  isolation: isolate;
+}
+
+/* ── Bookcase Cabinet Backdrop Styles (1A–1D + Original) ── */
+.cabinet-original {
+  background: linear-gradient(180deg, #131210 0%, #191714 100%);
+}
+.cabinet-recessed {
+  background:
+    radial-gradient(ellipse 65% 85% at 50% 0%, rgba(255, 196, 120, 0.068), transparent 78%),
+    linear-gradient(180deg, #191510, #14110e 65%, #100e0c);
+  box-shadow:
+    inset 0 18px 24px -12px rgba(0, 0, 0, 0.72),
+    inset 0 -10px 18px -12px rgba(0, 0, 0, 0.65);
+}
+.cabinet-recessed::before,
+.cabinet-recessed::after,
+.cabinet-paneled::before,
+.cabinet-paneled::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  width: 10px;
+  background: linear-gradient(90deg, #30241b, #241b15 58%, #19130f);
+  box-shadow: inset -1px 0 rgba(255, 218, 173, 0.08), 5px 0 12px rgba(0, 0, 0, 0.36);
+  pointer-events: none;
+  z-index: -1;
+}
+.cabinet-recessed::before,
+.cabinet-paneled::before { left: 0; }
+.cabinet-recessed::after,
+.cabinet-paneled::after { right: 0; transform: scaleX(-1); }
+
+.cabinet-paneled {
+  background:
+    radial-gradient(ellipse 85% 90% at 50% 0%, rgba(241, 183, 108, 0.058), transparent 75%),
+    repeating-linear-gradient(
+      90deg,
+      transparent 0 117px,
+      rgba(0, 0, 0, 0.24) 117px 118px,
+      rgba(255, 223, 181, 0.036) 118px 119px,
+      transparent 119px 120px
+    ),
+    linear-gradient(180deg, #1d1813, #15120f);
+  box-shadow:
+    inset 0 18px 24px -12px rgba(0, 0, 0, 0.72),
+    inset 0 -10px 18px -12px rgba(0, 0, 0, 0.65);
+}
+
+.cabinet-gallery {
+  background:
+    radial-gradient(ellipse 34% 105% at 25% -12%, rgba(255, 204, 135, 0.098), transparent 78%),
+    radial-gradient(ellipse 34% 105% at 75% -12%, rgba(255, 204, 135, 0.098), transparent 78%),
+    #141210;
+  box-shadow: inset 0 14px 26px -12px rgba(0, 0, 0, 0.62);
+}
+@media (max-width: 639px) {
+  .cabinet-gallery {
+    background:
+      radial-gradient(ellipse 68% 100% at 50% -10%, rgba(255, 204, 135, 0.1), transparent 78%),
+      #141210;
+  }
+}
+.cabinet-gallery::before,
+.cabinet-gallery::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  width: 5px;
+  background: linear-gradient(90deg, #2a2018, #1a1410);
+  pointer-events: none;
+  z-index: -1;
+}
+.cabinet-gallery::before { left: 0; }
+.cabinet-gallery::after { right: 0; transform: scaleX(-1); }
+
+.cabinet-rail {
+  background:
+    radial-gradient(ellipse 52% 72% at 32% -4%, rgba(255, 198, 126, 0.095), transparent 74%),
+    linear-gradient(180deg, transparent 22px, rgba(212, 180, 124, 0.16) 22px, rgba(90, 68, 36, 0.22) 24px, transparent 25px),
+    linear-gradient(180deg, #1b1611 0%, #15110d 62%, #110e0b 100%);
+  box-shadow:
+    inset 0 20px 26px -14px rgba(0, 0, 0, 0.78),
+    inset 0 -14px 20px -12px rgba(59, 45, 34, 0.35);
+}
+.cabinet-rail::before,
+.cabinet-rail::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  width: 12px;
+  background: linear-gradient(90deg, #36291e 0%, #261d16 55%, #18120e 85%, #2b2119 100%);
+  box-shadow: inset -1px 0 rgba(232, 206, 158, 0.11), 6px 0 14px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+  z-index: -1;
+}
+.cabinet-rail::before { left: 0; }
+.cabinet-rail::after { right: 0; transform: scaleX(-1); }
+
+/* ── Lamp-Lit Paper Shelf Props (3A Warm Stock [default], 3B Aged, 3C Stamped, Original) ── */
+.shelf-props-warm .shelf-postcard,
+.shelf-props-warm .shelf-due-slip {
+  background:
+    radial-gradient(ellipse at 24% 8%, rgba(255, 244, 211, 0.24), transparent 68%),
+    linear-gradient(155deg, #ebe3d4 0%, #e1d7c5 54%, #d5cbb8 100%);
+  color: #382d24;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 244, 220, 0.4),
+    inset 0 0 5px rgba(121, 84, 50, 0.16),
+    0 2px 3px rgba(22, 14, 9, 0.6),
+    2px 7px 13px rgba(8, 5, 3, 0.52);
+}
+.shelf-props-warm .shelf-postcard::after,
+.shelf-props-warm .shelf-due-slip::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='48'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.82' numOctaves='3' stitchTiles='stitch' seed='8'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E");
+  opacity: 0.055;
+  mix-blend-mode: multiply;
+  pointer-events: none;
+}
+.shelf-props-warm .shelf-due-slip-tag { color: #8f3451; }
+.shelf-props-warm .shelf-postcard-cap { color: #453729; }
+.shelf-props-warm .shelf-postcard-art {
+  background: linear-gradient(155deg, #873849, #542b34 52%, #281d1c);
+}
+
+.shelf-props-aged .shelf-due-slip {
+  background:
+    repeating-linear-gradient(180deg, transparent 0 10px, rgba(121, 84, 50, 0.09) 10px 11px),
+    linear-gradient(150deg, #e2d3b9, #c9b797);
+  color: #35291f;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 244, 220, 0.3),
+    inset 0 0 6px rgba(118, 82, 51, 0.22),
+    2px 7px 13px rgba(8, 5, 3, 0.56);
+}
+.shelf-props-aged .shelf-postcard {
+  background: linear-gradient(150deg, #e2d3b9, #c9b797);
+  color: #35291f;
+  box-shadow:
+    inset 0 0 0 1px rgba(118, 82, 51, 0.24),
+    2px 7px 13px rgba(8, 5, 3, 0.56);
+}
+.shelf-props-aged .shelf-due-slip-tag { color: #813447; }
+.shelf-props-aged .shelf-postcard-art {
+  background: linear-gradient(155deg, #7c3442, #4b242c 55%, #231919);
+}
+.shelf-props-aged .shelf-postcard-cap { color: #4a3a2b; }
+
+.shelf-props-stamped .shelf-due-slip {
+  background:
+    linear-gradient(180deg, rgba(143, 52, 81, 0.14) 0 13px, rgba(143, 52, 81, 0.32) 13px 14px, transparent 14px),
+    linear-gradient(155deg, #e7dcc8 0%, #d4c6ae 100%);
+  color: #33271e;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 244, 220, 0.34),
+    inset 0 -3px 6px rgba(65, 44, 25, 0.14),
+    2px 7px 13px rgba(8, 5, 3, 0.58);
+}
+.shelf-props-stamped .shelf-due-slip-tag { color: #832d48; }
+.shelf-props-stamped .shelf-postcard {
+  background:
+    radial-gradient(ellipse at 30% 10%, rgba(255, 242, 212, 0.22), transparent 65%),
+    linear-gradient(155deg, #e6dac5 0%, #cfc1a8 100%);
+  box-shadow:
+    inset 0 0 0 1.5px rgba(131, 45, 72, 0.32),
+    inset 0 0 0 3px rgba(231, 220, 200, 0.7),
+    2px 7px 14px rgba(8, 5, 3, 0.58);
+}
+.shelf-props-stamped .shelf-postcard-art {
+  background: linear-gradient(155deg, #833447, #4d242e 55%, #231819);
+}
+.shelf-props-stamped .shelf-postcard-cap { color: #4a392b; font-weight: 600; }
+
+/* ── 3D Covers Status Cues (4D Ribbon + Ghost [default] & 4A Inscribed Baseline) ── */
+.cover-stage-lent .book3d-front {
+  filter: saturate(0.42) brightness(0.68);
+}
+.cover-stage-ghost .book3d-front {
+  filter: saturate(0.32) brightness(0.56);
+  outline: 1.5px dashed rgba(212, 180, 124, 0.62);
+  outline-offset: 2px;
+}
+.cover-corner-ribbon {
+  position: absolute;
+  left: 14px;
+  bottom: 8px;
+  width: 9px;
+  height: 22px;
+  z-index: 6;
+  pointer-events: none;
+  filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.6));
+}
+.cover-foot-slip {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%) rotate(-2.5deg);
+  background: linear-gradient(155deg, #ebe3d4, #d5cbb8);
+  color: #382d24;
+  padding: 2px 7px;
+  border-radius: 2px;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.65);
+  z-index: 7;
+  pointer-events: none;
+}
+.cover-baseline-reading {
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(244, 241, 234, 0.14) 20%,
+    rgba(244, 241, 234, 0.14) calc(50% - 13px),
+    #e2729b calc(50% - 13px),
+    #e2729b calc(50% + 13px),
+    rgba(244, 241, 234, 0.14) calc(50% + 13px),
+    rgba(244, 241, 234, 0.14) 80%,
+    transparent
+  );
+}
+.cover-baseline-lent {
+  border-top: 1.5px dashed rgba(212, 180, 124, 0.58);
+}
+
+/* ── Empty Library Cobweb & Shelf Scene ── */
+.empty-cobweb-tl {
+  position: absolute;
+  top: 0;
+  left: 10px;
+  width: 108px;
+  height: 82px;
+  opacity: 0.26;
+  pointer-events: none;
+  z-index: 2;
+}
+.empty-cobweb-tr {
+  position: absolute;
+  top: 0;
+  right: 10px;
+  width: 96px;
+  height: 74px;
+  opacity: 0.25;
+  transform: scaleX(-1);
+  pointer-events: none;
+  z-index: 2;
+}
+@media (max-width: 639px) {
+  .empty-cobweb-tl,
+  .empty-cobweb-tr {
+    width: 68px;
+    height: 52px;
+  }
+}
+.empty-dust-mote {
+  position: absolute;
+  border-radius: 50%;
+  background: #e4cfa5;
+  pointer-events: none;
+  z-index: 1;
+}
+.empty-candle-glow {
+  position: absolute;
+  top: -40px;
+  width: 110px;
+  height: 110px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 198, 112, 0.18) 0%, rgba(255, 165, 76, 0.06) 48%, transparent 72%);
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .empty-candle-glow {
+    animation: shelf-candle-flicker 3.2s ease-in-out infinite;
+  }
+}
+.empty-flat-card {
+  position: absolute;
+  left: 44px;
+  bottom: 2px;
+  width: 56px;
+  height: 10px;
+  border-radius: 1.5px;
+  background: linear-gradient(155deg, #ebe3d4, #cec0a7);
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.55);
+  transform: skewX(-18deg);
+  z-index: 3;
+  pointer-events: none;
+}
+.empty-flat-card::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  top: 4px;
+  height: 1.5px;
+  background: rgba(143, 52, 81, 0.45);
 }
 
 /* Engraved brass room plaque for Room Bays */

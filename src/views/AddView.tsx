@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { FileCsv, UploadSimple } from '@phosphor-icons/react';
 import { api } from '../api';
 import { AddBookForm } from '../components/AddBookForm';
@@ -8,9 +8,12 @@ import { STOCK_COVER } from '../cover';
 import { errorText } from '../format';
 import type { Book, CsvImportResult, Shelf } from '../types';
 
+export type AddFocusMode = 'isbn' | 'upload' | 'csv';
+
 interface AddViewProps {
   books: Book[];
   shelves: Shelf[];
+  initialMode?: AddFocusMode;
   onCreated: (book: Book) => void;
   onImported: () => Promise<void>;
   onEditBook: (book: Book) => void;
@@ -18,12 +21,27 @@ interface AddViewProps {
 }
 
 /** Scan, type or upload one book after another; each one added stands below the form. */
-export const AddView: React.FC<AddViewProps> = ({ books, shelves, onCreated, onImported, onEditBook, onNotify }) => {
+export const AddView: React.FC<AddViewProps> = ({
+  books,
+  shelves,
+  initialMode = 'isbn',
+  onCreated,
+  onImported,
+  onEditBook,
+  onNotify
+}) => {
   const [draft, setDraft] = useState<BookDraft>({ title: '', coverUrl: '', pages: 320 });
   const [addedIds, setAddedIds] = useState<string[]>([]);
   const [importShelfId, setImportShelfId] = useState<string>('');
   const [importingCsv, setImportingCsv] = useState(false);
   const [importSummary, setImportSummary] = useState<CsvImportResult | null>(null);
+  const csvCardRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (initialMode === 'csv') {
+      csvCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [initialMode]);
 
   const effectiveImportShelf = importShelfId || shelves[0]?.id || '';
 
@@ -72,6 +90,7 @@ export const AddView: React.FC<AddViewProps> = ({ books, shelves, onCreated, onI
         <div className="min-w-0 order-2 md:order-1">
           <AddBookForm
             roomy
+            initialTab={initialMode === 'upload' ? 'upload' : 'isbn'}
             books={books}
             shelves={shelves}
             onDraft={setDraft}
@@ -102,7 +121,7 @@ export const AddView: React.FC<AddViewProps> = ({ books, shelves, onCreated, onI
       </div>
 
       {/* Bulk CSV Import (Goodreads / StoryGraph) */}
-      <div className="mt-8 pt-6 border-t border-[#f4f1ea]/10">
+      <div ref={csvCardRef} className="mt-8 pt-6 border-t border-[#f4f1ea]/10">
         <div className="bg-[#12110f] border border-[#f4f1ea]/10 rounded-xl p-4 sm:p-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="min-w-0">

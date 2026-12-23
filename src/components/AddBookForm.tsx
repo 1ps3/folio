@@ -19,6 +19,8 @@ interface AddBookFormProps {
   active?: boolean;
   /** On the Add page the scanner gets a large button of its own. */
   roomy?: boolean;
+  /** Start on either the ISBN scanner/manual form or the EPUB/PDF file upload tab. */
+  initialTab?: 'isbn' | 'upload';
   books: Book[];
   shelves: Shelf[];
   onDraft?: (draft: BookDraft) => void;
@@ -35,6 +37,7 @@ const dropArea =
 export const AddBookForm: React.FC<AddBookFormProps> = ({
   active = true,
   roomy = false,
+  initialTab = 'isbn',
   books,
   shelves,
   onDraft,
@@ -42,7 +45,8 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
   onDone,
   onNotify
 }) => {
-  const [tab, setTab] = useState<'isbn' | 'upload'>('isbn');
+  const [tab, setTab] = useState<'isbn' | 'upload'>(initialTab);
+  useEffect(() => setTab(initialTab), [initialTab]);
   const [isbn, setIsbn] = useState('');
   const [lookingUp, setLookingUp] = useState(false);
   const [scanning, setScanning] = useState(false);

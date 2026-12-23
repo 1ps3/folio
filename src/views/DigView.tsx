@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Barcode, ListBullets, Plus, SlidersHorizontal, SquaresFour } from '@phosphor-icons/react';
+import { Barcode, ListBullets, MagnifyingGlass, Plus, SlidersHorizontal, SquaresFour } from '@phosphor-icons/react';
 import { api } from '../api';
 import { Book3D } from '../components/Book3D';
 import { BookPeek } from '../components/BookPeek';
@@ -144,33 +144,37 @@ export const DigView: React.FC<DigViewProps> = ({
         </div>
       </div>
 
-      {/* Search + ISBN Barcode Scan */}
-      <form onSubmit={handleSubmit} className="flex gap-2 mb-3">
-        <input
-          type="text"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search title, author, or ISBN across your directories…"
-          aria-label="Search your directories"
-          maxLength={200}
-          enterKeyHint="search"
-          className="flex-1 min-w-0 bg-[#f3efe8] text-[#171614] placeholder:text-[#8c8478] border-0 rounded-lg px-3.5 py-2.5 text-[13px] focus:outline-none focus:ring-2 focus:ring-[#e2729b]"
-        />
-        <button
-          type="button"
-          onClick={onOpenScanner}
-          title="Scan a barcode or upload a file"
-          aria-label="Scan a barcode or upload a file"
-          className="w-10 h-10 rounded-lg border border-[#f4f1ea]/15 bg-[#1e1d1b] hover:bg-[#262421] text-[#c9c4ba] grid place-items-center cursor-pointer shrink-0"
-        >
-          <Barcode size={18} />
-        </button>
+      {/* Integrated Search Rail (2B) with pink magnifying glass & Dig submit */}
+      <form onSubmit={handleSubmit} className="flex items-center gap-2 mb-3">
+        <div className="flex-1 min-w-0 h-11 flex items-center gap-2 bg-[#12110f] border border-[#f4f1ea]/15 rounded-[10px] pl-3.5 pr-1.5 shadow-[inset_0_2px_5px_rgba(0,0,0,0.24)] focus-within:border-[#e2729b] focus-within:shadow-[0_0_0_3px_rgba(226,114,155,0.14)] transition-all">
+          <MagnifyingGlass size={16} className="text-[#e2729b] shrink-0 pointer-events-none" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search title, author, or ISBN across your directories…"
+            aria-label="Search your directories"
+            maxLength={200}
+            enterKeyHint="search"
+            className="flex-1 min-w-0 bg-transparent text-[#f4f1ea] placeholder:text-[#8f887d] border-0 py-2 text-[13px] focus:outline-none"
+          />
+          <span className="w-px h-[22px] bg-[#f4f1ea]/12 shrink-0" aria-hidden="true" />
+          <button
+            type="button"
+            onClick={onOpenScanner}
+            title="Scan a barcode or upload a file"
+            aria-label="Scan a barcode or upload a file"
+            className="w-8 h-8 rounded-[7px] border-0 bg-transparent hover:bg-[#1e1d1b] text-[#8f887d] hover:text-[#f4f1ea] grid place-items-center cursor-pointer shrink-0 transition-colors"
+          >
+            <Barcode size={17} />
+          </button>
+        </div>
         <button
           type="submit"
           disabled={searching}
-          className="bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[13px] font-medium px-4 rounded-lg border-0 cursor-pointer whitespace-nowrap transition-colors"
+          className="h-11 bg-[#a8385f]/20 hover:bg-[#a8385f] border border-[#e2729b]/40 hover:border-[#e2729b] text-[#e99ab5] hover:text-[#f4f1ea] text-[13px] font-medium px-4 rounded-[10px] cursor-pointer whitespace-nowrap transition-colors disabled:opacity-60"
         >
-          {searching ? 'Digging…' : 'Search →'}
+          {searching ? 'Digging…' : 'Dig →'}
         </button>
       </form>
 

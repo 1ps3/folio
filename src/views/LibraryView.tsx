@@ -1,28 +1,22 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, HandArrowDown, MagnifyingGlass, Plant, Plus, Shuffle, Trash, X } from '@phosphor-icons/react';
+import { ArrowLeft, ArrowRight, Check, GearSix, HandArrowDown, MagnifyingGlass, Plant, Plus, Shuffle, Trash, X } from '@phosphor-icons/react';
 import { api } from '../api';
 import { Book3D, getBook3DDimensions } from '../components/Book3D';
+import { EmptyShelfScene } from '../components/EmptyShelfScene';
 import { BrassBookend, CandleSideStack, LeaningPostcard, TrailingPlant } from '../components/ShelfDecor';
 import { ShelfDragLayer, ShelfSpine } from '../components/ShelfDragLayer';
+import { ShelfSettingsSheet } from '../components/ShelfSettingsSheet';
 import { NO_FILE_LABEL, fileKind, fileSizeLabel, isOnKindle } from '../format';
 import { playShelfSlide, playShelfTick } from '../foley';
 import { BatchBar } from '../components/BatchBar';
 import { DownloadBar } from '../components/DownloadBar';
 import { SORTS, facetsOf, matchesFacet, sameWords, searchBooks, seriesLabel, sortBooks, tagsOf } from '../libraryList';
 import type { Facet, SortId } from '../libraryList';
+import { useShelfPrefs } from '../shelfPrefs';
 import type { DropTarget } from '../shelfOrder';
 import type { Book, QueueJob, ReadingStatus, Shelf } from '../types';
 
 const SORT_KEY = 'folio-library-sort';
-const DECOR_KEY = 'folio-shelf-decor';
-
-function storedDecor(): boolean {
-  try {
-    return window.localStorage.getItem(DECOR_KEY) !== 'off';
-  } catch {
-    return true;
-  }
-}
 
 function todayIso(): string {
   const d = new Date();
@@ -180,6 +174,10 @@ interface LibraryViewProps {
   /** Resolves to true once the shelf exists. */
   onCreateShelf: (name: string, room: string) => Promise<boolean>;
   onDeleteShelf: (shelf: Shelf) => Promise<void>;
+  /** Empty-shelf shortcuts. */
+  onOpenDig: () => void;
+  onOpenAddUpload: () => void;
+  onOpenAddCsv: () => void;
   sendingId: string | null;
 }
 
@@ -206,6 +204,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onPreviewBook,
   onCreateShelf,
   onDeleteShelf,
+  onOpenDig,
+  onOpenAddUpload,
+  onOpenAddCsv,
   sendingId
 }) => {
   const [viewMode, setViewMode] = useState<'grid' | 'spine'>('spine');
@@ -224,7 +225,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [chosenFacet, setFacet] = useState<Facet | null>(null);
   // The ids of the books chosen to be handled together; null while nobody is choosing.
   const [chosen, setChosen] = useState<Set<string> | null>(null);
-  const [decorEnabled, setDecorEnabled] = useState<boolean>(storedDecor);
+  const { prefs, updatePrefs, resetPrefs } = useShelfPrefs();
+  const decorEnabled = prefs.decorEnabled;
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [rouletteId, setRouletteId] = useState<string | null>(null);
   const [spinning, setSpinning] = useState(false);
   const [gridPick, setGridPick] = useState<{ book: Book; settled: boolean; step: number } | null>(null);
@@ -234,17 +237,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [borrowerName, setBorrowerName] = useState('');
   const [savingQuick, setSavingQuick] = useState(false);
 
-  const toggleDecor = () => {
-    setDecorEnabled((prev) => {
-      const next = !prev;
-      try {
-        window.localStorage.setItem(DECOR_KEY, next ? 'on' : 'off');
-      } catch {
-        // Ignore storage restrictions.
-      }
-      return next;
-    });
-  };
+  const toggleDecor = () => updatePrefs({ decorEnabled: !decorEnabled });
 
   useEffect(
     () => () => {
@@ -644,6 +637,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               Spine Shelf
             </button>
           </div>
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            title="Shelf & display settings"
+            aria-label="Shelf settings"
+            className="inline-flex items-center gap-1.5 bg-[#12110f] hover:bg-[#1e1d1b] border border-[#f4f1ea]/12 hover:border-[#e2729b]/50 rounded-lg px-2.5 py-1.5 font-mono-editorial text-[11px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors"
+          >
+            <GearSix size={14} className="text-[#e2729b]" />
+            <span className="hidden sm:inline">Settings</span>
+          </button>
         </div>
       </div>
 
@@ -807,13 +810,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       )}
 
       {filtered.length === 0 ? (
-        <div className="py-12 text-center font-serif-editorial italic text-[#8f887d]">
-          {narrowed
-            ? matching.length > 0
-              ? 'Nothing on this shelf matches.'
-              : 'None of your books match.'
-            : 'No books shelved here yet. Move one here or search Dig Next to add an EPUB.'}
-          {narrowed && (
+        narrowed ? (
+          <div className="py-12 text-center font-serif-editorial italic text-[#8f887d]">
+            {matching.length > 0 ? 'Nothing on this shelf matches.' : 'None of your books match.'}
             <div className="mt-4 flex items-center justify-center gap-2 flex-wrap not-italic font-sans">
               {matching.length > 0 && (
                 <button
@@ -835,25 +834,30 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 Clear the search
               </button>
             </div>
-          )}
-          {removableShelf && (
-            <div className="mt-4">
-              <button
-                type="button"
-                onClick={() => onDeleteShelf(removableShelf)}
-                className="inline-flex items-center gap-1 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/10 rounded-md px-2 py-1 font-mono-editorial not-italic text-[10.5px] text-[#c9c4ba] cursor-pointer"
-              >
-                <Trash size={11} /> Remove this empty shelf
-              </button>
-            </div>
-          )}
-        </div>
+          </div>
+        ) : (
+          <EmptyShelfScene
+            isWholeLibraryEmpty={books.length === 0}
+            cabinetStyle={prefs.cabinetStyle}
+            shelfName={selectedShelfId === 'kindle' ? 'On Kindle' : activeShelfObj?.name}
+            onSearchDig={onOpenDig}
+            onUploadBook={onOpenAddUpload}
+            onImportCsv={onOpenAddCsv}
+            onShowAllRooms={books.length > 0 ? () => onSelectShelf('all') : undefined}
+            onRemoveShelf={removableShelf ? () => onDeleteShelf(removableShelf) : undefined}
+          />
+        )
       ) : viewMode === 'grid' ? (
         /* MODE A: Living 3D Visible-Spine Cover Grid (bounded scroll container) */
         <div className="max-h-[min(64dvh,660px)] overflow-y-auto overscroll-contain rounded-[10px] border border-[#f4f1ea]/10 bg-[#12110f]/45 px-4 sm:px-5 pt-5 pb-6">
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-x-5 gap-y-7">
             {filtered.map((b) => {
               const { tilt, yaw } = coverPostureFor(b.id);
+              const isLent = Boolean(b.lent_to);
+              const isReading = !isLent && b.reading_status === 'reading';
+              const isFinished = !isLent && b.reading_status === 'finished';
+              const isRibbonMode = prefs.coverStatusStyle === 'ribbon';
+              const coverRibbonTone = isReading ? ribbonToneFor(b) : null;
               return (
                 <div
                   key={b.id}
@@ -877,31 +881,76 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       <Check size={13} weight="bold" />
                     </span>
                   )}
-                  <Book3D
-                    title={b.title}
-                    coverUrl={b.cover_url}
-                    spineColor={b.spine_color}
-                    spineDark={b.spine_dark}
-                    pages={b.pages}
-                    size="sm"
-                    pose="angled"
-                    tilt={chosen ? 0 : tilt}
-                    yaw={chosen ? 22 : yaw}
-                  />
                   <div
-                    className="w-full h-[2px] -mt-2.5 mb-3"
-                    style={{
-                      background:
-                        'linear-gradient(90deg, transparent, rgba(244,241,234,0.14) 20%, rgba(244,241,234,0.14) 80%, transparent)'
-                    }}
+                    className={`relative inline-flex justify-center ${
+                      isLent ? (isRibbonMode ? 'cover-stage-ghost' : 'cover-stage-lent') : ''
+                    }`}
+                  >
+                    <Book3D
+                      title={b.title}
+                      coverUrl={b.cover_url}
+                      spineColor={b.spine_color}
+                      spineDark={b.spine_dark}
+                      pages={b.pages}
+                      size="sm"
+                      pose="angled"
+                      tilt={chosen ? 0 : tilt}
+                      yaw={chosen ? 22 : yaw}
+                    />
+                    {isRibbonMode && coverRibbonTone && (
+                      <svg
+                        className="cover-corner-ribbon"
+                        viewBox="0 0 10 24"
+                        fill="none"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M1 0 H9 V23 L5 18.5 L1 23 Z"
+                          fill={coverRibbonTone === 'gold' ? '#d4b47c' : '#e2729b'}
+                        />
+                      </svg>
+                    )}
+                    {isRibbonMode && isLent && (
+                      <span className="cover-foot-slip" title={`Lent to ${b.lent_to}`}>
+                        LENT · {b.lent_to}
+                      </span>
+                    )}
+                  </div>
+                  <div
+                    className={`w-full h-[2px] -mt-2.5 mb-3 ${
+                      !isRibbonMode && isReading
+                        ? 'cover-baseline-reading'
+                        : !isRibbonMode && isLent
+                          ? 'cover-baseline-lent'
+                          : ''
+                    }`}
+                    style={
+                      !isRibbonMode && (isReading || isLent)
+                        ? undefined
+                        : {
+                            background:
+                              'linear-gradient(90deg, transparent, rgba(244,241,234,0.14) 20%, rgba(244,241,234,0.14) 80%, transparent)'
+                          }
+                    }
                   />
                   <div className="font-serif-editorial italic text-[14.5px] leading-tight text-[#f4f1ea] group-hover:text-[#e2729b] transition-colors">
                     {b.title}
                   </div>
-                  <div className="font-mono-editorial text-[10px] text-[#8f887d] mt-1 tracking-[0.06em] uppercase">
+                  <div className="font-mono-editorial text-[9.5px] text-[#8f887d] mt-1 tracking-[0.06em] uppercase">
                     {(b.shelf_room || 'Home').toUpperCase()} ·{' '}
                     {!b.epub_path ? NO_FILE_LABEL : isOnKindle(b) ? 'ON KINDLE' : fileKind(b)}
                   </div>
+                  {(isReading || (!isRibbonMode && isLent) || isFinished) && (
+                    <div className="font-mono-editorial text-[9.5px] mt-0.5 tracking-[0.07em] uppercase">
+                      {isReading && (
+                        <span className="text-[#e2729b]">{isRibbonMode ? 'READING' : '● READING'}</span>
+                      )}
+                      {!isRibbonMode && isLent && (
+                        <span className="text-[#d4b47c]">↗ LENT · {b.lent_to}</span>
+                      )}
+                      {isFinished && <span className="text-[#a3b39a]">✓ FINISHED</span>}
+                    </div>
+                  )}
                   {b.series && <div className="text-[11px] text-[#8f887d] mt-0.5">{seriesLabel(b)}</div>}
                 </div>
               );
@@ -911,7 +960,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       ) : (
         /* MODE B: Living Multi-Tier Wrapping Spine Bookcase with Room Bays, Silk Ribbons, Ghost Lending & Opt-in Decor */
         <div className="flex flex-col gap-5">
-          <div className="bg-gradient-to-b from-[#131210] to-[#191714] border border-[#f4f1ea]/10 rounded-[10px] overflow-hidden">
+          <div className={`shelf-props-${prefs.propStyle} bg-gradient-to-b from-[#131210] to-[#191714] border border-[#f4f1ea]/10 rounded-[10px] overflow-hidden`}>
             <div className="flex justify-between items-center font-mono-editorial text-[10px] tracking-[0.1em] text-[#6f6a62] px-4 py-2.5 border-b border-[#f4f1ea]/[0.06] gap-2">
               <span className="truncate">
                 {chosen
@@ -960,7 +1009,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         decorEnabled && bayIndex % 2 === 1 && rowIndex === 0 && tier.remainingWidth >= 122;
                       return (
                         <div key={`${bay.id}-${rowIndex}`} data-shelf-tier="" className={rowIndex > 0 ? 'pt-2' : ''}>
-                          <div className="shelf-tier-row flex items-end gap-[7px] px-5 pt-6 min-h-[214px]">
+                          <div className={`shelf-tier-row cabinet-${prefs.cabinetStyle} flex items-end gap-[7px] px-5 pt-6 min-h-[214px]`}>
                             {tier.slots.map(({ book: b, bh, tilt, marginLeft }, idx) => {
                               const isPulled = !chosen && b.id === pulledId;
                               const prevSlot = idx > 0 ? tier.slots[idx - 1] : null;
@@ -1399,6 +1448,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {/* Shelf & Display Settings Sheet */}
+      {settingsOpen && (
+        <ShelfSettingsSheet
+          prefs={prefs}
+          onUpdate={updatePrefs}
+          onReset={resetPrefs}
+          onClose={() => setSettingsOpen(false)}
+        />
       )}
     </section>
   );

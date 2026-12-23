@@ -24,6 +24,7 @@ import { LedgerView } from './views/LedgerView';
 import { DigView } from './views/DigView';
 import { TbrView } from './views/TbrView';
 import { AddView } from './views/AddView';
+import type { AddFocusMode } from './views/AddView';
 import { DirectoriesView } from './views/DirectoriesView';
 import { isSameBook } from './duplicates';
 import { useFoley } from './foley';
@@ -59,6 +60,8 @@ export const App: React.FC = () => {
   const [view, setView] = useState<ViewId>(viewFromHash);
   /** The title "Find this book" is looking for in Dig. */
   const [digQuery, setDigQuery] = useState('');
+  /** Optional focus mode when jumping to Add a book (ISBN / Upload / CSV import). */
+  const [addMode, setAddMode] = useState<{ mode: AddFocusMode; nonce: number }>({ mode: 'isbn', nonce: 0 });
   const [books, setBooks] = useState<Book[]>([]);
   const [shelves, setShelves] = useState<Shelf[]>([]);
   const [directories, setDirectories] = useState<DirectorySource[]>([]);
@@ -568,9 +571,17 @@ export const App: React.FC = () => {
 
   const goToView = (v: ViewId, search = '') => {
     if (v === 'dig') setDigQuery(search);
+    if (v === 'add') setAddMode((prev) => ({ mode: 'isbn', nonce: prev.nonce }));
     if (viewFromHash() !== v) window.location.hash = `/${v}`;
     setView(v);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const openAddMode = (mode: AddFocusMode) => {
+    setAddMode((prev) => ({ mode, nonce: prev.nonce + 1 }));
+    if (viewFromHash() !== 'add') window.location.hash = '/add';
+    setView('add');
+    if (mode !== 'csv') window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleFindBook = (book: Book) => goToView('dig', book.title);
@@ -835,6 +846,9 @@ export const App: React.FC = () => {
               onRemoveMany={handleRemoveMany}
               onCreateShelf={handleCreateShelf}
               onDeleteShelf={handleDeleteShelf}
+              onOpenDig={() => goToView('dig')}
+              onOpenAddUpload={() => openAddMode('upload')}
+              onOpenAddCsv={() => openAddMode('csv')}
               sendingId={sendingId}
             />
           )}
@@ -877,8 +891,10 @@ export const App: React.FC = () => {
 
           {view === 'add' && (
             <AddView
+              key={addMode.nonce}
               books={books}
               shelves={shelves}
+              initialMode={addMode.mode}
               onCreated={handleCreated}
               onImported={refreshAll}
               onEditBook={(b) => setEditingId(b.id)}
