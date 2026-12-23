@@ -8,10 +8,10 @@ Folio is one small web server that keeps everything in one folder. Install it on
 
 ### With Docker (recommended for a home server)
 
-Needs `git` and Docker with the Compose plugin (`docker compose version` prints a version number).
+Needs `git` and Docker with the Compose plugin (`docker compose version` prints a version number). The repository is private, so the server has to sign in to GitHub once before it can clone: `gh auth login` with the GitHub CLI, or a read-only deploy key added to the repository.
 
 ```bash
-git clone <address of this repository> folio
+git clone https://github.com/1ps3/folio.git
 cd folio
 cp .env.example .env    # the settings; every one of them is optional
 docker compose up -d --build
@@ -47,7 +47,7 @@ Shelfmark and Readarr results are catalog records: choosing one adds the book to
 Needs Node 22.13 or newer (the server uses the built-in `node:sqlite`).
 
 ```bash
-git clone <address of this repository> folio
+git clone https://github.com/1ps3/folio.git
 cd folio
 cp .env.example .env    # optional
 npm install
