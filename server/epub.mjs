@@ -283,10 +283,23 @@ function decodeDocument(bytes) {
   const label = bytes.toString('latin1', 0, 200).match(/^\s*<\?xml[^>]*?encoding\s*=\s*["']([\w.:-]+)["']/)?.[1] ?? 'utf-8';
   try {
     // A declaration that could be read byte by byte is not UTF-16, whatever it says.
-    return new TextDecoder(/^utf-?16/i.test(label) ? 'utf-8' : label).decode(bytes);
+    const decoder = new TextDecoder(/^utf-?16/i.test(label) ? 'utf-8' : label);
+    // "iso-8859-1", "latin1", "cp1252" and their relatives all mean Windows-1252 on the web.
+    return decoder.encoding === 'windows-1252' ? decodeWindows1252(bytes) : decoder.decode(bytes);
   } catch {
     return new TextDecoder().decode(bytes); // an encoding nobody has heard of
   }
+}
+
+// Windows-1252 from 0x80 to 0x9F, the only stretch where it differs from Latin-1:
+// the euro sign, curly quotes, dashes. Spelled out here because Node's own decoder
+// is not to be relied on for it: 22.13 reads these bytes as control characters.
+const WINDOWS_1252_HIGH =
+  '\u20ac\u0081\u201a\u0192\u201e\u2026\u2020\u2021\u02c6\u2030\u0160\u2039\u0152\u008d\u017d\u008f' +
+  '\u0090\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u02dc\u2122\u0161\u203a\u0153\u009d\u017e\u0178';
+
+function decodeWindows1252(bytes) {
+  return bytes.toString('latin1').replace(/[\x80-\x9f]/g, (char) => WINDOWS_1252_HIGH[char.charCodeAt(0) - 0x80]);
 }
 
 // ── Markup ──
@@ -326,11 +339,9 @@ function buildEntities() {
   return table;
 }
 
-const WINDOWS_1252 = new TextDecoder('windows-1252');
-
 function characterFor(code) {
   // Old books number curly quotes and dashes by their Windows-1252 position, and browsers play along.
-  if (code >= 0x80 && code <= 0x9f) return WINDOWS_1252.decode(Uint8Array.of(code));
+  if (code >= 0x80 && code <= 0x9f) return WINDOWS_1252_HIGH[code - 0x80];
   if (code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return '\ufffd';
   return String.fromCodePoint(code);
 }

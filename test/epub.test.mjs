@@ -485,6 +485,12 @@ describe('chapters', () => {
 
 // ── Text ──
 
+// Where Windows-1252 differs from Latin-1, without the five positions it leaves to control characters.
+const WINDOWS_1252 = {
+  bytes: [0x80, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x8b, 0x8c, 0x8e, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0x9b, 0x9c, 0x9e, 0x9f],
+  text: '€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ'
+};
+
 describe('chapter text', () => {
   test('block types', async () => {
     assert.deepEqual(await blocksOf(`
@@ -520,6 +526,7 @@ describe('chapter text', () => {
       ['paragraph:&lt;b&gt; ’ \ufffd\ufffd\ufffd\ufffd']
     );
     assert.deepEqual(await blocksOf('<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>'), ['paragraph:<script>alert(1)</script>']);
+    assert.deepEqual(await blocksOf(`<p>${WINDOWS_1252.bytes.map((byte) => `&#${byte};`).join('')}</p>`), [`paragraph:${WINDOWS_1252.text}`]);
   });
 
   test('what is not text never appears', async () => {
@@ -585,6 +592,11 @@ describe('chapter text', () => {
     }
     const windows = Buffer.from("<?xml version='1.0' encoding='windows-1252'?><p>Caf\xe9 \x93x\x94</p>", 'latin1');
     assert.deepEqual(await read(windows), [{ type: 'paragraph', text: 'Café “x”' }]);
+    // The names old books use for it, and every character that sets it apart from Latin-1.
+    for (const label of ['windows-1252', 'ISO-8859-1', 'latin1', 'cp1252']) {
+      const data = Buffer.concat([Buffer.from(`<?xml version="1.0" encoding="${label}"?><p>\xfc `, 'latin1'), Buffer.from(WINDOWS_1252.bytes), Buffer.from('</p>')]);
+      assert.deepEqual(await read(data), [{ type: 'paragraph', text: `ü ${WINDOWS_1252.text}` }], label);
+    }
     const opf = bookEntries()[2].data.replace('<?xml version="1.0"?>', '<?xml version="1.0" encoding="UTF-16"?>');
     assert.equal((await infoOf({ opf: Buffer.from(`\ufeff${opf}`, 'utf16le') })).title, 'Book');
   });
