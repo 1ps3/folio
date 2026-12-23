@@ -621,12 +621,16 @@ select option {
 .cover-stage-ghost .book3d-front {
   background: rgba(20, 18, 15, 0.85);
   border: 2px dashed rgba(232, 206, 158, 0.86);
+  border-left: 0;
   box-shadow: 0 0 14px rgba(212, 180, 124, 0.18);
 }
 .cover-stage-ghost .book3d-front img,
 .cover-stage-ghost .book3d-front > div {
   opacity: 0.44;
   filter: saturate(0.28) brightness(0.75);
+}
+.cover-stage-ghost .book3d-front::before {
+  opacity: 0.32;
 }
 .cover-stage-ghost .book3d-spine {
   background:
