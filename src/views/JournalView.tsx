@@ -293,7 +293,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
 
       {/* Still waiting on the shelf (3D visible-spine horizontal strip) */}
       <div className="border-t border-[#f4f1ea]/10 pt-5">
-        <div className="flex items-baseline justify-between mb-4 gap-3">
+        <div className="flex items-baseline justify-between mb-1 gap-3">
           <div>
             <div className="font-mono-editorial text-[10px] tracking-[0.14em] text-[#e2729b] uppercase mb-0.5">
               YOUR COLLECTION
@@ -334,7 +334,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
         <div
           ref={stripRef}
           onScroll={measureStrip}
-          className="flex gap-5 overflow-x-auto no-scrollbar pt-2 pb-3 px-1 snap-x"
+          className="flex gap-5 overflow-x-auto no-scrollbar pt-5 pb-3 px-2 snap-x"
         >
           {strip.map((item) => {
             const isActive = book?.id === item.id;
