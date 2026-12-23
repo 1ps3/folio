@@ -15,7 +15,7 @@ fs.writeFileSync(path.join(distDir, 'icon.svg'), '<svg xmlns="http://www.w3.org/
 
 const { buildApp } = await import('../server/app.mjs');
 const { closeDb } = await import('../server/db.mjs');
-const { isCrossSiteWrite, parseAllowedOrigins } = await import('../server/auth.mjs');
+const { isCrossSiteWrite, parseAllowedOrigins, parseTrustProxy } = await import('../server/auth.mjs');
 
 const basic = (user, pass) => `Basic ${Buffer.from(`${user}:${pass}`).toString('base64')}`;
 const cookieOf = (res) => String(res.headers['set-cookie'] || '').split(';')[0];
@@ -259,5 +259,72 @@ describe('with FOLIO_PASSWORD set', () => {
     const settings = (await app.inject({ method: 'GET', url: '/api/settings', headers: good })).json();
     assert.equal(Object.keys(settings).some((k) => k.startsWith('internal')), false);
     assert.equal(JSON.stringify(settings).match(/[0-9a-f]{64}/), null);
+  });
+
+  test('without FOLIO_TRUST_PROXY nobody is believed about another address', async () => {
+    const ip = '10.6.6.6';
+    for (let i = 0; i < 20; i++) {
+      const headers = { authorization: basic('folio', `guess-${i}`), 'x-forwarded-for': `203.0.113.${i}` };
+      assert.equal((await app.inject({ method: 'GET', url: '/api/books', headers, remoteAddress: ip })).statusCode, 401);
+    }
+    const locked = await app.inject({ method: 'GET', url: '/api/books', headers: { ...good, 'x-forwarded-for': '203.0.113.99' }, remoteAddress: ip });
+    assert.equal(locked.statusCode, 429, 'a new address in the header does not start a new count');
+  });
+});
+
+describe('FOLIO_TRUST_PROXY', () => {
+  test('is off unless it names addresses', () => {
+    for (const off of [undefined, '', '   ', 'false', 'OFF', 'no']) assert.equal(parseTrustProxy(off), false, String(off));
+    assert.deepEqual(parseTrustProxy('172.18.0.2'), ['172.18.0.2']);
+    assert.deepEqual(parseTrustProxy(' 172.16.0.0/12 , Loopback,fd00::/8, ::1 ,'), ['172.16.0.0/12', 'loopback', 'fd00::/8', '::1']);
+  });
+
+  test('anything else stops the server with a sentence instead of being ignored', () => {
+    // A count of proxies and "true" would both take a visitor's own word for an address.
+    for (const bad of ['1', 'true', 'yes', 'nginx', 'proxy.lan', '10.0.0.0/33', '10.0.0.0/0', '10.0.0.0/8/8', '::1/129', '10.0.0.1 10.0.0.2', '10.0.0.1,,nonsense']) {
+      assert.throws(() => parseTrustProxy(bad), (err) => err.code === 'FOLIO_CONFIG' && err.message.includes(`"${bad}"`), bad);
+    }
+  });
+
+  describe('with the proxy named', () => {
+    const proxy = '172.18.0.2';
+    const good = { authorization: basic('folio', 'correct horse') };
+    let app;
+    before(async () => {
+      app = await buildApp({ logLevel: 'silent', distDir, auth: { username: 'folio', password: 'correct horse' }, trustProxy: parseTrustProxy(`${proxy}, loopback`) });
+    });
+    after(() => app.close());
+
+    const viaProxy = (visitor, headers) =>
+      app.inject({ method: 'GET', url: '/api/books', headers: { ...headers, 'x-forwarded-for': visitor }, remoteAddress: proxy });
+
+    test('wrong guesses lock out the visitor who made them, not everyone behind the proxy', async () => {
+      for (let i = 0; i < 20; i++) {
+        assert.equal((await viaProxy('203.0.113.7', { authorization: basic('folio', `guess-${i}`) })).statusCode, 401);
+      }
+      assert.equal((await viaProxy('203.0.113.7', good)).statusCode, 429);
+      assert.equal((await viaProxy('203.0.113.8', good)).statusCode, 200, 'another visitor through the same proxy signs in');
+      assert.equal((await app.inject({ method: 'GET', url: '/api/books', headers: good, remoteAddress: proxy })).statusCode, 200, 'and so does the proxy machine itself');
+    });
+
+    test('a visitor cannot pass for someone else by writing the header', async () => {
+      // The proxy adds the address it saw to whatever the visitor sent; only that last one counts.
+      for (let i = 0; i < 20; i++) {
+        const res = await viaProxy(`198.51.100.${i}, 203.0.113.50`, { authorization: basic('folio', `guess-${i}`) });
+        assert.equal(res.statusCode, 401);
+      }
+      assert.equal((await viaProxy('198.51.100.200, 203.0.113.50', good)).statusCode, 429);
+      assert.equal((await viaProxy('198.51.100.3', good)).statusCode, 200, 'the addresses it made up are not locked out');
+    });
+
+    test('a machine that is not the proxy is not believed', async () => {
+      const direct = '192.168.1.77';
+      for (let i = 0; i < 20; i++) {
+        const headers = { authorization: basic('folio', `guess-${i}`), 'x-forwarded-for': `203.0.113.${100 + i}` };
+        assert.equal((await app.inject({ method: 'GET', url: '/api/books', headers, remoteAddress: direct })).statusCode, 401);
+      }
+      const locked = await app.inject({ method: 'GET', url: '/api/books', headers: { ...good, 'x-forwarded-for': '203.0.113.200' }, remoteAddress: direct });
+      assert.equal(locked.statusCode, 429);
+    });
   });
 });

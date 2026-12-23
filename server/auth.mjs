@@ -13,8 +13,12 @@
 // time the app is reopened.
 
 import crypto from 'node:crypto';
+import net from 'node:net';
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+// Ranges that Fastify knows by name: this machine, link-local, and private networks.
+const NAMED_RANGES = new Set(['loopback', 'linklocal', 'uniquelocal']);
 
 // Reachable without signing in: the container health check, and the files a
 // phone fetches without credentials when it installs the app to a home screen.
@@ -73,6 +77,43 @@ export function parseAllowedOrigins(raw) {
     }
   }
   return origins;
+}
+
+function isAddressOrRange(entry) {
+  if (NAMED_RANGES.has(entry)) return true;
+  const [address, prefix, ...rest] = entry.split('/');
+  const family = net.isIP(address);
+  if (!family || rest.length > 0) return false;
+  if (prefix === undefined) return true;
+  return /^\d{1,3}$/.test(prefix) && Number(prefix) >= 1 && Number(prefix) <= (family === 4 ? 32 : 128);
+}
+
+/**
+ * FOLIO_TRUST_PROXY -> Fastify's `trustProxy`: whose word to take for a
+ * visitor's address when a reverse proxy sits in front of Folio.
+ *
+ *   ""                          nobody's: whoever connects is the visitor (the default)
+ *   "172.18.0.2"                the proxy at this address
+ *   "172.16.0.0/12, loopback"   proxies in these ranges ("loopback" is this machine)
+ *
+ * Only addresses are accepted. Fastify ignores a bare number of proxies,
+ * because that would believe any machine that reaches Folio's port, and "true"
+ * believes the whole X-Forwarded-For header, which a visitor writes. Anything
+ * else throws a sentence for the start-up message: a typo here must not
+ * quietly leave the lockout counting the proxy.
+ */
+export function parseTrustProxy(raw) {
+  const text = String(raw ?? '').trim().toLowerCase();
+  if (!text || text === 'false' || text === 'off' || text === 'no') return false;
+  const entries = text.split(',').map((entry) => entry.trim()).filter(Boolean);
+  if (entries.length === 0 || !entries.every(isAddressOrRange)) {
+    const err = new Error(
+      `FOLIO_TRUST_PROXY must be the address your reverse proxy connects from, or a range: for example 172.18.0.2, 172.16.0.0/12 or loopback. It is "${String(raw).trim()}".`
+    );
+    err.code = 'FOLIO_CONFIG';
+    throw err;
+  }
+  return entries;
 }
 
 /**

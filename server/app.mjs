@@ -36,7 +36,7 @@ import {
   validateDirectoryLocation
 } from './directories.mjs';
 import { cacheCover, enqueueAcquisition, fetchOfferedCover, removeStaleDownloads, sniffBookFile } from './acquire.mjs';
-import { parseAllowedOrigins, registerSecurity } from './auth.mjs';
+import { parseAllowedOrigins, parseTrustProxy, registerSecurity } from './auth.mjs';
 import { readEpubChapter, readEpubInfo } from './epub.mjs';
 import { UserError, errorMessage } from './errors.mjs';
 import { deliverBookToKindle, safeFileBase } from './kindle.mjs';
@@ -201,6 +201,7 @@ function previewFile(bookId) {
  *   distDir         folder holding the built front end (default: dist/ next to server/)
  *   auth            { username, password }; an empty password leaves sign-in off
  *   allowedOrigins  a Set of extra origins whose pages may send writes (reverse proxies)
+ *   trustProxy      addresses or ranges of the reverse proxies whose X-Forwarded-For is believed, or false
  *   logLevel        pino level, or 'silent'
  */
 export async function buildApp(options = {}) {
@@ -208,10 +209,13 @@ export async function buildApp(options = {}) {
     distDir = path.join(ROOT_DIR, 'dist'),
     auth = { username: process.env.FOLIO_USER || 'folio', password: process.env.FOLIO_PASSWORD || '' },
     allowedOrigins = parseAllowedOrigins(process.env.FOLIO_ALLOWED_ORIGINS),
+    trustProxy = parseTrustProxy(process.env.FOLIO_TRUST_PROXY),
     logLevel = process.env.LOG_LEVEL || 'warn'
   } = options;
 
-  const app = Fastify({ logger: logLevel === 'silent' ? false : { level: logLevel } });
+  // With a proxy named, `req.ip` is the visitor's own address as that proxy
+  // reports it. The sign-in lockout counts by it (auth.mjs).
+  const app = Fastify({ logger: logLevel === 'silent' ? false : { level: logLevel }, trustProxy });
   const { authEnabled } = registerSecurity(app, {
     username: auth.username || 'folio',
     password: auth.password || '',

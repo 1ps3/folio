@@ -14,7 +14,15 @@ if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
   process.exit(1);
 }
 
-const app = await buildApp();
+let app;
+try {
+  app = await buildApp();
+} catch (err) {
+  // A setting that cannot be used is explained in one line; anything else keeps its trace.
+  console.error(err?.code === 'FOLIO_CONFIG' ? err.message : err);
+  closeDb();
+  process.exit(1);
+}
 
 // One stray rejection should be logged, not take the library offline.
 process.on('unhandledRejection', (reason) => {

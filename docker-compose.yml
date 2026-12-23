@@ -16,6 +16,8 @@ services:
       - FOLIO_PASSWORD=${FOLIO_PASSWORD:-}
       # Only for a reverse proxy that does not pass the Host header through (e.g. https://books.example.com)
       - FOLIO_ALLOWED_ORIGINS=${FOLIO_ALLOWED_ORIGINS:-}
+      # Behind a reverse proxy: the address it connects from (e.g. 172.16.0.0/12 for Docker's own networks)
+      - FOLIO_TRUST_PROXY=${FOLIO_TRUST_PROXY:-}
       # false = start with one empty shelf instead of the sample library (first start only)
       - FOLIO_SEED_DEMO=${FOLIO_SEED_DEMO:-true}
       - KINDLE_EMAIL=${KINDLE_EMAIL:-}
