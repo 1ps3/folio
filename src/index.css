@@ -615,13 +615,26 @@ select option {
 .shelf-props-stamped .shelf-postcard-cap { color: #4a392b; font-weight: 600; }
 
 /* ── 3D Covers Status Cues (4D Ribbon + Ghost [default] & 4A Inscribed Baseline) ── */
-.cover-stage-lent .book3d-front {
+.cover-stage-lent .book3d-front img {
   filter: saturate(0.42) brightness(0.68);
 }
 .cover-stage-ghost .book3d-front {
-  filter: saturate(0.32) brightness(0.56);
-  outline: 1.5px dashed rgba(212, 180, 124, 0.62);
-  outline-offset: 2px;
+  background: rgba(20, 18, 15, 0.85);
+  border: 2px dashed rgba(232, 206, 158, 0.86);
+  box-shadow: 0 0 14px rgba(212, 180, 124, 0.18);
+}
+.cover-stage-ghost .book3d-front img,
+.cover-stage-ghost .book3d-front > div {
+  opacity: 0.44;
+  filter: saturate(0.28) brightness(0.75);
+}
+.cover-stage-ghost .book3d-spine {
+  opacity: 0.42;
+  outline: 1.5px dashed rgba(232, 206, 158, 0.6);
+  outline-offset: -1px;
+}
+.cover-stage-ghost .book3d-top {
+  opacity: 0.32;
 }
 .cover-corner-ribbon {
   position: absolute;
@@ -808,7 +821,7 @@ select option {
   width: var(--bd, 32px);
   height: var(--bh, 174px);
   border-radius: 3px 2px 0 0;
-  border: 1.5px dashed rgba(244, 241, 234, 0.24);
+  border: 1.5px dashed rgba(232, 206, 158, 0.48);
   border-bottom: 0;
   background:
     linear-gradient(90deg, rgba(0, 0, 0, 0.2), rgba(255, 255, 255, 0.06) 35%, rgba(0, 0, 0, 0.18)),
