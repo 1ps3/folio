@@ -449,20 +449,28 @@ html, body {
 /* Bottom-only silk ribbon bookmark hanging over the front edge of the walnut plank (Currently Reading) */
 .shelf-ribbon-hang {
   position: absolute;
-  left: 50%;
+  left: calc(var(--bd, 32px) / 2);
   bottom: -24px;
   width: 9px;
   height: 28px;
-  transform: translateX(-50%) rotate(var(--rib-rot, -3deg));
+  transform: translateX(-50%) translateY(calc(var(--tilt-lift, 0px) * -1)) rotate(var(--rib-rot, -3deg));
   transform-origin: top center;
   z-index: 12;
   pointer-events: none;
-  transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
   filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.55));
 }
-.book3d-shelf-slot:hover .shelf-ribbon-hang,
+.book3d-shelf-slot:hover:not(.pulled) .shelf-ribbon-hang {
+  transform: translateX(-50%) translateY(-9px) rotate(3.5deg);
+}
 .book3d-shelf-slot.pulled .shelf-ribbon-hang {
-  transform: translateX(-50%) rotate(4deg) translateY(-4px);
+  transform: translateX(-50%) translateY(-10px) rotate(3deg);
+}
+.book3d-shelf-slot[data-chosen='true'] .shelf-ribbon-hang {
+  transform: translateX(-50%) translateY(-14px) rotate(0deg);
+}
+.book3d-shelf-slot.roulette-lit .shelf-ribbon-hang {
+  transform: translateX(-50%) translateY(-13px) rotate(4deg);
 }
 
 /* Lent-out ghost book: faint dashed outline keeping the book's title visible + overhanging cream due-date slip */
