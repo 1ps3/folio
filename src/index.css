@@ -629,9 +629,24 @@ select option {
   filter: saturate(0.28) brightness(0.75);
 }
 .cover-stage-ghost .book3d-spine {
+  background:
+    linear-gradient(
+      90deg,
+      rgba(0, 0, 0, 0.35) 0%,
+      rgba(255, 255, 255, 0.08) 30%,
+      rgba(0, 0, 0, 0.32) 100%
+    ),
+    color-mix(in srgb, var(--spine-col, #2b3d4a) 32%, #141210);
+  border: 2px dashed rgba(232, 206, 158, 0.86);
+  border-right: 0;
+  box-shadow: none;
+}
+.cover-stage-ghost .book3d-spine::before,
+.cover-stage-ghost .book3d-spine::after {
+  opacity: 0.16;
+}
+.cover-stage-ghost .book3d-spine-text {
   opacity: 0.42;
-  outline: 1.5px dashed rgba(232, 206, 158, 0.6);
-  outline-offset: -1px;
 }
 .cover-stage-ghost .book3d-top {
   opacity: 0.32;
