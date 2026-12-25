@@ -67,22 +67,31 @@ export interface RequestToken {
   id: number;
   startedAt: number;
   hadController: boolean;
-  workerId: string | null;
-  workerEpoch: number | null;
 }
 
 let nextRequestId = 0;
 let authFloorId = 0;
-let knownWorker: { id: string; epoch: number } | null = null;
+let lastPageStamp = 0;
 
-/** Captures request ordering and SW state before fetch() so a stale 401 cannot clear a newer session. */
+function nowStamp(): number {
+  if (typeof performance !== 'undefined' && typeof performance.now === 'function' && typeof performance.timeOrigin === 'number') {
+    return performance.timeOrigin + performance.now();
+  }
+  return Date.now();
+}
+
+function nextPageStamp(): number {
+  const now = nowStamp();
+  lastPageStamp = now > lastPageStamp ? now : lastPageStamp + 0.001;
+  return lastPageStamp;
+}
+
+/** Captures request start order before fetch() so a stale 401 cannot clear a newer session. */
 export function beginRequest(): RequestToken {
   return {
     id: ++nextRequestId,
-    startedAt: Date.now(),
-    hadController: Boolean(supported && navigator.serviceWorker.controller),
-    workerId: knownWorker?.id ?? null,
-    workerEpoch: knownWorker?.epoch ?? null
+    startedAt: nextPageStamp(),
+    hadController: Boolean(supported && navigator.serviceWorker.controller)
   };
 }
 
@@ -96,7 +105,7 @@ export function noticeAnswer(
   method: string | undefined,
   status: number,
   token?: RequestToken,
-  fromCache = false
+  authedJson = status >= 200 && status < 300
 ) {
   if (!supported) return;
   let pathname = url;
@@ -116,12 +125,15 @@ export function noticeAnswer(
   const reqId = token?.id ?? ++nextRequestId;
 
   if (status === 0) void probe();
-  if (!fromCache && status >= 200 && status < 300 && pathname.startsWith('/api/') && pathname !== '/api/health') {
+  if (authedJson && pathname.startsWith('/api/') && pathname !== '/api/health') {
     if (reqId > authFloorId) authFloorId = reqId;
+    if (token) {
+      navigator.serviceWorker.controller?.postMessage({ type: 'authed', startedAt: token.startedAt });
+    }
   }
   if (status === 401) {
     // Requests intercepted by the worker (/api/books and /api/shelves GETs) already
-    // passed through the worker's own epoch-scoped 401 check in ask().
+    // passed through the worker's own start-ordered 401 check in ask().
     const handledByWorker =
       Boolean(token?.hadController) &&
       upperMethod === 'GET' &&
@@ -130,14 +142,8 @@ export function noticeAnswer(
     const staleOnPage = token ? token.id < authFloorId : false;
     if (!handledByWorker && !staleOnPage) {
       window.clearTimeout(refreshTimer);
-      const msg: { type: 'signed-out'; startedAt?: number; workerId?: string; epoch?: number } = { type: 'signed-out' };
-      if (token) {
-        msg.startedAt = token.startedAt;
-        if (token.workerId !== null && token.workerEpoch !== null) {
-          msg.workerId = token.workerId;
-          msg.epoch = token.workerEpoch;
-        }
-      }
+      const msg: { type: 'signed-out'; startedAt?: number } = { type: 'signed-out' };
+      if (token) msg.startedAt = token.startedAt;
       navigator.serviceWorker.controller?.postMessage(msg);
     }
   }
@@ -219,19 +225,7 @@ export function startOffline() {
 
   navigator.serviceWorker.addEventListener('message', (event) => {
     if (event.data?.type === 'saved-copy') setOffline(true);
-    if (
-      event.data?.type === 'session-epoch' &&
-      typeof event.data.workerId === 'string' &&
-      typeof event.data.epoch === 'number'
-    ) {
-      knownWorker = { id: event.data.workerId, epoch: event.data.epoch };
-    }
   });
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    knownWorker = null;
-    navigator.serviceWorker.controller?.postMessage({ type: 'sync-epoch' });
-  });
-  navigator.serviceWorker.controller?.postMessage({ type: 'sync-epoch' });
   window.addEventListener('online', probe);
   window.addEventListener('offline', probe);
   // A phone keeps the app open in the background while its owner leaves the house.

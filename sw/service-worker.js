@@ -44,30 +44,27 @@ const wasSilent = () => Date.now() - lastSilence < SILENCE_LASTS_MS;
 // a shelf load triggers at most one coalesced HEAD check instead of N fetches.
 // signOutEpoch increments only on sign-out (forgetLibrary) so in-flight reads
 // or writes started before sign-out cannot leak cached private data or undo it.
-// sessionEpoch increments on both sign-out and fresh sign-in so a delayed 401
-// from an earlier session cannot wipe a newly authenticated session's cache.
+// lastAuthedStart and lastSignOutAt compare authentication evidence by request
+// start time across both worker-handled and page-handled API paths.
 const AUTH_FRESH_MS = 10_000;
-// Unique per worker startup so an idle SW restart never compares an older
-// worker instance's sessionEpoch against this restarted worker's reset counter.
-const WORKER_ID =
-  typeof self.crypto?.randomUUID === 'function'
-    ? self.crypto.randomUUID()
-    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 let lastAuthedAt = 0;
-let sessionStartedAt = 0;
+let lastAuthedStart = 0;
+let lastSignOutAt = 0;
 let signOutEpoch = 0;
-let sessionEpoch = 0;
-let nextAskId = 0;
-let lastAuthedAskId = 0;
+let lastStamp = 0;
 let authCheck = null;
 
-function broadcastSessionEpoch() {
-  self.clients
-    ?.matchAll?.({ type: 'window', includeUncontrolled: true })
-    ?.then((list) => {
-      for (const client of list) client.postMessage?.({ type: 'session-epoch', workerId: WORKER_ID, epoch: sessionEpoch });
-    })
-    ?.catch?.(() => {});
+function nowStamp() {
+  if (typeof performance !== 'undefined' && typeof performance.now === 'function' && typeof performance.timeOrigin === 'number') {
+    return performance.timeOrigin + performance.now();
+  }
+  return Date.now();
+}
+
+function nextStamp() {
+  const now = nowStamp();
+  lastStamp = now > lastStamp ? now : lastStamp + 0.001;
+  return lastStamp;
 }
 
 // Marks a navigation that the browser must handle by itself. See openPage().
@@ -118,14 +115,17 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('message', (event) => {
-  const { type, urls, script, workerId, epoch, startedAt } = event.data || {};
+  const { type, urls, script, startedAt } = event.data || {};
   if (type === 'keep') event.waitUntil(keepLoaded(urls));
+  if (type === 'authed') {
+    if (typeof startedAt === 'number' && startedAt >= lastSignOutAt && startedAt > lastAuthedStart) {
+      lastAuthedStart = startedAt;
+    }
+  }
   if (type === 'signed-out') {
-    if (workerId === WORKER_ID && typeof epoch === 'number' && epoch !== sessionEpoch) return;
-    if (typeof startedAt === 'number' && sessionStartedAt > 0 && startedAt < sessionStartedAt) return;
+    if (typeof startedAt === 'number' && (startedAt < lastAuthedStart || startedAt < lastSignOutAt)) return;
     event.waitUntil(forgetLibrary());
   }
-  if (type === 'sync-epoch') event.source?.postMessage?.({ type: 'session-epoch', workerId: WORKER_ID, epoch: sessionEpoch });
   if (type === 'take-over') event.waitUntil(takeOver(event.source, script));
 });
 
@@ -294,9 +294,10 @@ function pathnameOf(request) {
  * silence would look like an unreachable server, and bring out the saved copy.
  */
 async function ask(request, init) {
-  const askId = ++nextAskId;
+  const pathname = pathnameOf(request);
+  const isApiAuth = pathname.startsWith('/api/') && pathname !== '/api/health';
+  const startedAt = isApiAuth ? nextStamp() : nowStamp();
   const signOut = signOutEpoch;
-  const session = sessionEpoch;
   let response;
   try {
     response = init ? await fetch(request, init) : await fetch(request);
@@ -306,22 +307,21 @@ async function ask(request, init) {
   }
   lastSilence = 0;
   if (response.status === 401) {
-    // Only invalidate if this request belongs to the current session AND no
-    // newer request started after it has already confirmed a live session.
-    if (session === sessionEpoch && askId >= lastAuthedAskId) await forgetLibrary();
-  } else if (signOut === signOutEpoch && response.status >= 200 && response.status < 300 && !response.redirected && response.type === 'basic') {
-    const pathname = pathnameOf(request);
+    // Only invalidate if no sign-out has already superseded this request AND no
+    // newer request (from the worker or any page) has already proven a live session.
+    if (signOut === signOutEpoch && startedAt >= lastAuthedStart) await forgetLibrary();
+  } else if (
+    signOut === signOutEpoch &&
+    response.status >= 200 &&
+    response.status < 300 &&
+    !response.redirected &&
+    response.type === 'basic'
+  ) {
     // Only non-cacheable authenticated JSON API responses prove a live server session
     // (immutable static assets may be served from browser HTTP cache after sign-out).
-    if (pathname.startsWith('/api/') && pathname !== '/api/health' && contentTypeOf(response) === 'application/json') {
-      const now = Date.now();
-      if (askId > lastAuthedAskId) lastAuthedAskId = askId;
-      if (lastAuthedAt === 0) {
-        sessionEpoch += 1;
-        sessionStartedAt = now;
-        broadcastSessionEpoch();
-      }
-      lastAuthedAt = now;
+    if (isApiAuth && contentTypeOf(response) === 'application/json') {
+      if (startedAt > lastAuthedStart) lastAuthedStart = startedAt;
+      lastAuthedAt = Date.now();
     }
   }
   return response;
@@ -331,10 +331,9 @@ async function ask(request, init) {
 function verifySession() {
   if (authCheck && authCheck.signOut === signOutEpoch) return authCheck.promise;
   const signOut = signOutEpoch;
-  const session = sessionEpoch;
   const controller = new AbortController();
   const network = ask('/api/shelves', { method: 'HEAD', cache: 'no-store', redirect: 'manual', signal: controller.signal });
-  const askId = nextAskId;
+  const startedAt = lastStamp;
   network.catch(() => {});
   const entry = { signOut, promise: null };
   entry.promise = answerOf(network)
@@ -356,7 +355,7 @@ function verifySession() {
         return { state: 'ok', response: null };
       }
       // Fail closed on 401, 403, 429 lockout, 5xx, auth-gateway redirects, or non-JSON responses.
-      if (session === sessionEpoch && askId >= lastAuthedAskId) {
+      if (startedAt >= lastAuthedStart) {
         lastAuthedAt = 0;
         if (response.status === 401 || response.status === 403 || response.type === 'opaqueredirect' || response.redirected) {
           await forgetLibrary();
@@ -390,11 +389,9 @@ function answerOf(network) {
  */
 function forgetLibrary() {
   signOutEpoch += 1;
-  sessionEpoch += 1;
+  lastSignOutAt = nowStamp();
   lastAuthedAt = 0;
-  sessionStartedAt = 0;
-  lastAuthedAskId = 0;
-  broadcastSessionEpoch();
+  lastAuthedStart = 0;
   return Promise.all([caches.delete(LIBRARY_CACHE), caches.delete(COVER_CACHE)]);
 }
 

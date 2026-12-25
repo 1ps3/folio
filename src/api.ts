@@ -40,7 +40,15 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
     noticeAnswer(url, init?.method, 0, reqToken);
     throw new Error('Could not reach the Folio server. Check that it is running.');
   }
-  noticeAnswer(url, init?.method, res.status, reqToken, res.headers.get('x-folio-offline') === '1');
+  const ct = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  const authedJson =
+    res.status >= 200 &&
+    res.status < 300 &&
+    !res.redirected &&
+    (res.type === 'basic' || res.type === 'default') &&
+    ct === 'application/json' &&
+    res.headers.get('x-folio-offline') !== '1';
+  noticeAnswer(url, init?.method, res.status, reqToken, authedJson);
   const data = await res.json().catch(() => ({}));
   // The page is served from disk and is always the newest; a running server keeps the code it started with.
   if (res.status === 404 && data?.error === 'API route not found') {
