@@ -89,6 +89,12 @@ if [ "$(id -u)" = "0" ]; then
         exit 1
         ;;
     esac
+    case "$DATA_PATH" in
+      "$INGEST_PATH"/*)
+        echo "CWA_INGEST_DIR must not be an ancestor of DATA_DIR: $INGEST_PATH" >&2
+        exit 1
+        ;;
+    esac
     mkdir -p -- "$INGEST_PATH"
     chown -Rh -- "$PUID:$PGID" "$INGEST_PATH"
   fi

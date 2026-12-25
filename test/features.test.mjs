@@ -256,15 +256,16 @@ describe('Goodreads and StoryGraph CSV import', () => {
     assert.equal(r3.json().books[0].title, 'Only One Book');
     db.prepare("DELETE FROM books WHERE title = 'Only One Book'").run();
 
-    // Fuzzy author matching still catches duplicates past 64 distinct authors on one title.
+    // Fuzzy author matching catches cross-initial names and duplicates past 64 same-surname authors.
     const many = ['Title,Author'];
-    for (let i = 0; i < 70; i++) many.push(`"Anthology","Writer${i} Surname${i}"`);
+    for (let i = 0; i < 70; i++) many.push(`"Anthology","Adam${i} Walker"`);
     many.push('"Anthology","Jane Walker"');
     many.push('"Anthology","J. Walker"');
+    many.push('"Anthology","Jane W."');
     const r4 = await json('POST', '/api/books/import-csv', { csv: many.join('\n'), shelf_id: 'study-wall-a' });
     assert.equal(r4.statusCode, 200, r4.body);
     assert.equal(r4.json().imported, 71);
-    assert.equal(r4.json().skipped, 1);
+    assert.equal(r4.json().skipped, 2);
     db.prepare("DELETE FROM books WHERE title = 'Anthology'").run();
   });
 

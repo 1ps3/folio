@@ -24,22 +24,28 @@ const jobOf = (item: WantedBook, queue: QueueJob[]) =>
 
 /** The copy of a book that something is happening to, or else the best one. */
 export function liveVersion<T extends WantedBook>(versions: T[], { books, queue, requested }: Desk): T {
-  return (
-    versions.find((item) => {
-      const key = requestKey(item);
-      const hasRequested = requested.has(key);
-      const reqJobId = requested.get(key);
-      const job =
-        (reqJobId ? queue.find((j) => j.id === reqJobId) : undefined) ??
-        jobOf(item, queue);
-      if (job && isActiveJob(job)) return true;
-      if (!hasRequested) return false;
-      if (reqJobId === null) return true;
-      if (job?.status === 'failed') return true;
-      const completed = Boolean(job && /^(ready|sent_to_kindle|cataloged)$/.test(job.status));
-      return completed && Boolean(job?.book_id && books.some((b) => b.id === job.book_id));
-    }) ?? versions[0]
-  );
+  const jobFor = (item: T) => {
+    const reqJobId = requested.get(requestKey(item));
+    return (reqJobId ? queue.find((j) => j.id === reqJobId) : undefined) ?? jobOf(item, queue);
+  };
+  // Active or in-flight requests always win over previously failed or completed copies.
+  const active = versions.find((item) => {
+    const key = requestKey(item);
+    const job = jobFor(item);
+    return Boolean((job && isActiveJob(job)) || (requested.has(key) && requested.get(key) === null));
+  });
+  if (active) return active;
+
+  const saved = versions.find((item) => {
+    if (!requested.has(requestKey(item))) return false;
+    const job = jobFor(item);
+    const completed = Boolean(job && /^(ready|sent_to_kindle|cataloged)$/.test(job.status));
+    return completed && Boolean(job?.book_id && books.some((b) => b.id === job.book_id));
+  });
+  if (saved) return saved;
+
+  const failed = versions.find((item) => requested.has(requestKey(item)) && jobFor(item)?.status === 'failed');
+  return failed ?? versions[0];
 }
 
 const formatWord = (format: string) => (/pdf/i.test(format) ? 'PDF' : 'EPUB');

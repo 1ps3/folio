@@ -151,12 +151,9 @@ function canonicalizePath(targetPath) {
 
 const POSIX_SENSITIVE_ROOTS = ['/etc', '/proc', '/sys', '/dev', '/root', '/bin', '/sbin', '/usr', '/lib', '/lib64', '/boot', '/run', '/var/run'];
 
-function checkPathPolicy(candidate, purpose, label) {
-  if (path.dirname(candidate) === candidate) {
-    throw new UserError(`${label} cannot be the filesystem root.`, 400);
-  }
-
-  const forbidden = [
+/** Complete set of protected internal & system directory roots (both lexical and canonical), computed once per operation. */
+function protectedRootsSnapshot() {
+  const raw = [
     EPUB_DIR,
     COVER_CACHE_DIR,
     path.join(ROOT_DIR, 'server'),
@@ -164,9 +161,39 @@ function checkPathPolicy(candidate, purpose, label) {
     path.join(ROOT_DIR, 'src'),
     path.join(ROOT_DIR, 'sw'),
     path.join(ROOT_DIR, 'node_modules')
-  ].flatMap((dir) => [dir, canonicalizePath(dir)]);
-  if (forbidden.some((dir) => isSameOrInside(dir, candidate))) {
-    throw new UserError(`${label} cannot point inside Folio's own application or storage folders.`, 400);
+  ];
+  if (process.platform !== 'win32') {
+    raw.push(...POSIX_SENSITIVE_ROOTS);
+  } else {
+    const winRoot = process.env.SystemRoot || 'C:\\Windows';
+    raw.push(...[winRoot, 'C:\\Program Files', 'C:\\Program Files (x86)'].filter(Boolean).map((p) => path.resolve(p)));
+  }
+  const out = [];
+  const seen = new Set();
+  for (const dir of raw) {
+    for (const variant of [dir, canonicalizePath(dir)]) {
+      const key = process.platform === 'win32' ? variant.toLowerCase() : variant;
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(variant);
+      }
+    }
+  }
+  return out;
+}
+
+function isProtectedPath(candidate, protectedRoots) {
+  return protectedRoots.some((dir) => isSameOrInside(dir, candidate));
+}
+
+function checkPathPolicy(candidate, purpose, label) {
+  if (path.dirname(candidate) === candidate) {
+    throw new UserError(`${label} cannot be the filesystem root.`, 400);
+  }
+
+  const protectedRoots = protectedRootsSnapshot();
+  if (isProtectedPath(candidate, protectedRoots)) {
+    throw new UserError(`${label} cannot point inside Folio's own application, storage, or system folders.`, 400);
   }
 
   const dataRoots = [DATA_DIR, canonicalizePath(DATA_DIR)];
@@ -175,18 +202,6 @@ function checkPathPolicy(candidate, purpose, label) {
   );
   if (sameAsData) {
     throw new UserError(`${label} must be its own subfolder rather than Folio's main data folder.`, 400);
-  }
-
-  if (process.platform !== 'win32') {
-    if (POSIX_SENSITIVE_ROOTS.some((sys) => isSameOrInside(sys, candidate))) {
-      throw new UserError(`${label} cannot point to a system directory.`, 400);
-    }
-  } else {
-    const winRoot = process.env.SystemRoot || 'C:\\Windows';
-    const winBlocked = [winRoot, 'C:\\Program Files', 'C:\\Program Files (x86)'].filter(Boolean);
-    if (winBlocked.some((sys) => isSameOrInside(path.resolve(sys), candidate))) {
-      throw new UserError(`${label} cannot point to a system directory.`, 400);
-    }
   }
 
   const allowEnv = String(process.env.FOLIO_ALLOWED_PATHS || '').trim();
@@ -639,11 +654,6 @@ function isInsideRoot(root, candidate) {
 const MAX_LOCAL_ENTRIES = 25000;
 const MAX_LOCAL_DIRS = 2000;
 
-function isProtectedInternalPath(candidate) {
-  const protectedDirs = [EPUB_DIR, COVER_CACHE_DIR].flatMap((d) => [d, canonicalizePath(d)]);
-  return protectedDirs.some((d) => isSameOrInside(d, candidate));
-}
-
 function searchLocalFolder(dir, query) {
   const folder = dir.url;
   if (!folder || !fs.existsSync(folder)) return [];
@@ -656,6 +666,7 @@ function searchLocalFolder(dir, query) {
   } catch {
     return [];
   }
+  const protectedRoots = protectedRootsSnapshot();
   const q = (query || '').toLowerCase();
   const found = [];
   let visitedEntries = 0;
@@ -675,7 +686,9 @@ function searchLocalFolder(dir, query) {
       visitedEntries += 1;
       const full = path.join(current, ent.name);
       if (ent.isDirectory()) {
-        if (!isProtectedInternalPath(full)) walk(full, depth + 1);
+        if (visitedDirs < MAX_LOCAL_DIRS && depth < 3 && !isProtectedPath(full, protectedRoots)) {
+          walk(full, depth + 1);
+        }
         continue;
       }
       if (!BOOK_FILE.test(ent.name)) continue;
@@ -685,7 +698,7 @@ function searchLocalFolder(dir, query) {
       let stat;
       try {
         realFull = fs.realpathSync(full);
-        if (!isInsideRoot(realRoot, realFull) || isProtectedInternalPath(realFull) || !BOOK_FILE.test(realFull)) continue;
+        if (!isInsideRoot(realRoot, realFull) || isProtectedPath(realFull, protectedRoots) || !BOOK_FILE.test(realFull)) continue;
         stat = fs.statSync(realFull);
       } catch {
         continue; // unreadable file or dangling link
@@ -743,7 +756,8 @@ export function resolveLocalFile(localUrl) {
     throw new UserError('That file is no longer in the folder.', 404);
   }
   if (!dir.built_in) validateServerDirPath(realRoot, 'local_folder');
-  if (!isInsideRoot(realRoot, realTarget) || isProtectedInternalPath(realTarget)) {
+  const protectedRoots = protectedRootsSnapshot();
+  if (!isInsideRoot(realRoot, realTarget) || isProtectedPath(realTarget, protectedRoots)) {
     throw new UserError('That file is outside the shared folder.', 400);
   }
   if (!BOOK_FILE.test(realTarget)) throw new UserError('Only .epub and .pdf files can be imported.', 400);

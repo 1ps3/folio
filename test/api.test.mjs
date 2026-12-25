@@ -1102,6 +1102,12 @@ describe('regression guards', () => {
         'restart maintenance must not restore SMTP_PASS onto a different host'
       );
       await json('PUT', '/api/settings', { smtpHost: '', smtpPass: '' });
+      runStartupMaintenance();
+      assert.equal(
+        db.prepare("SELECT value FROM settings WHERE key = 'smtpPass'").get().value,
+        '',
+        'restart maintenance must not restore SMTP_PASS after explicit clear of host and password'
+      );
     } finally {
       if (prevHost === undefined) delete process.env.SMTP_HOST;
       else process.env.SMTP_HOST = prevHost;

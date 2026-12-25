@@ -46,7 +46,6 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
   onNotify
 }) => {
   const [tab, setTab] = useState<'isbn' | 'upload'>(initialTab);
-  useEffect(() => setTab(initialTab), [initialTab]);
   const [isbn, setIsbn] = useState('');
   const [lookingUp, setLookingUp] = useState(false);
   const [scanning, setScanning] = useState(false);
@@ -54,6 +53,7 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
   const lookedUpIsbn = useRef('');
   const lookupSeq = useRef(0);
   const autoFilled = useRef<{ title: string; author: string } | null>(null);
+  const manualEdits = useRef<{ title: boolean; author: boolean }>({ title: false, author: false });
   const [title, setTitle] = useState('');
   const [author, setAuthor] = useState('');
   const [year, setYear] = useState('');
@@ -66,12 +66,25 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
   /** Title of the shelved book that this one would double, while the question is open. */
   const [duplicate, setDuplicate] = useState<string | null>(null);
 
+  const cancelPendingLookup = () => {
+    lookupSeq.current += 1;
+    setLookingUp(false);
+  };
+
+  useEffect(() => {
+    cancelPendingLookup();
+    setTab(initialTab);
+  }, [initialTab]);
+
   // The question was about what the form held then.
   useEffect(() => setDuplicate(null), [active, tab, title, author, isbn, file]);
 
   // The form stays mounted while its dialog is closed; without this it would reopen with the camera on.
   useEffect(() => {
-    if (!active) setScanning(false);
+    if (!active) {
+      setScanning(false);
+      cancelPendingLookup();
+    }
   }, [active]);
 
   useEffect(() => {
@@ -99,19 +112,23 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
       clearLookupFields();
     }
     const seq = ++lookupSeq.current;
+    manualEdits.current = { title: false, author: false };
     // A number is on its way, typed or scanned, so the camera has nothing left to do.
     setScanning(false);
     setLookingUp(true);
     try {
       const info = await api.lookupIsbn(number);
       if (seq !== lookupSeq.current) return;
-      setTitle(info.title);
-      setAuthor(info.author);
+      if (!manualEdits.current.title) setTitle(info.title);
+      if (!manualEdits.current.author) setAuthor(info.author);
       setYear(info.year);
       setPages(String(info.pages));
       setCoverUrl(info.coverUrl);
       lookedUpIsbn.current = number;
-      autoFilled.current = { title: info.title, author: info.author };
+      autoFilled.current = {
+        title: manualEdits.current.title ? '' : info.title,
+        author: manualEdits.current.author ? '' : info.author
+      };
       onNotify(`Found “${info.title}” via OpenLibrary`);
     } catch (err) {
       if (seq !== lookupSeq.current) return;
@@ -129,9 +146,9 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
   };
 
   const resetForm = () => {
-    lookupSeq.current += 1;
-    setLookingUp(false);
+    cancelPendingLookup();
     autoFilled.current = null;
+    manualEdits.current = { title: false, author: false };
     setIsbn('');
     setTitle('');
     setAuthor('');
@@ -208,7 +225,10 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
       <div className="flex gap-2 mb-4">
         <button
           type="button"
-          onClick={() => setTab('isbn')}
+          onClick={() => {
+            cancelPendingLookup();
+            setTab('isbn');
+          }}
           aria-pressed={tab === 'isbn'}
           className={`flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-lg font-mono-editorial text-[11px] uppercase border cursor-pointer ${
             tab === 'isbn'
@@ -221,6 +241,7 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
         <button
           type="button"
           onClick={() => {
+            cancelPendingLookup();
             setTab('upload');
             setScanning(false);
           }}
@@ -343,7 +364,10 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
         <input
           type="text"
           value={title}
-          onChange={(e) => setTitle(e.target.value)}
+          onChange={(e) => {
+            manualEdits.current.title = true;
+            setTitle(e.target.value);
+          }}
           placeholder="Book title"
           aria-label="Book title"
           maxLength={300}
@@ -355,7 +379,10 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
           <input
             type="text"
             value={author}
-            onChange={(e) => setAuthor(e.target.value)}
+            onChange={(e) => {
+              manualEdits.current.author = true;
+              setAuthor(e.target.value);
+            }}
             placeholder="Author"
             aria-label="Author"
             maxLength={200}

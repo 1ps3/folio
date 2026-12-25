@@ -414,7 +414,7 @@ function* tokenize(source) {
   while (pos < length) {
     let mark = find('<', pos);
     while (mark < length && !/[a-z_:/!?]/i.test(source[mark + 1] ?? '')) mark = find('<', mark + 1);
-    if (mark > pos) yield { type: 'text', text: decodeEntities(source.slice(pos, mark)) };
+    if (mark > pos) yield { type: 'text', text: decodeEntities(source.slice(pos, mark)), start: pos, end: mark };
     if (mark >= length) return;
 
     if (source.startsWith('<!--', mark)) {
@@ -1086,6 +1086,41 @@ function scanDocumentStructure(source, collectFallback) {
           sample += ' ';
         }
       }
+      // Record tokenizer-verified offsets inside long visible text nodes so oversized single paragraphs
+      // split cleanly without ever cutting inside attributes, comments, or hidden markup.
+      if (collectFallback && token.start !== undefined && token.end > token.start) {
+        let probe = Math.max(token.start, lastSplitOffset + FALLBACK_OFFSET_STRIDE);
+        while (probe < token.end) {
+          let cut = probe;
+          const wsFloor = Math.max(token.start, cut - 256);
+          for (let i = cut; i > wsFloor; i--) {
+            const ch = source.charCodeAt(i - 1);
+            if (ch === 32 || ch === 10 || ch === 9 || ch === 13) {
+              cut = i;
+              break;
+            }
+          }
+          // Avoid splitting an HTML entity (&...;) or a UTF-16 surrogate pair.
+          const ampFloor = Math.max(token.start, cut - 16);
+          for (let i = cut - 1; i >= ampFloor; i--) {
+            const ch = source.charCodeAt(i);
+            if (ch === 59) break; // ';'
+            if (ch === 38) { // '&'
+              cut = i;
+              break;
+            }
+          }
+          if (cut > token.start && cut < token.end) {
+            const prev = source.charCodeAt(cut - 1);
+            if (prev >= 0xd800 && prev <= 0xdbff) cut = cut + 1 < token.end ? cut + 1 : cut - 1;
+          }
+          if (cut > lastSplitOffset && cut > bodyStart && cut < source.length) {
+            splitOffsets.push(cut);
+            lastSplitOffset = cut;
+          }
+          probe = Math.max(probe + FALLBACK_OFFSET_STRIDE, lastSplitOffset + FALLBACK_OFFSET_STRIDE);
+        }
+      }
     } else if (token.type === 'open') {
       if (/^h[1-3]$/.test(token.name) && !token.selfClosing) {
         heading = { level: Number(token.name[1]), start: token.start, parts: [] };
@@ -1112,49 +1147,6 @@ function scanDocumentStructure(source, collectFallback) {
     }
   }
   return { headings, paraChapters, bodyStart, sample, splitOffsets };
-}
-
-/** Finds a safe split offset near target outside HTML tags and UTF-16 surrogate pairs. */
-function safeTextCut(source, from, target) {
-  let pos = Math.min(source.length, Math.max(from + 1, target));
-  // Check whether pos sits inside an open <...> tag by scanning back for the nearest '<' or '>'.
-  const tagScanStart = Math.max(from, pos - 4096);
-  let insideTag = false;
-  let tagOpen = -1;
-  for (let i = pos - 1; i >= tagScanStart; i--) {
-    const ch = source.charCodeAt(i);
-    if (ch === 62) break; // '>'
-    if (ch === 60) {
-      insideTag = true;
-      tagOpen = i;
-      break;
-    }
-  }
-  if (insideTag) {
-    if (tagOpen > from) {
-      pos = tagOpen;
-    } else {
-      const close = source.indexOf('>', pos);
-      pos = close >= 0 && close + 1 < source.length ? close + 1 : source.length;
-    }
-  } else {
-    // Prefer a whitespace break inside the current text node so words are not split in half.
-    const wsFloor = Math.max(from + 1, pos - 2048);
-    for (let i = pos; i > wsFloor; i--) {
-      const ch = source.charCodeAt(i - 1);
-      if (ch === 62 || ch === 60) break; // don't cross into a tag
-      if (ch === 32 || ch === 10 || ch === 9 || ch === 13) {
-        pos = i;
-        break;
-      }
-    }
-  }
-  // Never split a UTF-16 surrogate pair.
-  if (pos > from && pos < source.length) {
-    const prev = source.charCodeAt(pos - 1);
-    if (prev >= 0xd800 && prev <= 0xdbff) pos = pos + 1 <= source.length ? pos + 1 : pos - 1;
-  }
-  return pos > from ? pos : source.length;
 }
 
 /** Splits a large single-file document by real chapter headings (or paragraph chunks if it exceeds the safety cap). */
@@ -1215,10 +1207,10 @@ async function splitLargeDocument(book, chapter, spineCount, budget) {
   }
 
   // Fallback for huge heading-less walls of real prose that would otherwise be truncated at MAX_CHAPTER_CHARS.
-  if (collectFallback && PROSE_SAMPLE.test(sample)) {
+  // Every offset in splitOffsets comes from tokenizer-verified visible block tags or visible text nodes.
+  if (collectFallback && splitOffsets.length > 0 && PROSE_SAMPLE.test(sample)) {
     const maxParts = Math.min(300, Math.max(2, MAX_CHAPTERS - spineCount + 1));
     const chunkSize = Math.max(28_000, Math.ceil((source.length - bodyStart) / maxParts));
-    const maxTagSpan = Math.min(MAX_CHAPTER_CHARS - 20_000, Math.floor(chunkSize * 1.5));
     const parts = [];
     let from = bodyStart;
     let idx = 0;
@@ -1227,11 +1219,8 @@ async function splitLargeDocument(book, chapter, spineCount, budget) {
       if (parts.length < maxParts - 1 && source.length - from > chunkSize) {
         const target = from + chunkSize;
         while (idx < splitOffsets.length && splitOffsets[idx] < target) idx++;
-        if (idx < splitOffsets.length && splitOffsets[idx] > from && splitOffsets[idx] - from <= maxTagSpan) {
+        if (idx < splitOffsets.length && splitOffsets[idx] > from && splitOffsets[idx] < source.length) {
           to = splitOffsets[idx];
-        } else {
-          // Single ultra-long paragraph without intermediate tags: cut safely inside text content.
-          to = safeTextCut(source, from, target);
         }
       }
       const partNo = parts.length + 1;

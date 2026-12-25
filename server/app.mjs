@@ -981,18 +981,12 @@ export async function buildApp(options = {}) {
         throw new UserError('That address is reserved and cannot be used as an SMTP host.', 400);
       }
     }
+    const smtpHostChanged =
+      'smtpHost' in patch && patch.smtpHost.toLowerCase() !== currentSettings.smtpHost.toLowerCase();
     const clearSmtpEnv =
-      ('smtpHost' in patch &&
-        currentSettings.smtpHost &&
-        patch.smtpHost.toLowerCase() !== currentSettings.smtpHost.toLowerCase() &&
-        !('smtpPass' in patch)) ||
+      (smtpHostChanged && !('smtpPass' in patch)) ||
       ('smtpPass' in patch && patch.smtpPass === '');
-    if (
-      'smtpHost' in patch &&
-      currentSettings.smtpHost &&
-      patch.smtpHost.toLowerCase() !== currentSettings.smtpHost.toLowerCase() &&
-      !('smtpPass' in patch)
-    ) {
+    if (smtpHostChanged && !('smtpPass' in patch)) {
       patch.smtpPass = '';
     }
     if ('smtpPort' in patch) {

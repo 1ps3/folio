@@ -1030,14 +1030,25 @@ describe('parser regressions', () => {
     assert.ok(allText.includes('Real visible story.'));
   });
 
-  test('single huge prose paragraph splits cleanly without truncating the ending', async () => {
+  test('single huge prose paragraph splits cleanly without truncating the ending or exposing hidden markup', async () => {
     const sentence = 'It was the best of times, it was the worst of times in the quiet library. ';
-    const html = `<html><body><p>${sentence.repeat(8000)}FINAL SENTINEL ENDING</p></body></html>`;
+    const hugeAttr = 'ALT_LEAK '.repeat(3000);
+    const hugeComment = 'COMMENT_LEAK '.repeat(3000);
+    const hugeStyle = `.x { content: "${'STYLE_LEAK '.repeat(2500)}"; }`;
+    const html = `<html><body><p>${sentence.repeat(4000)}<img src="x.png" alt="${hugeAttr}"/><!-- ${hugeComment} --><style>${hugeStyle}</style>${sentence.repeat(4000)}FINAL SENTINEL ENDING</p></body></html>`;
     const bytes = book({ pages: { 'one.xhtml': html } });
     const info = await withFile(bytes, readEpubInfo);
     assert.ok(info.chapters.length > 2, 'single long paragraph is split into multiple chapters');
-    const last = await withFile(bytes, (f) => readEpubChapter(f, info.chapters.length - 1));
-    assert.ok(last.blocks.some((b) => b.text.includes('FINAL SENTINEL ENDING')), 'ending text is preserved');
+    let sawEnding = false;
+    for (let i = 0; i < info.chapters.length; i++) {
+      const ch = await withFile(bytes, (f) => readEpubChapter(f, i));
+      const joined = ch.blocks.map((b) => b.text).join(' ');
+      assert.ok(!joined.includes('ALT_LEAK'), `chapter ${i} leaked attribute text`);
+      assert.ok(!joined.includes('COMMENT_LEAK'), `chapter ${i} leaked comment text`);
+      assert.ok(!joined.includes('STYLE_LEAK'), `chapter ${i} leaked style text`);
+      if (joined.includes('FINAL SENTINEL ENDING')) sawEnding = true;
+    }
+    assert.equal(sawEnding, true, 'ending text is preserved');
   });
 
   test('stage 4 reuses cached opening headings across 80 duplicate spine references', async () => {

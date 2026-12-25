@@ -42,8 +42,10 @@ const wasSilent = () => Date.now() - lastSilence < SILENCE_LASTS_MS;
 
 // Recently confirmed sign-in, shared across cached /data/covers/* requests so
 // a shelf load triggers at most one coalesced HEAD check instead of N fetches.
+// authEpoch increments on every sign-out so in-flight responses cannot undo it.
 const AUTH_FRESH_MS = 10_000;
 let lastAuthedAt = 0;
+let authEpoch = 0;
 let authCheck = null;
 
 // Marks a navigation that the browser must handle by itself. See openPage().
@@ -151,8 +153,9 @@ async function openPage(event, url) {
 
 /** Books and shelves: network first, then the last good answer. */
 async function libraryAnswer(event) {
+  const epoch = authEpoch;
   const network = ask(event.request.url).then(async (response) => {
-    await keep(LIBRARY_CACHE, event.request.url, response);
+    await keep(LIBRARY_CACHE, event.request.url, response, epoch);
     return response;
   });
   event.waitUntil(network.catch(() => {}));
@@ -168,8 +171,9 @@ async function libraryAnswer(event) {
 /** Covers: the saved picture at once; private covers re-check sign-in first when stale. */
 async function cover(event, url = new URL(event.request.url)) {
   const refresh = async () => {
+    const epoch = authEpoch;
     const response = await ask(event.request.url);
-    await keep(COVER_CACHE, event.request.url, response);
+    await keep(COVER_CACHE, event.request.url, response, epoch);
     return response;
   };
   const copy = await saved(COVER_CACHE, event.request);
@@ -245,6 +249,7 @@ function pathnameOf(request) {
  * silence would look like an unreachable server, and bring out the saved copy.
  */
 async function ask(request, init) {
+  const epoch = authEpoch;
   let response;
   try {
     response = init ? await fetch(request, init) : await fetch(request);
@@ -254,9 +259,8 @@ async function ask(request, init) {
   }
   lastSilence = 0;
   if (response.status === 401) {
-    lastAuthedAt = 0;
     await forgetLibrary();
-  } else if (response.status >= 200 && response.status < 300 && !response.redirected && response.type === 'basic') {
+  } else if (epoch === authEpoch && response.status >= 200 && response.status < 300 && !response.redirected && response.type === 'basic') {
     const pathname = pathnameOf(request);
     // Only non-cacheable authenticated JSON API responses prove a live server session
     // (immutable static assets may be served from browser HTTP cache after sign-out).
@@ -318,6 +322,7 @@ function answerOf(network) {
  * the shelves, and the covers, which show what stands on them.
  */
 function forgetLibrary() {
+  authEpoch += 1;
   lastAuthedAt = 0;
   return Promise.all([caches.delete(LIBRARY_CACHE), caches.delete(COVER_CACHE)]);
 }
@@ -332,8 +337,9 @@ function isKeepable(response) {
   return response.status === 200 && response.type === 'basic' && !response.redirected;
 }
 
-async function keep(cacheName, url, response) {
+async function keep(cacheName, url, response, epoch = authEpoch) {
   if (!isKeepable(response)) return;
+  if (epoch !== authEpoch && (cacheName === LIBRARY_CACHE || cacheName === COVER_CACHE)) return;
   const ct = contentTypeOf(response);
   // A gateway's own web page (or SVG wrapper) must never poison these caches.
   if (cacheName === LIBRARY_CACHE && ct !== 'application/json') return;
@@ -342,6 +348,7 @@ async function keep(cacheName, url, response) {
   const copy = response.clone();
   try {
     const cache = await caches.open(cacheName);
+    if (epoch !== authEpoch && (cacheName === LIBRARY_CACHE || cacheName === COVER_CACHE)) return;
     await cache.put(url, copy);
     if (cacheName !== COVER_CACHE) return;
     // The oldest come first, and saving a cover again moves it to the end.
@@ -355,6 +362,7 @@ async function keep(cacheName, url, response) {
 /** Fetches again what a page loaded before this worker was looking after it. */
 async function keepLoaded(urls) {
   if (!Array.isArray(urls)) return;
+  const epoch = authEpoch;
   const safeUrls = urls.filter((href) => typeof href === 'string' && href.length > 0 && href.length <= 2000).slice(0, 200);
   await Promise.allSettled(
     safeUrls.map(async (href) => {
@@ -362,7 +370,7 @@ async function keepLoaded(urls) {
       const cacheName = url.origin === self.location.origin ? cacheFor(url) : null;
       if (!cacheName) return;
       if (cacheName !== LIBRARY_CACHE && ((await saved(SHELL_CACHE, href)) || (await saved(cacheName, href)))) return;
-      await keep(cacheName, href, await ask(href));
+      await keep(cacheName, href, await ask(href), epoch);
     })
   );
 }

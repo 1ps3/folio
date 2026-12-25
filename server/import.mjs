@@ -8,7 +8,8 @@ import { compileAuthor, isbn13, sameCompiledAuthor, titleKeys } from './library.
 const MAX_CSV_ROWS = 5000;
 const MAX_CSV_COLS = 200;
 const MAX_CELL_CHARS = 65536;
-const MAX_POSTING_LIST = 64;
+const MAX_PAIR_POSTING = 256;
+const MAX_LONG_POSTING = 64;
 const DEFAULT_IMPORT_COVER = '/covers/gatsby.jpg';
 
 /** RFC-4180 CSV parser handling quoted fields, doubled quotes, embedded newlines, and UTF-8 BOM. */
@@ -196,13 +197,28 @@ export function importBooksCsv(csvText, { shelfId } = {}) {
 
   const isbnSet = new Set();
   const byTitleKey = new Map();
-  const addToPosting = (map, token, entry) => {
+  const addToPosting = (map, token, entry, limit) => {
     let list = map.get(token);
     if (!list) {
       list = [];
       map.set(token, list);
     }
-    if (list.length < MAX_POSTING_LIST) list.push(entry);
+    if (list.length < limit) list.push(entry);
+  };
+  /** Sorted first-letter pairs (e.g. "j:w" for "Jane Walker" / "J. Walker" / "Jane W."). */
+  const letterPairs = (compiled) => {
+    const letters = [...compiled.firstLetters].sort();
+    const pairs = [];
+    if (letters.length === 1) {
+      pairs.push(`${letters[0]}:${letters[0]}`);
+      return pairs;
+    }
+    for (let i = 0; i < letters.length; i++) {
+      for (let j = i + 1; j < letters.length; j++) {
+        pairs.push(`${letters[i]}:${letters[j]}`);
+      }
+    }
+    return pairs;
   };
   const indexBook = ({ title, author, isbn }, compiled = compileAuthor(author)) => {
     const normIsbn = isbn13(isbn);
@@ -211,23 +227,21 @@ export function importBooksCsv(csvText, { shelfId } = {}) {
       if (!key) continue;
       let bucket = byTitleKey.get(key);
       if (!bucket) {
-        bucket = { exact: new Set(), byWord: new Map(), byInitial: new Map(), allInitials: [] };
+        bucket = { exact: new Set(), byPair: new Map(), bySingle: new Map(), byFirst: new Map(), byWord: new Map() };
         byTitleKey.set(key, bucket);
       }
       if (compiled.exact) bucket.exact.add(compiled.exact);
       if (compiled.words.length === 0) continue;
-      let hasFullWord = false;
-      for (const word of compiled.set) {
-        if (word.length > 1) {
-          hasFullWord = true;
-          addToPosting(bucket.byWord, word, compiled);
+      if (compiled.words.length <= 6) {
+        // Pair-of-initials index keeps "J. Walker" <-> "Jane W." and 100+ same-surname authors exact and fast.
+        for (const pair of letterPairs(compiled)) addToPosting(bucket.byPair, pair, compiled, MAX_PAIR_POSTING);
+        if (compiled.firstLetters.size === 1) {
+          addToPosting(bucket.bySingle, [...compiled.firstLetters][0], compiled, MAX_PAIR_POSTING);
         }
+        for (const letter of compiled.firstLetters) addToPosting(bucket.byFirst, letter, compiled, MAX_PAIR_POSTING);
       }
-      for (const letter of compiled.firstLetters) {
-        addToPosting(bucket.byInitial, letter, compiled);
-      }
-      if (!hasFullWord && bucket.allInitials.length < MAX_POSTING_LIST) {
-        bucket.allInitials.push(compiled);
+      for (const word of compiled.set) {
+        if (word.length > 1) addToPosting(bucket.byWord, word, compiled, MAX_LONG_POSTING);
       }
     }
   };
@@ -254,19 +268,20 @@ export function importBooksCsv(csvText, { shelfId } = {}) {
         return false;
       };
 
-      // Check full-word inverted postings first (keeps distinct surnames O(1) even past 64+ authors).
-      let hasFullWord = false;
-      for (const word of compiled.set) {
-        if (word.length > 1) {
-          hasFullWord = true;
-          if (checkList(bucket.byWord.get(word))) return true;
+      if (compiled.words.length <= 6) {
+        for (const pair of letterPairs(compiled)) {
+          if (checkList(bucket.byPair.get(pair))) return true;
+        }
+        // Any 1-initial or single-letter-signature name (e.g. "Walker" or "J. Jones") matches via first letter.
+        for (const letter of compiled.firstLetters) {
+          if (checkList(bucket.bySingle.get(letter))) return true;
+        }
+        if (compiled.firstLetters.size === 1) {
+          if (checkList(bucket.byFirst.get([...compiled.firstLetters][0]))) return true;
         }
       }
-      if (checkList(bucket.allInitials)) return true;
-      if (!hasFullWord) {
-        for (const letter of compiled.firstLetters) {
-          if (checkList(bucket.byInitial.get(letter))) return true;
-        }
+      for (const word of compiled.set) {
+        if (word.length > 1 && checkList(bucket.byWord.get(word))) return true;
       }
     }
     return false;
