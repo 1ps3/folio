@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import Fastify from 'fastify';
@@ -32,18 +33,22 @@ import {
   clearSearchCache,
   describeWork,
   lookupIsbn,
+  originOf,
   searchDirectory,
   testDirectoryConnection,
-  validateDirectoryLocation
+  validateDirectoryLocation,
+  validateServerDirPath
 } from './directories.mjs';
 import { cacheCover, enqueueAcquisition, fetchOfferedCover, removeStaleDownloads, sniffBookFile } from './acquire.mjs';
 import { parseAllowedOrigins, parseTrustProxy, registerSecurity } from './auth.mjs';
 import { readEpubChapter, readEpubInfo } from './epub.mjs';
 import { UserError, errorMessage } from './errors.mjs';
 import { deliverBookToKindle, safeFileBase, sendKindleTest } from './kindle.mjs';
+import { classifyAddress } from './net.mjs';
 import {
   DEFAULT_COVER,
   DEFAULT_UPLOAD_COVER,
+  LOCAL_COVER,
   MAX_COVER_BYTES,
   dropFromTbr,
   dropUnusedCover,
@@ -52,10 +57,11 @@ import {
   findFilelessTwin,
   findShelvedCopy,
   hasStandInCover,
+  removeQuietly,
   storeBookFile,
   storeCoverImage
 } from './library.mjs';
-import { peekAtBook } from './peek.mjs';
+import { clearPeekCache, peekAtBook } from './peek.mjs';
 import { addToTbr, deleteFromTbr, listTbr } from './tbr.mjs';
 import { registerOpdsRoutes } from './opds.mjs';
 import { importBooksCsv } from './import.mjs';
@@ -64,7 +70,9 @@ const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 const MAX_CSV_BYTES = 10 * 1024 * 1024;
 const SECRET_MASK = '••••••••';
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
-const LOCAL_COVER = /^\/(covers|data\/covers)\/[A-Za-z0-9._-]+$/;
+const ILLEGAL_TEXT_CHARS = /[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g;
+const SIMPLE_EMAIL = /^[^\s@,;<>()\\"\x00-\x1f\x7f]+@[^\s@,;<>()\\"\x00-\x1f\x7f]+\.[^\s@,;<>()\\"\x00-\x1f\x7f]+$/;
+const DOWNLOAD_CSP = "script-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
 const KINDLE_STATUSES = ['none', 'ready', 'sent'];
 const READING_STATUSES = ['unread', 'reading', 'finished'];
 
@@ -84,7 +92,7 @@ function text(value, max, label) {
   if (typeof value !== 'string' && typeof value !== 'number') {
     throw new UserError(`${label} must be text.`, 400);
   }
-  return String(value).trim().slice(0, max);
+  return String(value).replace(ILLEGAL_TEXT_CHARS, '').toWellFormed().trim().slice(0, max).toWellFormed();
 }
 
 function wholeNumber(value, min, max, label) {
@@ -149,16 +157,18 @@ function publicSettings() {
  * folded: "Čapek" becomes "Capek") and the real name for modern browsers.
  */
 function dispositionHeader(fileName, disposition = 'attachment') {
-  const ext = path.extname(fileName);
-  const asciiBase = fileName
-    .slice(0, fileName.length - ext.length)
+  const rawExt = path.extname(fileName);
+  const ext = /^\.[a-z0-9]{1,10}$/i.test(rawExt) ? rawExt : '';
+  const baseName = fileName.slice(0, fileName.length - rawExt.length);
+  const asciiBase = baseName
     .normalize('NFKD')
     .replace(/\p{M}/gu, '')
     .replace(/[^\x20-\x7e]/g, '')
     .replace(/["\\]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
-  const encoded = encodeURIComponent(fileName).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  const safeName = `${baseName.replace(/[\r\n\0]/g, '').replace(/[\uD800-\uDBFF]$/, '').toWellFormed() || 'book'}${ext}`;
+  const encoded = encodeURIComponent(safeName).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
   return `${disposition}; filename="${asciiBase || 'book'}${ext}"; filename*=UTF-8''${encoded}`;
 }
 
@@ -235,11 +245,12 @@ export async function buildApp(options = {}) {
   // With a proxy named, `req.ip` is the visitor's own address as that proxy
   // reports it. The sign-in lockout counts by it (auth.mjs).
   const app = Fastify({ logger: logLevel === 'silent' ? false : { level: logLevel }, trustProxy });
-  const { authEnabled } = registerSecurity(app, {
+  const { authEnabled, hasSignedSession } = registerSecurity(app, {
     username: auth.username || 'folio',
     password: auth.password || '',
     sessionSecret: auth.password ? internalSecret('session') : '',
-    allowedOrigins
+    allowedOrigins,
+    trustProxy: Boolean(trustProxy)
   });
   app.decorate('authEnabled', authEnabled);
 
@@ -262,7 +273,21 @@ export async function buildApp(options = {}) {
   await app.register(fastifyStatic, {
     root: COVER_CACHE_DIR,
     prefix: '/data/covers/',
-    decorateReply: false
+    decorateReply: false,
+    allowedPath(pathName, root) {
+      if (!/^\/[A-Za-z0-9_-][A-Za-z0-9._-]*\.(?:jpg|jpeg|png|webp|gif)$/i.test(pathName)) return false;
+      try {
+        const stat = fs.lstatSync(path.join(root, pathName.slice(1)));
+        return !stat.isSymbolicLink() && stat.isFile();
+      } catch {
+        return false;
+      }
+    },
+    setHeaders(reply) {
+      // With sign-in enabled, keep private covers out of the browser's HTTP cache so
+      // SW forgetLibrary() completely removes them on sign-out.
+      reply.header('Cache-Control', authEnabled ? 'private, no-store' : 'private, max-age=86400');
+    }
   });
 
   const hasFrontEnd = fs.existsSync(path.join(distDir, 'index.html'));
@@ -300,7 +325,8 @@ export async function buildApp(options = {}) {
   registerOpdsRoutes(app);
 
   // ── Health ──
-  app.get('/api/health', async () => {
+  app.get('/api/health', async (req) => {
+    if (app.authEnabled && !hasSignedSession(req)) return { ok: true };
     const settings = getSettingsMap();
     return {
       ok: true,
@@ -354,41 +380,64 @@ export async function buildApp(options = {}) {
     const b = bodyOf(req);
     const title = text(b.title, 300, 'Title');
     if (!title) throw new UserError('Title is required', 400);
-    const cover = coverReference(b.cover_url);
-
+    const author = text(b.author, 200, 'Author');
+    const year = text(b.year, 12, 'Year');
+    const isbn = text(b.isbn, 20, 'ISBN').replace(/[^0-9Xx-]/g, '');
+    const pages = isBlank(b.pages) ? 300 : wholeNumber(b.pages, 1, 20000, 'Pages');
+    const shelfId = isBlank(b.shelf_id) ? undefined : existingShelf(b.shelf_id);
+    const spineColor = isBlank(b.spine_color) ? '' : hexColor(b.spine_color, 'Spine colour');
+    const spineDark = isBlank(b.spine_dark) ? '' : hexColor(b.spine_dark, 'Spine colour');
+    const sourceName = text(b.source_name, 80, 'Source');
+    const marginalia = text(b.marginalia, 4000, 'Marginalia');
+    const readingProgress = isBlank(b.reading_progress) ? 0 : wholeNumber(b.reading_progress, 0, 100, 'Reading progress');
     const readingStatus = isBlank(b.reading_status) ? 'unread' : text(b.reading_status, 20, 'Reading status');
     if (!READING_STATUSES.includes(readingStatus)) {
       throw new UserError('Reading status must be unread, reading, or finished.', 400);
     }
+    const finishedAt = text(b.finished_at, 20, 'Finished date');
+    const lentTo = text(b.lent_to, 80, 'Lent to');
+    const lentAt = text(b.lent_at, 20, 'Lent date');
+    const editionLabel = text(b.edition_label, 80, 'Edition');
+    const series = text(b.series, 120, 'Series');
+    const seriesNo = text(b.series_no, 10, 'Number in the series');
+    const tags = cleanTags(b.tags);
+    const cover = coverReference(b.cover_url);
+
     const id = newId('bk');
     const localCover = cover ? await cacheCover(cover, id) : '';
-    insertBook({
-      id,
-      title,
-      author: text(b.author, 200, 'Author'),
-      year: text(b.year, 12, 'Year'),
-      isbn: text(b.isbn, 20, 'ISBN').replace(/[^0-9Xx-]/g, ''),
-      pages: isBlank(b.pages) ? 300 : wholeNumber(b.pages, 1, 20000, 'Pages'),
-      shelf_id: isBlank(b.shelf_id) ? undefined : existingShelf(b.shelf_id),
-      cover_url: localCover || DEFAULT_COVER,
-      spine_color: isBlank(b.spine_color) ? '' : hexColor(b.spine_color, 'Spine colour'),
-      spine_dark: isBlank(b.spine_dark) ? '' : hexColor(b.spine_dark, 'Spine colour'),
-      source_name: text(b.source_name, 80, 'Source'),
-      marginalia: text(b.marginalia, 4000, 'Marginalia'),
-      reading_progress: isBlank(b.reading_progress) ? 0 : wholeNumber(b.reading_progress, 0, 100, 'Reading progress'),
-      reading_status: readingStatus,
-      finished_at: text(b.finished_at, 20, 'Finished date'),
-      lent_to: text(b.lent_to, 80, 'Lent to'),
-      lent_at: text(b.lent_at, 20, 'Lent date'),
-      edition_label: text(b.edition_label, 80, 'Edition'),
-      series: text(b.series, 120, 'Series'),
-      series_no: text(b.series_no, 10, 'Number in the series'),
-      tags: cleanTags(b.tags)
-    });
+    try {
+      if (shelfId !== undefined) existingShelf(shelfId);
+      insertBook({
+        id,
+        title,
+        author,
+        year,
+        isbn,
+        pages,
+        shelf_id: shelfId,
+        cover_url: localCover || DEFAULT_COVER,
+        spine_color: spineColor,
+        spine_dark: spineDark,
+        source_name: sourceName,
+        marginalia,
+        reading_progress: readingProgress,
+        reading_status: readingStatus,
+        finished_at: finishedAt,
+        lent_to: lentTo,
+        lent_at: lentAt,
+        edition_label: editionLabel,
+        series,
+        series_no: seriesNo,
+        tags
+      });
+    } catch (err) {
+      if (localCover && localCover !== cover) dropUnusedCover(localCover);
+      throw err;
+    }
     return getBook(id);
   });
 
-  app.post('/api/books/import-csv', async (req) => {
+  app.post('/api/books/import-csv', { bodyLimit: MAX_CSV_BYTES + 1024 * 1024 }, async (req) => {
     let csvText = '';
     let shelfId;
     if (req.isMultipart()) {
@@ -456,33 +505,43 @@ export async function buildApp(options = {}) {
       if (!KINDLE_STATUSES.includes(p.kindle_status)) throw new UserError('Unknown Kindle status.', 400);
       changes.kindle_status = p.kindle_status;
     }
-    if ('cover_url' in p) {
-      // Blank resets to the stock cover. An image that cannot be fetched leaves the current cover alone.
-      const cover = coverReference(p.cover_url);
-      changes.cover_url = cover ? (await cacheCover(cover, existing.id)) || existing.cover_url : DEFAULT_COVER;
-    }
-
     const movesShelf = 'shelf_id' in p;
     const newShelf = movesShelf ? existingShelf(p.shelf_id) : existing.shelf_id;
     const position = 'slot_index' in p ? wholeNumber(p.slot_index, 0, 100000, 'Slot') : null;
+    const hasCoverField = 'cover_url' in p;
+    const cover = hasCoverField ? coverReference(p.cover_url) : '';
+    const fetchedCover = hasCoverField && cover ? await cacheCover(cover, existing.id) : '';
 
-    transaction(() => {
-      const keys = Object.keys(changes);
-      if (keys.length > 0) {
-        db.prepare(`UPDATE books SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`)
-          .run(...keys.map((k) => changes[k]), existing.id);
-      }
-      if (movesShelf && newShelf !== existing.shelf_id) {
-        // A book that changes shelf goes to the end of its new shelf.
-        db.prepare('UPDATE books SET shelf_id = ?, slot_index = ? WHERE id = ?')
-          .run(newShelf, nextSlotIndex(newShelf), existing.id);
-        normalizeSlots(existing.shelf_id);
-      }
-    });
-    if (position !== null) moveBookToPosition(existing.id, position);
-    if ('cover_url' in changes && changes.cover_url !== existing.cover_url) dropUnusedCover(existing.cover_url);
+    let current;
+    try {
+      transaction(() => {
+        current = getBookRow(req.params.id);
+        if (!current) throw new UserError('Book not found', 404);
+        if (movesShelf) existingShelf(newShelf);
+        if (hasCoverField) {
+          // Blank resets to the stock cover. An image that cannot be fetched leaves the current cover alone.
+          changes.cover_url = cover ? fetchedCover || current.cover_url : DEFAULT_COVER;
+        }
+        const keys = Object.keys(changes);
+        if (keys.length > 0) {
+          db.prepare(`UPDATE books SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`)
+            .run(...keys.map((k) => changes[k]), current.id);
+        }
+        if (movesShelf && newShelf !== current.shelf_id) {
+          // A book that changes shelf goes to the end of its new shelf.
+          db.prepare('UPDATE books SET shelf_id = ?, slot_index = ? WHERE id = ?')
+            .run(newShelf, nextSlotIndex(newShelf), current.id);
+          normalizeSlots(current.shelf_id);
+        }
+        if (position !== null) moveBookToPosition(current.id, position);
+      });
+    } catch (err) {
+      if (fetchedCover && fetchedCover !== cover) dropUnusedCover(fetchedCover);
+      throw err;
+    }
 
-    return getBook(existing.id);
+    if ('cover_url' in changes && changes.cover_url !== current.cover_url) dropUnusedCover(current.cover_url);
+    return getBook(current.id);
   });
 
   // Move a book along its shelf: { delta: -1 | 1 } or { position: n }.
@@ -512,7 +571,7 @@ export async function buildApp(options = {}) {
       db.prepare('DELETE FROM books WHERE id = ?').run(existing.id);
       normalizeSlots(existing.shelf_id);
     });
-    if (file) fs.rmSync(file, { force: true });
+    if (file) removeQuietly(file);
     dropUnusedCover(existing.cover_url);
     return { ok: true };
   });
@@ -560,6 +619,7 @@ export async function buildApp(options = {}) {
         });
       }
 
+      if (shelfId !== undefined) existingShelf(shelfId);
       const finalPath = path.join(EPUB_DIR, `${id}.${kind}`);
       fs.renameSync(partPath, finalPath);
       insertBook({
@@ -583,10 +643,10 @@ export async function buildApp(options = {}) {
       dropFromTbr({ title, author, isbn: inside?.isbn });
       return getBook(id);
     } catch (err) {
-      fs.rmSync(partPath, { force: true });
+      removeQuietly(partPath);
       if (!shelved) {
-        fs.rmSync(path.join(EPUB_DIR, `${id}.epub`), { force: true });
-        fs.rmSync(path.join(EPUB_DIR, `${id}.pdf`), { force: true });
+        removeQuietly(path.join(EPUB_DIR, `${id}.epub`));
+        removeQuietly(path.join(EPUB_DIR, `${id}.pdf`));
         dropUnusedCover(coverUrl);
       }
       throw err;
@@ -617,7 +677,7 @@ export async function buildApp(options = {}) {
       dropFromTbr(book);
       return getBook(book.id);
     } catch (err) {
-      fs.rmSync(partPath, { force: true });
+      removeQuietly(partPath);
       dropUnusedCover(coverUrl);
       throw err;
     }
@@ -685,6 +745,7 @@ export async function buildApp(options = {}) {
     const ext = path.extname(file).toLowerCase();
     // ?inline=1 opens a PDF in the browser's own reader. An EPUB is always a download.
     const inline = ext === '.pdf' && req.query?.inline === '1';
+    reply.header('Content-Security-Policy', DOWNLOAD_CSP);
     reply.header('Content-Disposition', dispositionHeader(`${safeFileBase(book.title)}${ext}`, inline ? 'inline' : 'attachment'));
     reply.header('Content-Type', ext === '.pdf' ? 'application/pdf' : 'application/epub+zip');
     reply.header('Content-Length', fs.statSync(file).size);
@@ -718,6 +779,8 @@ export async function buildApp(options = {}) {
     if (!name || !kind) throw new UserError('Directory name and kind are required', 400);
     if (!USER_DIRECTORY_KINDS.includes(kind)) throw new UserError('That kind of directory cannot be added.', 400);
     const url = validateDirectoryLocation(kind, body.url);
+    const apiKey = text(body.api_key, 500, 'API key');
+    if (/[^\x20-\x7e]/.test(apiKey)) throw new UserError('API key contains unsupported characters.', 400);
 
     const id = newId('dir', 4);
     db.prepare(`
@@ -728,12 +791,13 @@ export async function buildApp(options = {}) {
       name,
       kind,
       url,
-      text(body.api_key, 500, 'API key'),
+      apiKey,
       text(body.username, 200, 'Username'),
       isBlank(body.password) ? '' : String(body.password).slice(0, 500),
       text(body.description, 300, 'Description')
     );
     clearSearchCache();
+    clearPeekCache();
     return publicDirectory(db.prepare('SELECT * FROM directories WHERE id = ?').get(id));
   });
 
@@ -755,9 +819,19 @@ export async function buildApp(options = {}) {
       if ('username' in p) changes.username = text(p.username, 200, 'Username');
       if ('description' in p) changes.description = text(p.description, 300, 'Description');
       // The masked placeholder means "unchanged".
-      if ('api_key' in p && p.api_key !== SECRET_MASK) changes.api_key = text(p.api_key, 500, 'API key');
+      if ('api_key' in p && p.api_key !== SECRET_MASK) {
+        const apiKey = text(p.api_key, 500, 'API key');
+        if (/[^\x20-\x7e]/.test(apiKey)) throw new UserError('API key contains unsupported characters.', 400);
+        changes.api_key = apiKey;
+      }
       if ('password' in p && p.password !== SECRET_MASK) {
         changes.password = isBlank(p.password) ? '' : String(p.password).slice(0, 500);
+      }
+      // Changing a directory's origin clears stored secrets unless fresh ones were supplied,
+      // so masked credentials cannot be redirected to a different host/port.
+      if ('url' in changes && existing.kind !== 'local_folder' && originOf(changes.url) !== originOf(existing.url)) {
+        if (!('api_key' in changes)) changes.api_key = '';
+        if (!('password' in changes)) changes.password = '';
       }
     }
 
@@ -766,6 +840,7 @@ export async function buildApp(options = {}) {
       db.prepare(`UPDATE directories SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`)
         .run(...keys.map((k) => changes[k]), existing.id);
       clearSearchCache();
+      clearPeekCache();
     }
     return publicDirectory(db.prepare('SELECT * FROM directories WHERE id = ?').get(existing.id));
   });
@@ -776,6 +851,7 @@ export async function buildApp(options = {}) {
     if (existing.built_in) throw new UserError('Disable built-in directories instead of deleting them', 400);
     db.prepare('DELETE FROM directories WHERE id = ?').run(existing.id);
     clearSearchCache();
+    clearPeekCache();
     return { ok: true };
   });
 
@@ -837,7 +913,7 @@ export async function buildApp(options = {}) {
   app.get('/api/search/cover', async (req, reply) => {
     const image = await fetchOfferedCover(typeof req.query?.url === 'string' ? req.query.url : '');
     reply.header('Content-Type', image.type);
-    reply.header('Cache-Control', 'private, max-age=86400');
+    reply.header('Cache-Control', authEnabled ? 'private, no-store' : 'private, max-age=86400');
     return reply.send(image.body);
   });
 
@@ -882,12 +958,36 @@ export async function buildApp(options = {}) {
       patch[key] = key === 'smtpPass' ? String(value) : String(value).trim();
     }
 
+    const currentSettings = getSettingsMap();
     if (patch.smtpPass === SECRET_MASK) delete patch.smtpPass;
-    if (patch.kindleEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(patch.kindleEmail)) {
+    if (patch.kindleEmail && (patch.kindleEmail.length > 254 || !SIMPLE_EMAIL.test(patch.kindleEmail))) {
       throw new UserError('That Kindle address does not look like an email address.', 400);
     }
-    if ('smtpHost' in patch && /[\s/]/.test(patch.smtpHost)) {
-      throw new UserError('SMTP host should be a server name such as smtp.gmail.com.', 400);
+    if (patch.smtpFrom && (patch.smtpFrom.length > 254 || !SIMPLE_EMAIL.test(patch.smtpFrom))) {
+      throw new UserError('That sender address does not look like an email address.', 400);
+    }
+    if ('smtpUser' in patch && (patch.smtpUser.length > 254 || /[\r\n\0]/.test(patch.smtpUser))) {
+      throw new UserError('SMTP username is invalid.', 400);
+    }
+    if ('smtpPass' in patch && (patch.smtpPass.length > 500 || /[\r\n\0]/.test(patch.smtpPass))) {
+      throw new UserError('SMTP password is invalid.', 400);
+    }
+    if ('smtpHost' in patch && patch.smtpHost) {
+      if (patch.smtpHost.length > 253 || /[\s/@\x00-\x1f\x7f]/.test(patch.smtpHost)) {
+        throw new UserError('SMTP host should be a server name such as smtp.gmail.com.', 400);
+      }
+      const bareSmtp = patch.smtpHost.replace(/^\[|\]$/g, '');
+      if (net.isIP(bareSmtp) && classifyAddress(bareSmtp) === 'blocked') {
+        throw new UserError('That address is reserved and cannot be used as an SMTP host.', 400);
+      }
+    }
+    const smtpHostChanged =
+      'smtpHost' in patch && patch.smtpHost.toLowerCase() !== currentSettings.smtpHost.toLowerCase();
+    const clearSmtpEnv =
+      (smtpHostChanged && !('smtpPass' in patch)) ||
+      ('smtpPass' in patch && patch.smtpPass === '');
+    if (smtpHostChanged && !('smtpPass' in patch)) {
+      patch.smtpPass = '';
     }
     if ('smtpPort' in patch) {
       const port = patch.smtpPort === '' ? 587 : Number(patch.smtpPort);
@@ -900,14 +1000,23 @@ export async function buildApp(options = {}) {
       patch.autoSendKindle = patch.autoSendKindle === 'true' ? 'true' : 'false';
     }
     if ('cwaIngestDir' in patch && patch.cwaIngestDir) {
-      if (patch.cwaIngestDir.includes('\0') || !path.isAbsolute(patch.cwaIngestDir)) {
-        throw new UserError('The ingest folder must be a full path on the server.', 400);
-      }
+      const resolvedIngest = validateServerDirPath(patch.cwaIngestDir, 'cwa_ingest');
       // Saving the default back stores nothing, so the folder keeps following CWA_INGEST_DIR.
-      if (path.resolve(patch.cwaIngestDir) === CWA_INGEST_DIR) patch.cwaIngestDir = '';
+      patch.cwaIngestDir = resolvedIngest === CWA_INGEST_DIR ? '' : resolvedIngest;
     }
 
-    setSettingsMap(patch);
+    const nextSmtpHost = ('smtpHost' in patch ? patch.smtpHost : currentSettings.smtpHost).trim();
+    const nextSmtpPass = 'smtpPass' in patch ? patch.smtpPass : currentSettings.smtpPass;
+    transaction(() => {
+      setSettingsMap(patch);
+      if (clearSmtpEnv || (Boolean(nextSmtpPass) && !nextSmtpHost)) {
+        db.prepare(
+          "INSERT INTO settings (key, value) VALUES ('internal.smtpPassCleared', '1') ON CONFLICT(key) DO UPDATE SET value = '1'"
+        ).run();
+      } else if ('smtpPass' in patch && patch.smtpPass !== '' && nextSmtpHost) {
+        db.prepare("DELETE FROM settings WHERE key = 'internal.smtpPassCleared'").run();
+      }
+    });
     return publicSettings();
   });
 

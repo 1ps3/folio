@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, GearSix, HandArrowDown, MagnifyingGlass, Plant, Plus, Shuffle, Trash, X } from '@phosphor-icons/react';
 import { api } from '../api';
 import { Book3D, getBook3DDimensions } from '../components/Book3D';
@@ -6,7 +6,7 @@ import { EmptyShelfScene } from '../components/EmptyShelfScene';
 import { BrassBookend, CandleSideStack, LeaningPostcard, TrailingPlant } from '../components/ShelfDecor';
 import { ShelfDragLayer, ShelfSpine } from '../components/ShelfDragLayer';
 import { ShelfSettingsSheet } from '../components/ShelfSettingsSheet';
-import { NO_FILE_LABEL, fileKind, fileSizeLabel, isOnKindle } from '../format';
+import { NO_FILE_LABEL, fileKind, fileSizeLabel, isOnKindle, todayIso } from '../format';
 import { playShelfSlide, playShelfTick } from '../foley';
 import { BatchBar } from '../components/BatchBar';
 import { DownloadBar } from '../components/DownloadBar';
@@ -18,10 +18,6 @@ import type { Book, QueueJob, ReadingStatus, Shelf } from '../types';
 
 const SORT_KEY = 'folio-library-sort';
 
-function todayIso(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
 /** The order chosen last time on this device. */
 function storedSort(): SortId {
   try {
@@ -230,7 +226,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [rouletteId, setRouletteId] = useState<string | null>(null);
   const [spinning, setSpinning] = useState(false);
-  const [gridPick, setGridPick] = useState<{ book: Book; settled: boolean; step: number } | null>(null);
+  const [gridPick, setGridPick] = useState<{ bookId: string; settled: boolean; step: number } | null>(null);
   const rouletteTimers = useRef<number[]>([]);
   // Inline lending form on the pulled inspector
   const [lendingOpen, setLendingOpen] = useState(false);
@@ -239,6 +235,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   const toggleDecor = () => updatePrefs({ decorEnabled: !decorEnabled });
 
+  const pickedBook = gridPick ? books.find((b) => b.id === gridPick.bookId) ?? null : null;
+
+  const cancelRoulette = useCallback(() => {
+    for (const t of rouletteTimers.current) window.clearTimeout(t);
+    rouletteTimers.current = [];
+    setSpinning(false);
+    setRouletteId(null);
+    setGridPick(null);
+  }, []);
+
   useEffect(
     () => () => {
       for (const t of rouletteTimers.current) window.clearTimeout(t);
@@ -246,21 +252,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     []
   );
 
-  const closeGridPick = () => {
-    for (const t of rouletteTimers.current) window.clearTimeout(t);
-    rouletteTimers.current = [];
-    setSpinning(false);
-    setGridPick(null);
-  };
+  useEffect(() => {
+    if (gridPick && !pickedBook) cancelRoulette();
+  }, [gridPick, pickedBook, cancelRoulette]);
 
   useEffect(() => {
-    if (!gridPick) return;
+    if (!gridPick || !pickedBook) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeGridPick();
+      if (e.key === 'Escape') cancelRoulette();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [gridPick]);
+  }, [gridPick, pickedBook, cancelRoulette]);
 
   useEffect(() => {
     if (!bookcaseEl) return;
@@ -297,8 +300,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   const narrowed = Boolean(query.trim() || facet);
   /** The books stand as they do on the real shelf, so they can be put elsewhere on it. */
-  const inShelfOrder = sort === 'shelf' && !narrowed;
+  const inShelfOrder = sort === 'shelf' && !narrowed && selectedShelfId !== 'kindle';
   const chosenBooks = chosen ? filtered.filter((b) => chosen.has(b.id)) : [];
+
+  useEffect(() => {
+    cancelRoulette();
+  }, [viewMode, selectedShelfId, query, facetKey, sort, cancelRoulette]);
 
   const pickSort = (next: SortId) => {
     setSort(next);
@@ -401,7 +408,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     const unreadPool = filtered.filter((b) => b.reading_status !== 'finished' && !b.lent_to);
     const availablePool = unreadPool.length > 0 ? unreadPool : filtered.filter((b) => !b.lent_to);
     const pool = availablePool.length > 0 ? availablePool : filtered;
-    const excludeId = viewMode === 'grid' ? gridPick?.book.id ?? null : pulledId;
+    const excludeId = viewMode === 'grid' ? gridPick?.bookId ?? null : pulledId;
     const candidates = pool.length > 1 && excludeId ? pool.filter((b) => b.id !== excludeId) : pool;
     const winner = candidates[Math.floor(Math.random() * candidates.length)] || pool[0];
     if (!winner) return;
@@ -416,7 +423,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       if (filtered.length === 1 || reducedMotion) {
         playShelfSlide();
         onSelectBook(winner);
-        setGridPick({ book: winner, settled: true, step: 0 });
+        setGridPick({ bookId: winner.id, settled: true, step: 0 });
         return;
       }
 
@@ -448,11 +455,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           if (isLast) {
             playShelfSlide();
             onSelectBook(winner);
-            setGridPick({ book: winner, settled: true, step: idx });
+            setGridPick({ bookId: winner.id, settled: true, step: idx });
             setSpinning(false);
           } else {
             playShelfTick(idx);
-            setGridPick({ book: stepBook, settled: false, step: idx });
+            setGridPick({ bookId: stepBook.id, settled: false, step: idx });
           }
         }, elapsed);
         rouletteTimers.current.push(timer);
@@ -697,7 +704,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         </select>
         <button
           type="button"
-          onClick={() => setChosen(chosen ? null : new Set())}
+          onClick={() => {
+            if (!chosen) cancelRoulette();
+            setChosen(chosen ? null : new Set());
+          }}
           aria-pressed={chosen !== null}
           className={`h-10 px-3.5 rounded-lg border text-[12.5px] cursor-pointer transition-colors ${
             chosen
@@ -1323,11 +1333,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       )}
 
       {/* 3D Covers "Pull one for me" Roulette Popup */}
-      {gridPick && (
+      {gridPick && pickedBook && (
         <div
           className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
           onMouseDown={(e) => {
-            if (e.target === e.currentTarget) closeGridPick();
+            if (e.target === e.currentTarget) cancelRoulette();
           }}
         >
           <div
@@ -1338,7 +1348,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           >
             <button
               type="button"
-              onClick={closeGridPick}
+              onClick={cancelRoulette}
               aria-label="Close"
               className="absolute right-3.5 top-3.5 bg-transparent border-0 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer p-1"
             >
@@ -1350,7 +1360,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             </div>
 
             <div
-              key={`${gridPick.book.id}-${gridPick.step}`}
+              key={`${pickedBook.id}-${gridPick.step}`}
               className={`flex flex-col items-center ${gridPick.settled ? 'roulette-card-land' : 'roulette-card-swap'}`}
             >
               <div
@@ -1362,20 +1372,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 }
               >
                 <Book3D
-                  title={gridPick.book.title}
-                  coverUrl={gridPick.book.cover_url}
-                  spineColor={gridPick.book.spine_color}
-                  spineDark={gridPick.book.spine_dark}
-                  pages={gridPick.book.pages}
+                  title={pickedBook.title}
+                  coverUrl={pickedBook.cover_url}
+                  spineColor={pickedBook.spine_color}
+                  spineDark={pickedBook.spine_dark}
+                  pages={pickedBook.pages}
                   size="md"
                   pose="angled"
                   interactive={gridPick.settled}
                   onClick={
                     gridPick.settled
                       ? () => {
-                          const picked = gridPick.book;
-                          closeGridPick();
-                          onOpenJournalWith(picked);
+                          cancelRoulette();
+                          onOpenJournalWith(pickedBook);
                         }
                       : undefined
                   }
@@ -1383,20 +1392,20 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </div>
 
               <h3 className="font-serif-editorial italic font-normal text-[24px] leading-tight text-[#f4f1ea] mt-2 mb-0.5 max-w-full truncate px-2">
-                {gridPick.book.title}
+                {pickedBook.title}
               </h3>
               <div className="text-[13px] text-[#8f887d] truncate max-w-full px-2">
-                {gridPick.book.author}
-                {gridPick.book.year ? ` · ${gridPick.book.year}` : ''}
+                {pickedBook.author}
+                {pickedBook.year ? ` · ${pickedBook.year}` : ''}
               </div>
-              {gridPick.book.shelf_name && (
+              {pickedBook.shelf_name && (
                 <div className="font-mono-editorial text-[10px] tracking-[0.1em] uppercase text-[#6f6a62] mt-1">
-                  {gridPick.book.shelf_name}
+                  {pickedBook.shelf_name}
                 </div>
               )}
-              {gridPick.settled && gridPick.book.marginalia && (
+              {gridPick.settled && pickedBook.marginalia && (
                 <p className="font-serif-editorial italic text-[13.5px] text-[#c9c4ba] mt-3 mb-0 line-clamp-2 px-2">
-                  “{gridPick.book.marginalia}”
+                  “{pickedBook.marginalia}”
                 </p>
               )}
             </div>
@@ -1407,21 +1416,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      const picked = gridPick.book;
-                      closeGridPick();
-                      onOpenJournalWith(picked);
+                      cancelRoulette();
+                      onOpenJournalWith(pickedBook);
                     }}
                     className="bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12.5px] font-medium px-4 py-2 rounded-lg border-0 cursor-pointer transition-colors"
                   >
                     Open in Journal →
                   </button>
-                  {gridPick.book.epub_path && fileKind(gridPick.book) === 'EPUB' && (
+                  {pickedBook.epub_path && fileKind(pickedBook) === 'EPUB' && (
                     <button
                       type="button"
                       onClick={() => {
-                        const picked = gridPick.book;
-                        closeGridPick();
-                        onPreviewBook(picked);
+                        cancelRoulette();
+                        onPreviewBook(pickedBook);
                       }}
                       className="bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/15 text-[#f4f1ea] text-[12.5px] px-3.5 py-2 rounded-lg cursor-pointer transition-colors"
                     >

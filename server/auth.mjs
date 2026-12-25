@@ -34,9 +34,25 @@ const PUBLIC_PATHS = new Set([
 ]);
 
 const MAX_FAILURES = 20;
+const MAX_FAILURE_KEYS = 10_000;
 const FAILURE_WINDOW_MS = 10 * 60 * 1000;
 const SESSION_COOKIE = 'folio_session';
 const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
+
+const SPA_CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'wasm-unsafe-eval'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' blob: data:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "media-src 'self' blob:",
+  "worker-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'"
+].join('; ');
 
 function sameSecret(given, expected) {
   const a = crypto.createHash('sha256').update(String(given)).digest();
@@ -63,6 +79,57 @@ function readCookie(header, name) {
 
 function firstValue(header) {
   return String(Array.isArray(header) ? header[0] : header || '').split(',')[0].trim().toLowerCase();
+}
+
+function lastValue(header) {
+  const raw = Array.isArray(header) ? header[header.length - 1] : header;
+  const parts = String(raw || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  return parts[parts.length - 1] || '';
+}
+
+/**
+ * Normalizes a client IP for sign-in lockout bucketing:
+ *   * IPv4 and IPv4-mapped IPv6 (::ffff:a.b.c.d) -> exact IPv4 address
+ *   * ::1 -> ::1
+ *   * native IPv6 -> /64 prefix so rotating addresses inside one /64 cannot bypass lockout
+ */
+export function failureKey(ip) {
+  const raw = String(ip || '').trim().toLowerCase().replace(/^\[|\]$/g, '').split('%')[0];
+  const family = net.isIP(raw);
+  if (family === 4) return raw;
+  if (family !== 6) return raw || 'unknown';
+  if (raw === '::1') return '::1';
+
+  // Expand IPv6 (including embedded IPv4 tail like ::ffff:10.0.0.1) to 8 16-bit groups.
+  let text = raw;
+  const lastColon = text.lastIndexOf(':');
+  if (lastColon >= 0 && text.includes('.')) {
+    const v4 = text.slice(lastColon + 1);
+    if (net.isIP(v4) === 4) {
+      const octets = v4.split('.').map(Number);
+      const hi = ((octets[0] << 8) | octets[1]).toString(16);
+      const lo = ((octets[2] << 8) | octets[3]).toString(16);
+      text = `${text.slice(0, lastColon + 1)}${hi}:${lo}`;
+    }
+  }
+  const halves = text.split('::');
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length > 1 && halves[1] ? halves[1].split(':') : [];
+  const missing = Math.max(0, 8 - left.length - right.length);
+  const groups = [...left, ...Array(missing).fill('0'), ...right].map((g) => g.padStart(4, '0'));
+  if (groups.length !== 8) return raw;
+
+  // IPv4-mapped IPv6 (::ffff:0:0/96): bucket by the embedded IPv4 address, not 0000:0000:0000:0000.
+  if (
+    groups[0] === '0000' && groups[1] === '0000' && groups[2] === '0000' &&
+    groups[3] === '0000' && groups[4] === '0000' && groups[5] === 'ffff'
+  ) {
+    const hi = parseInt(groups[6], 16);
+    const lo = parseInt(groups[7], 16);
+    return `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+  }
+  if (groups.slice(0, 7).every((g) => g === '0000') && groups[7] === '0001') return '::1';
+  return `${groups.slice(0, 4).join(':')}::/64`;
 }
 
 /** "https://folio.example, http://nas.lan:8080" -> a set of normalised origins. */
@@ -116,16 +183,33 @@ export function parseTrustProxy(raw) {
   return entries;
 }
 
+function originMatchesRequest(sourceUrl, req, { trustProxy = false } = {}) {
+  if (sourceUrl.protocol !== 'http:' && sourceUrl.protocol !== 'https:') return false;
+
+  // When a protocol is explicitly known, reject cross-scheme origins (e.g. http -> https).
+  const rawProto = req.protocol === 'http' || req.protocol === 'https' ? req.protocol : '';
+  const fwdProto = !trustProxy ? lastValue(req.headers['x-forwarded-proto']) : '';
+  const knownProto = trustProxy
+    ? rawProto
+    : (fwdProto === 'http' || fwdProto === 'https' ? fwdProto : rawProto === 'https' ? 'https' : '');
+  if (knownProto && sourceUrl.protocol !== `${knownProto}:`) return false;
+
+  const asked = trustProxy
+    ? [String(req.host || '').trim().toLowerCase() || firstValue(req.headers.host)].filter(Boolean)
+    : [firstValue(req.headers.host), lastValue(req.headers['x-forwarded-host'])].filter(Boolean);
+  return asked.includes(sourceUrl.host.toLowerCase());
+}
+
 /**
  * True when a state-changing request was started by a page on another origin.
  *
  * Browsers describe that in Sec-Fetch-Site, but only when the server is reached
  * over https or on localhost. On a plain http://192.168.x.x address that header
  * is absent, so the Origin header is compared with the host the browser asked
- * for instead. A request that carries neither did not come from a web page
- * (curl, a script), and no browser will attach a visitor's sign-in to it.
+ * for instead. A request that carries neither (nor Referer) did not come from a
+ * web page (curl, a script), and no browser will attach a visitor's sign-in to it.
  */
-export function isCrossSiteWrite(req, allowedOrigins = new Set()) {
+export function isCrossSiteWrite(req, allowedOrigins = new Set(), options = {}) {
   if (SAFE_METHODS.has(req.method)) return false;
   const origin = String(req.headers.origin || '').trim();
 
@@ -136,6 +220,7 @@ export function isCrossSiteWrite(req, allowedOrigins = new Set()) {
     } catch {
       return true;
     }
+    if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') return true;
     if (allowedOrigins.has(originUrl.origin)) return false;
   }
 
@@ -144,10 +229,42 @@ export function isCrossSiteWrite(req, allowedOrigins = new Set()) {
   const site = String(req.headers['sec-fetch-site'] || '').toLowerCase();
   if (site) return site !== 'same-origin' && site !== 'none';
 
-  if (!origin) return false;
-  if (!originUrl) return true; // "null": a sandboxed frame, a file:// page, a redirect chain
-  const asked = [firstValue(req.headers.host), firstValue(req.headers['x-forwarded-host'])].filter(Boolean);
-  return !asked.includes(originUrl.host.toLowerCase());
+  if (origin) {
+    if (!originUrl) return true; // "null": a sandboxed frame, a file:// page, a redirect chain
+    return !originMatchesRequest(originUrl, req, options);
+  }
+
+  // Defense-in-depth: if Origin and Sec-Fetch-Site are both absent, still reject a cross-origin Referer.
+  const referer = String(req.headers.referer || '').trim();
+  if (!referer) return false;
+  let refUrl;
+  try {
+    refUrl = new URL(referer);
+  } catch {
+    return true;
+  }
+  if (allowedOrigins.has(refUrl.origin)) return false;
+  return !originMatchesRequest(refUrl, req, options);
+}
+
+const OUTBOUND_GET_PATH = /^\/api\/(?:search(?:\/|$)|isbn\/)/;
+
+function isCrossSiteOutboundGet(req, allowedOrigins) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+  const pathname = req.url.split('?')[0];
+  if (!OUTBOUND_GET_PATH.test(pathname)) return false;
+  const site = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+  if (site !== 'cross-site') return false;
+  if (String(req.headers['sec-fetch-mode'] || '').toLowerCase() === 'navigate') return false;
+  const origin = String(req.headers.origin || '').trim();
+  if (origin && origin !== 'null') {
+    try {
+      if (allowedOrigins.has(new URL(origin).origin)) return false;
+    } catch {
+      // ignore malformed origin
+    }
+  }
+  return true;
 }
 
 /**
@@ -155,11 +272,12 @@ export function isCrossSiteWrite(req, allowedOrigins = new Set()) {
  *   username, password   an empty password leaves sign-in off
  *   sessionSecret        signs the session cookie; without it no cookie is set
  *   allowedOrigins       a Set of extra origins whose pages may send writes
+ *   trustProxy           whether Fastify's trustProxy is enabled
  */
 export function registerSecurity(app, options = {}) {
-  const { username = 'folio', password = '', sessionSecret = '', allowedOrigins = new Set() } = options;
+  const { username = 'folio', password = '', sessionSecret = '', allowedOrigins = new Set(), trustProxy = false } = options;
   const authEnabled = Boolean(password);
-  const failures = new Map(); // ip -> { count, resetAt }
+  const failures = new Map(); // failureKey(ip) -> { count, resetAt }
 
   // Changing the user name or the password changes the key, which signs everyone out.
   const sessionKey =
@@ -182,10 +300,22 @@ export function registerSecurity(app, options = {}) {
     return crypto.timingSafeEqual(Buffer.from(given), Buffer.from(sign(expires)));
   }
 
+  /**
+   * True when auth is disabled or the request carries a valid signed session cookie.
+   * Deliberately never validates Basic credentials so public routes (like /api/health)
+   * cannot act as an unthrottled password-guessing oracle bypassing lockout.
+   */
+  function hasSignedSession(req) {
+    if (!authEnabled) return true;
+    return hasSession(req);
+  }
+
   function startSession(req, reply) {
     if (!sessionKey) return;
     const expires = Date.now() + SESSION_MS;
-    const secure = req.protocol === 'https' || firstValue(req.headers['x-forwarded-proto']) === 'https';
+    const secure = trustProxy
+      ? req.protocol === 'https'
+      : req.protocol === 'https' || lastValue(req.headers['x-forwarded-proto']) === 'https';
     reply.header(
       'Set-Cookie',
       `${SESSION_COOKIE}=${expires}.${sign(expires)}; Path=/; Max-Age=${Math.floor(SESSION_MS / 1000)}; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`
@@ -194,22 +324,33 @@ export function registerSecurity(app, options = {}) {
 
   function recordFailure(ip) {
     const now = Date.now();
-    if (failures.size > 1000) {
-      for (const [key, entry] of failures) if (entry.resetAt <= now) failures.delete(key);
+    // Map insertion order matches expiration order because resetAt is only set on insert/reset.
+    for (const [k, v] of failures) {
+      if (v.resetAt > now) break;
+      failures.delete(k);
     }
-    const entry = failures.get(ip);
-    if (!entry || entry.resetAt <= now) failures.set(ip, { count: 1, resetAt: now + FAILURE_WINDOW_MS });
-    else entry.count += 1;
+    const key = failureKey(ip);
+    const entry = failures.get(key);
+    if (!entry || entry.resetAt <= now) {
+      failures.delete(key);
+      if (failures.size >= MAX_FAILURE_KEYS) {
+        failures.delete(failures.keys().next().value);
+      }
+      failures.set(key, { count: 1, resetAt: now + FAILURE_WINDOW_MS });
+    } else {
+      entry.count += 1;
+    }
   }
 
   function lockedOutFor(ip) {
-    const entry = failures.get(ip);
+    const key = failureKey(ip);
+    const entry = failures.get(key);
     if (!entry || entry.resetAt <= Date.now() || entry.count < MAX_FAILURES) return 0;
     return Math.ceil((entry.resetAt - Date.now()) / 1000);
   }
 
   app.addHook('onRequest', async (req, reply) => {
-    if (isCrossSiteWrite(req, allowedOrigins)) {
+    if (isCrossSiteWrite(req, allowedOrigins, { trustProxy }) || isCrossSiteOutboundGet(req, allowedOrigins)) {
       reply.code(403).send({
         error:
           'Folio refused this request because it came from another website. Behind a reverse proxy, forward the Host header or list the public address in FOLIO_ALLOWED_ORIGINS.'
@@ -236,7 +377,7 @@ export function registerSecurity(app, options = {}) {
       const userOk = sameSecret(given.username, username);
       const passOk = sameSecret(given.password, password);
       if (userOk && passOk) {
-        failures.delete(req.ip);
+        failures.delete(failureKey(req.ip));
         startSession(req, reply);
         return undefined;
       }
@@ -252,13 +393,18 @@ export function registerSecurity(app, options = {}) {
 
   app.addHook('onSend', async (req, reply, payload) => {
     reply.header('X-Content-Type-Options', 'nosniff');
+    reply.header('X-Frame-Options', 'DENY');
+    if (!reply.hasHeader('Content-Security-Policy')) {
+      reply.header('Content-Security-Policy', SPA_CSP);
+    }
     // Cover art is loaded from other sites; do not tell them this server's address.
     reply.header('Referrer-Policy', 'same-origin');
-    if (req.url.startsWith('/api/') && !reply.hasHeader('Cache-Control')) {
+    const pathname = req.url.split('?')[0];
+    if ((pathname.startsWith('/api/') || pathname === '/opds' || pathname.startsWith('/opds/')) && !reply.hasHeader('Cache-Control')) {
       reply.header('Cache-Control', 'no-store');
     }
     return payload;
   });
 
-  return { authEnabled };
+  return { authEnabled, hasSignedSession };
 }

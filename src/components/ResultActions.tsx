@@ -9,8 +9,8 @@ export interface Desk {
   books: Book[];
   queue: QueueJob[];
   tbr: TbrItem[];
-  /** What was asked for since the page was opened, by requestKey. */
-  requested: ReadonlySet<string>;
+  /** What was asked for since the page was opened, by requestKey -> job id (null while the POST is in flight). */
+  requested: ReadonlyMap<string, string | null>;
   /** Resolves to true once the request is in the queue. */
   onAcquire: (item: WantedBook) => Promise<boolean>;
   /** Resolves once the server has answered, whatever it said. */
@@ -23,13 +23,29 @@ const jobOf = (item: WantedBook, queue: QueueJob[]) =>
   item.downloadUrl ? queue.find((job) => job.download_url === item.downloadUrl) : undefined;
 
 /** The copy of a book that something is happening to, or else the best one. */
-export function liveVersion<T extends WantedBook>(versions: T[], { queue, requested }: Desk): T {
-  return (
-    versions.find((item) => {
-      const job = jobOf(item, queue);
-      return requested.has(requestKey(item)) || (job && isActiveJob(job));
-    }) ?? versions[0]
-  );
+export function liveVersion<T extends WantedBook>(versions: T[], { books, queue, requested }: Desk): T {
+  const jobFor = (item: T) => {
+    const reqJobId = requested.get(requestKey(item));
+    return (reqJobId ? queue.find((j) => j.id === reqJobId) : undefined) ?? jobOf(item, queue);
+  };
+  // Active or in-flight requests always win over previously failed or completed copies.
+  const active = versions.find((item) => {
+    const key = requestKey(item);
+    const job = jobFor(item);
+    return Boolean((job && isActiveJob(job)) || (requested.has(key) && requested.get(key) === null));
+  });
+  if (active) return active;
+
+  const saved = versions.find((item) => {
+    if (!requested.has(requestKey(item))) return false;
+    const job = jobFor(item);
+    const completed = Boolean(job && /^(ready|sent_to_kindle|cataloged)$/.test(job.status));
+    return completed && Boolean(job?.book_id && books.some((b) => b.id === job.book_id));
+  });
+  if (saved) return saved;
+
+  const failed = versions.find((item) => requested.has(requestKey(item)) && jobFor(item)?.status === 'failed');
+  return failed ?? versions[0];
 }
 
 const formatWord = (format: string) => (/pdf/i.test(format) ? 'PDF' : 'EPUB');
@@ -54,12 +70,19 @@ export const ResultActions: React.FC<ResultActionsProps> = ({ item, desk, look =
   const [confirming, setConfirming] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  const job = jobOf(item, queue);
-  const asked = requested.has(requestKey(item));
+  const key = requestKey(item);
+  const hasRequested = requested.has(key);
+  const reqJobId = requested.get(key); // undefined | null | string
+  const job =
+    (reqJobId ? queue.find((j) => j.id === reqJobId) : undefined) ??
+    jobOf(item, queue);
+  const pending = hasRequested && reqJobId === null;
   const running = job && isActiveJob(job) ? job : null;
-  const failed = asked && job?.status === 'failed' ? job : null;
-  const done = asked && job?.status !== 'failed';
-  const saved = done && Boolean(job && /^(ready|sent_to_kindle|cataloged)$/.test(job.status));
+  const failed = hasRequested && job?.status === 'failed' ? job : null;
+  const completed = Boolean(job && /^(ready|sent_to_kindle|cataloged)$/.test(job.status));
+  const stillOwned = completed && Boolean(job?.book_id && books.some((b) => b.id === job.book_id));
+  const saved = hasRequested && stillOwned;
+  const done = pending || saved;
   const listed = tbr.find((entry) => isSameBook(item, entry));
   /** Why fetching this result would make a second copy; null when it would not. */
   const duplicate =

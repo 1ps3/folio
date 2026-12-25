@@ -224,9 +224,12 @@ describe('cover pictures', () => {
     // Bundled covers and odd values are left alone.
     dropUnusedCover('/covers/dracula.jpg');
     dropUnusedCover('/data/covers/../folio.db');
+    dropUnusedCover('/data/covers/..');
+    dropUnusedCover('/data/covers/.');
     dropUnusedCover('');
     dropUnusedCover(undefined);
     assert.ok(fs.existsSync(path.join(dataDir, 'folio.db')));
+    assert.ok(fs.existsSync(COVER_CACHE_DIR));
   });
 
   test('the stock pictures count as "no cover yet", except on the sample books they belong to', () => {
@@ -253,5 +256,16 @@ describe('adding what a new copy knows', () => {
 
     assert.equal(enrichShelvedBook(getBookRow('bk-gatsby'), { coverUrl: cover }), false, 'the sample Gatsby keeps its own jacket');
     assert.equal(enrichShelvedBook(book), false);
+  });
+});
+
+describe('safe file names', () => {
+  test('prefixes Windows reserved device names', async () => {
+    const { safeFileBase } = await import('../server/kindle.mjs');
+    assert.equal(safeFileBase('CON'), '_CON');
+    assert.equal(safeFileBase('nul.notes'), '_nul.notes');
+    assert.equal(safeFileBase('COM1'), '_COM1');
+    assert.equal(safeFileBase('LPT9.extra'), '_LPT9.extra');
+    assert.equal(safeFileBase('Consider Phlebas'), 'Consider Phlebas');
   });
 });

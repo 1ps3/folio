@@ -6,7 +6,7 @@ import { multipart, removeDir, tinyEpub, useTempDataDir } from './helpers.mjs';
 
 const dataDir = useTempDataDir();
 const { buildApp } = await import('../server/app.mjs');
-const { closeDb } = await import('../server/db.mjs');
+const { closeDb, db, transaction } = await import('../server/db.mjs');
 
 let app;
 let authedApp;
@@ -108,6 +108,25 @@ describe('built-in OPDS 1.2 server', () => {
     const search = await app.inject({ method: 'GET', url: '/opds/search?q=Le+Guin' });
     assert.equal(search.statusCode, 200);
     assert.match(search.body, /The Left Hand of Darkness/);
+    assert.match(search.body, /<id>urn:folio:opds:search:Le%20Guin<\/id>/);
+
+    // Emoji straddling the 200 UTF-16 code-unit cut does not crash with URIError
+    const emojiQuery = `${'a'.repeat(199)}📚`;
+    const emojiSearch = await app.inject({ method: 'GET', url: `/opds/search?q=${encodeURIComponent(emojiQuery)}` });
+    assert.equal(emojiSearch.statusCode, 200);
+
+    // Illegal XML 1.0 control characters in stored book fields and search queries are stripped from OPDS XML
+    db.prepare('UPDATE books SET marginalia = ? WHERE id = ?').run('Good\x01\x07note\x0B\x0Chere\x1F\nline2', uploaded.id);
+    const cleanedAll = await app.inject({ method: 'GET', url: '/opds/all' });
+    assert.equal(cleanedAll.statusCode, 200);
+    assert.equal(/[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(cleanedAll.body), false);
+    assert.match(cleanedAll.body, /Goodnotehere\nline2/);
+
+    // Embedded NUL in query string is also stripped without breaking XML (compatible with Node 22.13 node:sqlite)
+    const nulSearch = await app.inject({ method: 'GET', url: '/opds/search?q=Good%00note%0Bhere' });
+    assert.equal(nulSearch.statusCode, 200);
+    assert.equal(/[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(nulSearch.body), false);
+    assert.match(nulSearch.body, /Goodnotehere/);
 
     const emptySearch = await app.inject({ method: 'GET', url: '/opds/search?q=xyznonexistent' });
     assert.equal(emptySearch.statusCode, 200);
@@ -162,7 +181,7 @@ describe('Goodreads and StoryGraph CSV import', () => {
     assert.equal(dune.reading_status, 'finished');
     assert.equal(dune.finished_at, '2026-02-14');
     assert.equal(dune.shelf_id, 'living-oak');
-    assert.match(dune.marginalia, /desert masterpiece/);
+    assert.equal(dune.marginalia, 'A desert masterpiece.\nUnforgettable.');
 
     const disp = data.books.find((b) => b.title === 'The Dispossessed');
     assert.ok(disp);
@@ -193,5 +212,83 @@ describe('Goodreads and StoryGraph CSV import', () => {
     assert.equal(calvino.reading_status, 'finished');
     assert.equal(calvino.finished_at, '2026-05-03');
     assert.equal(calvino.shelf_id, 'bedside');
+  });
+
+  test('handles mid-field quotes without swallowing rows and preserves fuzzy deduplication', async () => {
+    const csv = [
+      'Title,Author,Pages,Review',
+      'The 12" Vinyl Guide,John Smith,200,"Line one.<br/>Line two."',
+      '"Frankenstein; or, The Modern Prometheus",Mary Shelley,280,',
+      'Frankenstein,M. Shelley,280,',
+      'After Quote Book,Jane Doe,310,'
+    ].join('\n');
+    const res = await json('POST', '/api/books/import-csv', { csv, shelf_id: 'study-wall-a' });
+    assert.equal(res.statusCode, 200, res.body);
+    assert.equal(res.json().imported, 3);
+    assert.equal(res.json().skipped, 1);
+    const vinyl = res.json().books.find((b) => b.title.includes('Vinyl'));
+    assert.equal(vinyl.title, 'The 12" Vinyl Guide');
+    assert.equal(vinyl.marginalia, 'Line one.\nLine two.');
+    assert.ok(res.json().books.some((b) => b.title === 'After Quote Book'));
+  });
+
+  test('resists CSV ReDoS, column flooding, and single-title bucket amplification', async () => {
+    const start = Date.now();
+    const evilReview = '<'.repeat(80000);
+    const evilTitle = `A${' '.repeat(40000)}B`;
+    const evilCols = `Title,Author,Review${','.repeat(10000)}\n"${evilTitle}",Author A,"${evilReview}"${','.repeat(10000)}`;
+    const r1 = await json('POST', '/api/books/import-csv', { csv: evilCols, shelf_id: 'study-wall-a' });
+    assert.equal(r1.statusCode, 200, r1.body);
+    assert.equal(r1.json().imported, 1);
+
+    // Same title across 400 distinct long-word authors (formerly O(N^2 * W^2))
+    const rows = ['Title,Author'];
+    const sharedPrefix = Array.from({ length: 20 }, (_, j) => `word${j}`).join(' ');
+    for (let i = 0; i < 400; i++) {
+      rows.push(`"Shared Bucket Title","${sharedPrefix} unique${i}"`);
+    }
+    const r2 = await json('POST', '/api/books/import-csv', { csv: rows.join('\n'), shelf_id: 'study-wall-a' });
+    assert.equal(r2.statusCode, 200, r2.body);
+    assert.equal(r2.json().imported, 400);
+    assert.ok(Date.now() - start < 2500, 'pathological CSV inputs stay fast');
+    db.prepare("DELETE FROM books WHERE title = 'Shared Bucket Title' OR author = 'Author A'").run();
+
+    // Quoted embedded newline past column 200 does not split into a phantom book row.
+    const wideHeader = `Title,Author${',Extra'.repeat(205)}`;
+    const wideRow = `"Only One Book","Single Author"${',x'.repeat(204)},"line1\nPhantom Title,Ghost"`;
+    const r3 = await json('POST', '/api/books/import-csv', { csv: `${wideHeader}\n${wideRow}`, shelf_id: 'study-wall-a' });
+    assert.equal(r3.statusCode, 200, r3.body);
+    assert.equal(r3.json().imported, 1);
+    assert.equal(r3.json().books[0].title, 'Only One Book');
+    db.prepare("DELETE FROM books WHERE title = 'Only One Book'").run();
+
+    // Fuzzy author matching stays 100% exact past 260 same-initial-pair authors AND for >6-word names vs all-initials.
+    const many = ['Title,Author'];
+    for (let i = 0; i < 260; i++) many.push(`"Anthology","John${i} Watts"`);
+    many.push('"Anthology","Jane Walker"');
+    many.push('"Anthology","J. Walker"');
+    many.push('"Anthology","Jane W."');
+    many.push('"Long Name Book","Alpha Beta Gamma Delta Epsilon Zeta Eta"');
+    many.push('"Long Name Book","A. B. G. D. E. Z. E."');
+    const r4 = await json('POST', '/api/books/import-csv', { csv: many.join('\n'), shelf_id: 'study-wall-a' });
+    assert.equal(r4.statusCode, 200, r4.body);
+    assert.equal(r4.json().imported, 262);
+    assert.equal(r4.json().skipped, 3);
+    db.prepare("DELETE FROM books WHERE title IN ('Anthology', 'Long Name Book')").run();
+  });
+
+  test('transaction() preserves original error if SQLite already ended the transaction', () => {
+    const sentinel = new Error('original sqlite failure');
+    assert.throws(
+      () => {
+        transaction(() => {
+          db.exec('ROLLBACK'); // simulate implicit SQLite abort
+          throw sentinel;
+        });
+      },
+      (err) => err === sentinel
+    );
+    // Subsequent transactions still work cleanly without txDepth desync.
+    assert.equal(transaction(() => 42), 42);
   });
 });

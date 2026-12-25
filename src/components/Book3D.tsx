@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 
 export interface Book3DProps {
   title: string;
@@ -81,6 +81,7 @@ export const Book3D: React.FC<Book3DProps> = ({
   lining,
   page
 }) => {
+  const uid = useId();
   const { bw, bh, bd, fs } = dims ? { ...dims, fs: dims.bh / 20 } : getBook3DDimensions(size, pages);
   const compact = size === 'sm' || size === 'xs';
 
@@ -172,7 +173,7 @@ export const Book3D: React.FC<Book3DProps> = ({
       const mo = months[Number(m[2]) - 1];
       return mo ? `${Number(m[3])} ${mo}` : lentAt;
     })();
-    const ribbonGradId = `folio-rib-${ribbonTone}-${title.length}-${bd}`;
+    const ribbonGradId = `folio-rib-${uid.replace(/[^a-zA-Z0-9_-]/g, '')}`;
     const slotClass = [
       'book3d-shelf-slot',
       pulled && !isLent ? 'pulled' : '',

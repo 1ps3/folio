@@ -207,20 +207,33 @@ describe('a library created by the first release', () => {
     assert.equal(status('job-old-000'), undefined, 'the oldest are dropped');
   });
 
-  test('settings: stored values win, blanks are filled from the environment', () => {
+  test('settings: stored values win, blanks are filled from the environment without leaking SMTP_PASS across hosts', () => {
     const settings = server.getSettingsMap();
     assert.deepEqual(settings, {
       kindleEmail: 'from-env@kindle.com',
       smtpHost: 'smtp.stored.example',
       smtpPort: '465',
       smtpUser: 'me@stored.example',
-      smtpPass: 'env-pass',
+      smtpPass: '',
       smtpFrom: '',
       cwaIngestDir: '',
       autoSendKindle: 'true'
     });
     assert.equal(settings.deliveryMode, undefined, 'a retired setting is ignored');
     assert.equal(server.effectiveCwaIngestDir(), path.join(dataDir, 'cwa-ingest'));
+
+    // When SMTP_HOST matches the stored host (and password was not explicitly cleared), blank SMTP_PASS fills from env.
+    const sameHostDir = fs.mkdtempSync(path.join(os.tmpdir(), 'folio-same-smtp-'));
+    scratchDirs.push(sameHostDir);
+    createOldLibrary(sameHostDir, (old) => {
+      const s = old.prepare('INSERT INTO settings (key, value) VALUES (?, ?)');
+      s.run('smtpHost', 'smtp.env.example');
+      s.run('smtpPort', '587');
+      s.run('smtpUser', 'me@env.example');
+      s.run('smtpPass', '');
+    });
+    const matched = openInNewProcess(sameHostDir, { SMTP_HOST: 'smtp.env.example', SMTP_PASS: 'env-pass' });
+    assert.equal(matched.settings.smtpPass, 'env-pass');
   });
 
   test('new books continue the numbering', () => {

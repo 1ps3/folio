@@ -29,7 +29,10 @@ const PROP_VALUES: readonly PropStyle[] = ['warm', 'aged', 'stamped', 'original'
 const COVER_STATUS_VALUES: readonly CoverStatusStyle[] = ['ribbon', 'baseline'];
 const EMPTY_SCENES: readonly EmptySceneVariant[] = ['waiting', 'candle', 'moth', 'bookshop'];
 
+let fallbackPrefs: ShelfPrefs | null = null;
+
 export function readShelfPrefs(): ShelfPrefs {
+  if (fallbackPrefs) return fallbackPrefs;
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     const parsed = raw ? (JSON.parse(raw) as Partial<ShelfPrefs>) : {};
@@ -57,12 +60,14 @@ export function readShelfPrefs(): ShelfPrefs {
 }
 
 export function writeShelfPrefs(patch: Partial<ShelfPrefs>): ShelfPrefs {
-  const next: ShelfPrefs = { ...readShelfPrefs(), ...patch };
+  const next: ShelfPrefs = { ...(fallbackPrefs ?? readShelfPrefs()), ...patch };
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
     window.localStorage.setItem(LEGACY_DECOR_KEY, next.decorEnabled ? 'on' : 'off');
+    fallbackPrefs = null;
   } catch {
-    // Storage unavailable; updates still broadcast for this session.
+    // Storage unavailable; keep updated prefs in memory for this session.
+    fallbackPrefs = next;
   }
   window.dispatchEvent(new CustomEvent(CHANGE_EVENT, { detail: next }));
   return next;

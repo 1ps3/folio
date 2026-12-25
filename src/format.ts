@@ -35,3 +35,9 @@ export function isOnKindle(book: Pick<Book, 'epub_path' | 'kindle_status'>): boo
 export function errorText(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
 }
+
+/** Today's local calendar date as YYYY-MM-DD. */
+export function todayIso(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}

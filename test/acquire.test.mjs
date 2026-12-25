@@ -12,6 +12,7 @@ const dataDir = useTempDataDir({ FOLIO_SEED_DEMO: 'false' });
 const { buildApp } = await import('../server/app.mjs');
 const { db, closeDb, EPUB_DIR, COVER_CACHE_DIR, CWA_INGEST_DIR, WATCH_DIR } = await import('../server/db.mjs');
 const { findInterstitialTarget, sniffBookFile, whenQueueIdle } = await import('../server/acquire.mjs');
+const { safeFileBase } = await import('../server/kindle.mjs');
 
 const epub = tinyEpub();
 const FINISHED = ['ready', 'sent_to_kindle', 'cataloged', 'failed'];
@@ -147,6 +148,24 @@ describe('telling a book from a web page', () => {
     assert.equal(findInterstitialTarget(interstitial('http://books.example/x.epub'), page), '', 'no downgrade to http');
     assert.equal(findInterstitialTarget(interstitial('javascript:alert(1)'), page), '');
     assert.equal(findInterstitialTarget('<html><body>plain page</body></html>', page), '');
+
+    const start = Date.now();
+    assert.equal(findInterstitialTarget('<meta '.repeat(50000), page), '');
+    assert.equal(findInterstitialTarget(`<meta http-equiv="refresh" content="0; url=${' '.repeat(30000)}">`, page), '');
+    assert.ok(Date.now() - start < 500, 'malformed <meta tags and whitespace-padded refresh URLs run in linear time');
+  });
+
+  test('safeFileBase blocks Windows reserved device variants, leading dotfiles, and surrogate splits', () => {
+    assert.equal(safeFileBase('CON .txt'), '_CON .txt');
+    assert.equal(safeFileBase('NUL .epub'), '_NUL .epub');
+    assert.equal(safeFileBase('COM¹'), '_COM¹');
+    assert.equal(safeFileBase('LPT³'), '_LPT³');
+    assert.equal(safeFileBase('.bashrc'), 'bashrc');
+    assert.equal(safeFileBase('..hidden'), 'hidden');
+    assert.equal(safeFileBase('...'), 'book');
+    const astral = safeFileBase(`${'a'.repeat(119)}\u{1D400}`);
+    assert.equal(astral.isWellFormed(), true);
+    assert.doesNotThrow(() => encodeURIComponent(astral));
   });
 });
 
@@ -229,8 +248,18 @@ describe('fetching from a catalog you added', () => {
     assert.equal(requestsFor(catalog, '/c/cover.jpg').at(-1).headers.authorization, expectedAuth, 'its covers need the sign-in too');
   });
 
-  test('a copy is left for Calibre-Web-Automated to pick up', () => {
-    assert.deepEqual(fs.readdirSync(CWA_INGEST_DIR), ['The Good Book - An Author.epub']);
+  test('only copies to Calibre-Web-Automated when CWA is configured', async () => {
+    assert.deepEqual(fs.readdirSync(CWA_INGEST_DIR), [], 'standalone runs do not duplicate files into cwa-ingest');
+    const prev = process.env.CWA_INGEST_DIR;
+    process.env.CWA_INGEST_DIR = CWA_INGEST_DIR;
+    try {
+      const job = await acquire(item({ title: 'CWA Hand-Off', downloadUrl: `${catalog.origin}/dl/good.epub` }));
+      assert.equal(job.status, 'ready', job.error);
+      assert.deepEqual(fs.readdirSync(CWA_INGEST_DIR), ['CWA Hand-Off - An Author.epub']);
+    } finally {
+      if (prev === undefined) delete process.env.CWA_INGEST_DIR;
+      else process.env.CWA_INGEST_DIR = prev;
+    }
   });
 
   test('a PDF is kept as a PDF', async () => {
@@ -273,19 +302,74 @@ describe('fetching from a catalog you added', () => {
     }
   });
 
-  test('the sign-in goes to the catalog itself and nowhere else', async () => {
-    // A redirect to another server: followed, but without the credentials.
+  test('the sign-in and private-host access stay strictly on the catalog origin', async () => {
+    const beforeElsewhere = elsewhere.requests.length;
+    // A redirect to another port on the same private host is refused outright (no cross-port SSRF).
     const moved = await acquire(item({ title: 'Moved', downloadUrl: `${catalog.origin}/dl/moved.epub` }));
-    assert.equal(moved.status, 'ready', moved.error);
+    assert.equal(moved.status, 'failed');
+    assert.match(moved.error, /private or reserved network/);
     assert.equal(requestsFor(catalog, '/dl/moved.epub').at(-1).headers.authorization, expectedAuth);
-    assert.equal(elsewhere.requests.length, 1);
-    assert.equal(elsewhere.requests[0].headers.authorization, undefined);
+    assert.equal(elsewhere.requests.length, beforeElsewhere, 'unregistered port on loopback was never contacted');
 
-    // A link that claims to belong to the catalog but points at another server.
+    // A link claiming to belong to the catalog but pointing at another private port is refused too.
     const direct = await acquire(item({ title: 'Other server', downloadUrl: `${elsewhere.origin}/direct.epub` }));
-    assert.equal(direct.status, 'ready', direct.error);
-    assert.equal(elsewhere.requests.at(-1).headers.authorization, undefined);
-    assert.equal(elsewhere.requests.at(-1).headers['x-api-key'], undefined);
+    assert.equal(direct.status, 'failed');
+    assert.match(direct.error, /private or reserved network/);
+    assert.equal(elsewhere.requests.length, beforeElsewhere);
+  });
+
+  test('Readarr/Shelfmark API keys are never sent to un-offered cover URLs or redirect targets', async () => {
+    const seen = [];
+    const readarr = await mockUpstream((req, res, url) => {
+      seen.push({ path: url.pathname, apiKey: req.headers['x-api-key'] });
+      if (url.pathname === '/api/v1/book/lookup') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify([{
+          foreignBookId: '99',
+          title: 'Redirect Cover Book',
+          authorTitle: 'Author',
+          images: [{ coverType: 'cover', remoteUrl: `${readarr.origin}/covers/offered.jpg` }]
+        }]));
+      }
+      if (url.pathname === '/covers/offered.jpg') {
+        res.writeHead(302, { location: `${readarr.origin}/api/v1/system/backup` });
+        return res.end();
+      }
+      res.writeHead(200, { 'content-type': 'image/jpeg' });
+      return res.end(tinyJpeg());
+    });
+    try {
+      const added = await json('POST', '/api/directories', {
+        name: 'Private Readarr',
+        kind: 'readarr',
+        url: readarr.origin,
+        api_key: 'super-secret-readarr-key'
+      });
+      assert.equal(added.statusCode, 200, added.body);
+      const dir = added.json();
+      const tbr = await json('POST', '/api/tbr', {
+        title: 'Blind SSRF Probe',
+        author: 'Tester',
+        sourceId: dir.id,
+        coverUrl: `${readarr.origin}/api/v1/system/backup`
+      });
+      assert.equal(tbr.statusCode, 200, tbr.body);
+      assert.equal(seen.length, 0, 'un-offered Readarr endpoint was never contacted with API key');
+
+      // Even when a cover URL WAS offered by Readarr search, a redirect to an un-offered Readarr endpoint is blocked.
+      const search = await get(`/api/search?q=redirect&source=${dir.id}`);
+      assert.equal(search.statusCode, 200);
+      const offeredCover = search.json().results[0]?.coverUrl;
+      assert.equal(offeredCover, `${readarr.origin}/covers/offered.jpg`);
+      const coverRes = await get(`/api/search/cover?url=${encodeURIComponent(offeredCover)}`);
+      assert.equal(coverRes.statusCode, 502);
+      assert.equal(seen.some((r) => r.path === '/api/v1/system/backup'), false, 'redirect to un-offered endpoint was blocked');
+
+      await app.inject({ method: 'DELETE', url: `/api/tbr/${tbr.json().id}` });
+      await app.inject({ method: 'DELETE', url: `/api/directories/${dir.id}` });
+    } finally {
+      await readarr.close();
+    }
   });
 
   test('asking twice while the first is still running does not fetch twice', async () => {
@@ -564,6 +648,19 @@ describe('importing from a folder on the server', () => {
     assert.notEqual(again.id, book.id);
     for (const id of [book.id, again.id]) await app.inject({ method: 'DELETE', url: `/api/books/${id}` });
     assert.deepEqual(fs.readdirSync(COVER_CACHE_DIR).filter((name) => name.startsWith(book.id) || name.startsWith(again.id)), []);
+  });
+
+  test('allows legitimate filenames starting with ".." inside a local folder', async () => {
+    const file = path.join(WATCH_DIR, '...And Then There Were None.epub');
+    fs.writeFileSync(file, epub);
+    try {
+      const { results } = (await get('/api/search?q=Were+None&source=local-watch')).json();
+      assert.equal(results.length, 1);
+      const job = await acquire(results[0]);
+      assert.equal(job.status, 'ready', job.error);
+    } finally {
+      fs.rmSync(file, { force: true });
+    }
   });
 
   test('a file from a folder fills in the book that is waiting for it', async () => {

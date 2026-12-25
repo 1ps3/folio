@@ -13,7 +13,7 @@ fs.writeFileSync(path.join(distDir, 'index.html'), '<!doctype html><title>folio 
 fs.writeFileSync(path.join(distDir, 'assets', 'app-abc123.js'), 'console.log("app")');
 
 const { buildApp } = await import('../server/app.mjs');
-const { db, closeDb, EPUB_DIR, CWA_INGEST_DIR } = await import('../server/db.mjs');
+const { db, closeDb, COVER_CACHE_DIR, DATA_DIR, EPUB_DIR, CWA_INGEST_DIR, resolveBookFile, runStartupMaintenance } = await import('../server/db.mjs');
 
 const MASK = '••••••••';
 let app;
@@ -958,14 +958,15 @@ describe('search-result artwork', () => {
     }
   });
 
-  test('another catalog cannot borrow the password', async () => {
+  test('another catalog cannot pivot into or borrow credentials from a private catalog', async () => {
     const link = await coverOf(nosyDir, 'Borrowed Cover');
     assert.equal(link, `${priv.origin}/c/private.jpg`);
+    const before = priv.requests.filter((r) => r.path === '/c/private.jpg').length;
 
     const res = await artwork(link);
     assert.equal(res.statusCode, 502);
-    assert.match(res.json().error, /HTTP 401/);
-    assert.equal(priv.requests.filter((r) => r.path === '/c/private.jpg').at(-1).headers.authorization, undefined);
+    assert.match(res.json().error, /private or reserved network/);
+    assert.equal(priv.requests.filter((r) => r.path === '/c/private.jpg').length, before, 'private catalog was never contacted');
   });
 
   test('pausing a catalog withdraws its artwork', async () => {
@@ -1049,5 +1050,157 @@ describe('series and tags', () => {
     assert.deepEqual([cleared.series, cleared.series_no, cleared.tags], ['', '', '']);
     assert.equal((await json('PATCH', `/api/books/${made.id}`, { tags: ['a'] })).statusCode, 400);
     await app.inject({ method: 'DELETE', url: `/api/books/${made.id}` });
+  });
+});
+
+describe('regression guards', () => {
+  test('rejects dot-segment local cover references', async () => {
+    for (const cover_url of ['/data/covers/..', '/data/covers/.', '/covers/..']) {
+      const res = await json('POST', '/api/books', { title: 'Bad Cover', cover_url });
+      assert.equal(res.statusCode, 400, cover_url);
+    }
+  });
+
+  test('moves shelf and slot_index atomically in one PATCH transaction', async () => {
+    const created = (await json('POST', '/api/books', { title: 'Cross Shelf Drag', shelf_id: 'study-wall-a' })).json();
+    try {
+      const moved = await json('PATCH', `/api/books/${created.id}`, { shelf_id: 'living-oak', slot_index: 0 });
+      assert.equal(moved.statusCode, 200, moved.body);
+      assert.equal(moved.json().shelf_id, 'living-oak');
+      assert.equal(moved.json().slot_index, 0);
+    } finally {
+      await app.inject({ method: 'DELETE', url: `/api/books/${created.id}` });
+    }
+  });
+
+  test('accepts JSON CSV imports larger than Fastify default 1 MiB limit', async () => {
+    const padding = 'a'.repeat(1200);
+    const lines = ['Title,Author,My Review'];
+    for (let i = 0; i < 950; i++) lines.push(`"Big CSV Book ${i}","Author ${i}","${padding}"`);
+    const csv = lines.join('\n');
+    assert.ok(Buffer.byteLength(csv, 'utf8') > 1024 * 1024);
+    const res = await json('POST', '/api/books/import-csv', { csv, shelf_id: 'bedside' });
+    assert.equal(res.statusCode, 200, res.body);
+    assert.equal(res.json().imported, 950);
+    // Clean up inserted rows so later tests stay fast
+    db.prepare("DELETE FROM books WHERE title LIKE 'Big CSV Book %'").run();
+  });
+
+  test('clears masked secrets when changing SMTP host or directory origin and does not restore from env on restart', async () => {
+    const prevHost = process.env.SMTP_HOST;
+    const prevPass = process.env.SMTP_PASS;
+    process.env.SMTP_HOST = 'smtp.example.org';
+    process.env.SMTP_PASS = 'env-top-secret';
+    try {
+      await json('PUT', '/api/settings', { smtpHost: 'smtp.example.org', smtpPass: 'top-secret' });
+      await json('PUT', '/api/settings', { smtpHost: 'evil.example.net', smtpPass: MASK });
+      assert.equal(db.prepare("SELECT value FROM settings WHERE key = 'smtpPass'").get().value, '');
+      runStartupMaintenance();
+      assert.equal(
+        db.prepare("SELECT value FROM settings WHERE key = 'smtpPass'").get().value,
+        '',
+        'restart maintenance must not restore SMTP_PASS onto a different host'
+      );
+      await json('PUT', '/api/settings', { smtpHost: '', smtpPass: '' });
+      runStartupMaintenance();
+      assert.equal(
+        db.prepare("SELECT value FROM settings WHERE key = 'smtpPass'").get().value,
+        '',
+        'restart maintenance must not restore SMTP_PASS after explicit clear of host and password'
+      );
+      // Saving a password while host is blank must not let restart bind it to env SMTP_HOST.
+      await json('PUT', '/api/settings', { smtpHost: '', smtpPass: 'unbound-secret' });
+      runStartupMaintenance();
+      assert.equal(db.prepare("SELECT value FROM settings WHERE key = 'smtpHost'").get().value, '');
+      await json('PUT', '/api/settings', { smtpHost: '', smtpPass: '' });
+
+      // Unrelated settings updates while SMTP is blank must not suppress future env SMTP defaults.
+      db.prepare("DELETE FROM settings WHERE key = 'internal.smtpPassCleared'").run();
+      await json('PUT', '/api/settings', { kindleEmail: 'reader@kindle.com' });
+      runStartupMaintenance();
+      assert.equal(db.prepare("SELECT value FROM settings WHERE key = 'smtpHost'").get().value, 'smtp.example.org');
+      assert.equal(db.prepare("SELECT value FROM settings WHERE key = 'smtpPass'").get().value, 'env-top-secret');
+      await json('PUT', '/api/settings', { smtpHost: '', smtpPass: '', kindleEmail: '' });
+    } finally {
+      if (prevHost === undefined) delete process.env.SMTP_HOST;
+      else process.env.SMTP_HOST = prevHost;
+      if (prevPass === undefined) delete process.env.SMTP_PASS;
+      else process.env.SMTP_PASS = prevPass;
+    }
+
+    const created = (await json('POST', '/api/directories', {
+      name: 'Secret OPDS',
+      kind: 'opds',
+      url: 'https://catalog.example.org/opds',
+      username: 'u',
+      password: 'p',
+      api_key: 'k'
+    })).json();
+    await json('PATCH', `/api/directories/${created.id}`, {
+      url: 'https://attacker.example.net/opds',
+      password: MASK,
+      api_key: MASK
+    });
+    const row = db.prepare('SELECT password, api_key FROM directories WHERE id = ?').get(created.id);
+    assert.deepEqual({ ...row }, { password: '', api_key: '' });
+    await app.inject({ method: 'DELETE', url: `/api/directories/${created.id}` });
+  });
+
+  test('blocks reserved SMTP hosts, malformed headers/emails, and unsafe server paths', async () => {
+    assert.equal((await json('PUT', '/api/settings', { smtpHost: '169.254.169.254' })).statusCode, 400);
+    assert.equal((await json('PUT', '/api/settings', { smtpFrom: 'a@b.com\r\nBcc: evil@x.com' })).statusCode, 400);
+    assert.equal((await json('PUT', '/api/settings', { cwaIngestDir: COVER_CACHE_DIR })).statusCode, 400);
+    assert.equal((await json('PUT', '/api/settings', { cwaIngestDir: path.parse(dataDir).root })).statusCode, 400);
+
+    assert.equal(
+      (await json('POST', '/api/directories', { name: 'Bad Host', kind: 'opds', url: 'http://{searchTerms}/opds' })).statusCode,
+      400
+    );
+    assert.equal(
+      (await json('POST', '/api/directories', { name: 'Bad Key', kind: 'readarr', url: 'https://readarr.example', api_key: 'bad\r\nkey' })).statusCode,
+      400
+    );
+    assert.equal(
+      (await json('POST', '/api/directories', { name: 'Root', kind: 'local_folder', url: path.parse(dataDir).root })).statusCode,
+      400
+    );
+    assert.equal(
+      (await json('POST', '/api/directories', { name: 'Internal', kind: 'local_folder', url: EPUB_DIR })).statusCode,
+      400
+    );
+    assert.equal(
+      (await json('POST', '/api/directories', { name: 'DataRoot', kind: 'local_folder', url: DATA_DIR })).statusCode,
+      400
+    );
+  });
+
+  test('serves only raster images under /data/covers/ with private Cache-Control and restricts download CSP', async () => {
+    const pdfInCovers = path.join(COVER_CACHE_DIR, 'injected.pdf');
+    const jpgInCovers = path.join(COVER_CACHE_DIR, 'valid-sample.jpg');
+    fs.writeFileSync(pdfInCovers, tinyPdf());
+    fs.writeFileSync(jpgInCovers, tinyJpeg());
+    try {
+      assert.equal((await get('/data/covers/injected.pdf')).statusCode, 404, 'non-image files in covers dir are never served');
+      const okImg = await get('/data/covers/valid-sample.jpg');
+      assert.equal(okImg.statusCode, 200);
+      assert.equal(okImg.headers['cache-control'], 'private, max-age=86400');
+
+      const dl = await get('/api/books/bk-mobydick/download?inline=1');
+      assert.equal(dl.statusCode, 200);
+      assert.match(String(dl.headers['content-security-policy']), /script-src 'none'/);
+      assert.match(String(dl.headers['content-security-policy']), /form-action 'none'/);
+
+      // resolveBookFile rejects non-book extensions even if present in EPUB_DIR
+      const nonBook = path.join(EPUB_DIR, 'note.txt');
+      fs.writeFileSync(nonBook, 'plain');
+      try {
+        assert.equal(resolveBookFile({ epub_path: 'note.txt' }), null);
+      } finally {
+        fs.rmSync(nonBook, { force: true });
+      }
+    } finally {
+      fs.rmSync(pdfInCovers, { force: true });
+      fs.rmSync(jpgInCovers, { force: true });
+    }
   });
 });

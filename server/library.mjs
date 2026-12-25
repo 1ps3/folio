@@ -14,6 +14,17 @@ export const DEFAULT_COVER = '/covers/gatsby.jpg';
 export const DEFAULT_UPLOAD_COVER = '/covers/dalloway.jpg';
 /** The largest cover picture Folio fetches or accepts. */
 export const MAX_COVER_BYTES = 8 * 1024 * 1024;
+/** Valid local cover URLs (rejects '.', '..', dotfiles, and non-image extensions). */
+export const LOCAL_COVER = /^\/(covers|data\/covers)\/[A-Za-z0-9_-][A-Za-z0-9._-]*\.(?:jpg|jpeg|png|webp|gif)$/i;
+
+/** Deletes a file if it is there. A file another program still holds open (antivirus, indexer) is left behind quietly. */
+export function removeQuietly(filePath) {
+  try {
+    fs.rmSync(filePath, { force: true });
+  } catch {
+    // Ignore transient EBUSY/EPERM errors on Windows when a file is held open.
+  }
+}
 
 // The two stock pictures stand in for "no cover yet", except on the sample
 // books whose own jackets they are.
@@ -54,7 +65,7 @@ function titleKey(title) {
 }
 
 /** Old books carry a second title: "Frankenstein; or, The Modern Prometheus" is also just "Frankenstein". */
-function titleKeys(title) {
+export function titleKeys(title) {
   const full = titleKey(title);
   const short = titleKey(String(title ?? '').split(/\s*[;:,]\s*or,?\s+/i)[0]);
   return full && short && short !== full ? [full, short] : [full];
@@ -69,17 +80,45 @@ function authorIsKnown(author) {
   return !AUTHOR_PLACEHOLDERS.has(words(author).join(' '));
 }
 
+/** Precomputes normalized words, bitmask, and O(1) lookup sets for an author name. */
+export function compileAuthor(author) {
+  const list = words(author);
+  const set = new Set(list);
+  const firstLetters = new Set();
+  const initials = new Set();
+  let mask = 0;
+  for (const w of list) {
+    const ch = w[0];
+    firstLetters.add(ch);
+    const code = ch.charCodeAt(0);
+    mask |= 1 << (code >= 97 && code <= 122 ? code - 97 : 26);
+    if (w.length === 1) initials.add(w);
+  }
+  const uniqueWords = [...set].sort((x, y) => y.length - x.length);
+  return { words: list, uniqueWords, exact: list.join(' '), set, firstLetters, initials, mask };
+}
+
+/** O(W) comparison of two compiled author names with the same semantics as sameAuthor(). */
+export function sameCompiledAuthor(a, b) {
+  const [fewer, more] = a.words.length <= b.words.length ? [a, b] : [b, a];
+  if (fewer.words.length === 0) return false;
+  if ((fewer.mask & more.mask) !== fewer.mask) return false;
+  for (const word of fewer.uniqueWords) {
+    if (more.set.has(word)) continue;
+    if (word.length === 1 && more.firstLetters.has(word)) continue;
+    if (more.initials.has(word[0])) continue;
+    return false;
+  }
+  return true;
+}
+
 /**
  * "Austen, Jane", "Jane Austen" and "J. Austen" are one writer: every word of
  * the shorter name appears in the longer one, an initial standing for any word
  * that starts with it.
  */
 export function sameAuthor(a, b) {
-  const [fewer, more] = [words(a), words(b)].sort((x, y) => x.length - y.length);
-  if (fewer.length === 0) return false;
-  const matches = (word, other) =>
-    word === other || (word.length === 1 && other.startsWith(word)) || (other.length === 1 && word.startsWith(other));
-  return fewer.every((word) => more.some((other) => matches(word, other)));
+  return sameCompiledAuthor(compileAuthor(a), compileAuthor(b));
 }
 
 /** The 13-digit form of an ISBN, so that the 10- and 13-digit spellings of one edition compare equal. '' when it is neither. */
@@ -234,11 +273,11 @@ export function storeBookFile(book, sourcePath, kind, sourceName) {
       .run(path.basename(finalPath), fs.statSync(finalPath).size, sourceName || book.source_name, book.id);
   } catch (err) {
     // Unless it took the place of the old file, do not leave a file that no book points to.
-    if (!previous || !isSameFile(previous, finalPath)) fs.rmSync(finalPath, { force: true });
+    if (!previous || !isSameFile(previous, finalPath)) removeQuietly(finalPath);
     throw err;
   }
   // An EPUB that replaces a PDF (or the reverse) has another name; the old file goes.
-  if (previous && !isSameFile(previous, finalPath)) fs.rmSync(previous, { force: true });
+  if (previous && !isSameFile(previous, finalPath)) removeQuietly(previous);
   return finalPath;
 }
 
@@ -276,8 +315,9 @@ export function storeCoverImage(bookId, body) {
 
 /** Deletes a stored cover that no book, shelved or to be read, shows any more. The bundled sample covers are never touched. */
 export function dropUnusedCover(coverUrl) {
-  if (typeof coverUrl !== 'string' || !coverUrl.startsWith('/data/covers/')) return;
-  if (db.prepare('SELECT 1 FROM books WHERE cover_url = ? LIMIT 1').get(coverUrl)) return;
-  if (db.prepare('SELECT 1 FROM tbr WHERE cover_url = ? LIMIT 1').get(coverUrl)) return;
-  fs.rmSync(path.join(COVER_CACHE_DIR, path.basename(coverUrl)), { force: true });
+  const match = /^\/data\/covers\/([A-Za-z0-9_-][A-Za-z0-9._-]*\.(?:jpg|jpeg|png|webp|gif))$/i.exec(String(coverUrl || ''));
+  if (!match) return;
+  if (db.prepare('SELECT 1 FROM books WHERE LOWER(cover_url) = LOWER(?) LIMIT 1').get(match[0])) return;
+  if (db.prepare('SELECT 1 FROM tbr WHERE LOWER(cover_url) = LOWER(?) LIMIT 1').get(match[0])) return;
+  removeQuietly(path.join(COVER_CACHE_DIR, match[1]));
 }

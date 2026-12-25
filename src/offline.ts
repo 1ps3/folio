@@ -62,19 +62,105 @@ async function probe() {
 }
 
 let refreshTimer: number | undefined;
+
+export interface RequestToken {
+  id: number;
+  startedAt: number;
+  hadController: boolean;
+}
+
+let nextRequestId = 0;
+let authFloorId = 0;
+let lastPageStamp = 0;
+
+function nowStamp(): number {
+  if (typeof performance !== 'undefined' && typeof performance.now === 'function' && typeof performance.timeOrigin === 'number') {
+    return performance.timeOrigin + performance.now();
+  }
+  return Date.now();
+}
+
+function nextPageStamp(): number {
+  const now = nowStamp();
+  lastPageStamp = now > lastPageStamp ? now : lastPageStamp + 0.001;
+  return lastPageStamp;
+}
+
+/** Captures request start order before fetch() so a stale 401 cannot clear a newer session. */
+export function beginRequest(): RequestToken {
+  return {
+    id: ++nextRequestId,
+    startedAt: nextPageStamp(),
+    hadController: Boolean(supported && navigator.serviceWorker.controller)
+  };
+}
+
 /**
- * Called by the API client after every request. The worker leaves most API
- * requests alone, so it learns from here what they revealed. `status` is 0 when
- * there was no answer.
+ * Called by the API client after every request. The current worker observes
+ * standard API routes directly (marking 401s with X-Folio-SW-Auth); older
+ * workers during upgrades and non-observed routes still learn from here.
+ * `status` is 0 when there was no answer.
  */
-export function noticeAnswer(url: string, method: string | undefined, status: number) {
+export function noticeAnswer(
+  url: string,
+  method: string | undefined,
+  status: number,
+  token?: RequestToken,
+  authedJson = status >= 200 && status < 300,
+  swHandledAuth = false,
+  swLive = false
+) {
   if (!supported) return;
+  let pathname = url;
+  let hasSearch = false;
+  try {
+    const parsed = new URL(url, window.location.origin);
+    pathname = parsed.pathname;
+    hasSearch = Boolean(parsed.search);
+  } catch {
+    const q = url.indexOf('?');
+    if (q >= 0) {
+      pathname = url.slice(0, q);
+      hasSearch = q < url.length - 1;
+    }
+  }
+  const upperMethod = (method || 'GET').toUpperCase();
+  const reqId = token?.id ?? ++nextRequestId;
+  // Every version of Folio's worker intercepts GET /api/books and GET /api/shelves;
+  // other routes only skip the 401 message when the active worker confirmed handling it.
+  const handledByLibrarySw =
+    Boolean(token?.hadController) &&
+    upperMethod === 'GET' &&
+    !hasSearch &&
+    (pathname === '/api/books' || pathname === '/api/shelves');
+  // Controlled library responses can come from cache under an older worker without
+  // X-Folio-Offline, so only advance auth ordering on explicit live server proof.
+  const provedLiveAuth =
+    authedJson &&
+    pathname.startsWith('/api/') &&
+    pathname !== '/api/health' &&
+    (!handledByLibrarySw || swLive);
+
   if (status === 0) void probe();
-  if (status === 401) navigator.serviceWorker.controller?.postMessage({ type: 'signed-out' });
+  if (provedLiveAuth) {
+    if (reqId > authFloorId) authFloorId = reqId;
+    if (token && !handledByLibrarySw) {
+      navigator.serviceWorker.controller?.postMessage({ type: 'authed', startedAt: token.startedAt });
+    }
+  }
+  if (status === 401) {
+    const staleOnPage = token ? token.id < authFloorId : false;
+    if (!handledByLibrarySw && !swHandledAuth && !staleOnPage) {
+      window.clearTimeout(refreshTimer);
+      const msg: { type: 'signed-out'; startedAt?: number } = { type: 'signed-out' };
+      if (token) msg.startedAt = token.startedAt;
+      navigator.serviceWorker.controller?.postMessage(msg);
+    }
+  }
 
   // A change to the library makes the saved copy out of date. Reading both lists
   // again, through the worker, renews it.
-  const changedLibrary = method && method !== 'GET' && status >= 200 && status < 300 && /^\/api\/(books|shelves)\b/.test(url);
+  const changedLibrary = method && method !== 'GET' && status >= 200 && status < 300 && /^\/api\/(books|shelves)\b/.test(pathname);
   if (changedLibrary && navigator.serviceWorker.controller) {
     window.clearTimeout(refreshTimer);
     refreshTimer = window.setTimeout(() => {

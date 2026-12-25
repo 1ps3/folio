@@ -10,6 +10,8 @@ const OPENSEARCH_TYPE = 'application/opensearchdescription+xml;charset=utf-8';
 
 function xmlEscape(value) {
   return String(value ?? '')
+    .toWellFormed()
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g, '')
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
@@ -196,7 +198,7 @@ export function registerOpdsRoutes(app) {
       entries: shelves.map((s) => {
         const n = counts.get(s.id) || 0;
         return navEntry({
-          id: `urn:folio:opds:shelf:${s.id}`,
+          id: `urn:folio:opds:shelf:${encodeURIComponent(s.id)}`,
           title: s.name,
           href: `/opds/shelves/${encodeURIComponent(s.id)}`,
           summary: `${n} downloadable ${n === 1 ? 'book' : 'books'} on ${s.name}.`
@@ -211,7 +213,7 @@ export function registerOpdsRoutes(app) {
     if (!shelf) return reply.code(404).type('text/plain').send('Shelf not found');
     const files = downloadableBooks().filter((b) => b.shelf_id === shelf.id);
     const xml = feedWrap({
-      id: `urn:folio:opds:shelf:${shelf.id}`,
+      id: `urn:folio:opds:shelf:${encodeURIComponent(shelf.id)}`,
       title: `Folio — ${shelf.name}`,
       selfHref: `/opds/shelves/${encodeURIComponent(shelf.id)}`,
       kind: 'acquisition',
@@ -221,7 +223,11 @@ export function registerOpdsRoutes(app) {
   });
 
   app.get('/opds/search', async (req, reply) => {
-    const raw = String(req.query?.q || '').trim().slice(0, 200);
+    const raw = String(req.query?.q || '')
+      .trim()
+      .slice(0, 200)
+      .replace(/[\uD800-\uDBFF]$/, '')
+      .toWellFormed();
     const terms = raw.toLowerCase().split(/\s+/).filter(Boolean);
     const files = downloadableBooks().filter((b) => {
       if (terms.length === 0) return true;
@@ -229,7 +235,7 @@ export function registerOpdsRoutes(app) {
       return terms.every((t) => hay.includes(t));
     });
     const xml = feedWrap({
-      id: `urn:folio:opds:search:${raw}`,
+      id: raw ? `urn:folio:opds:search:${encodeURIComponent(raw)}` : 'urn:folio:opds:search',
       title: raw ? `Folio — Search: ${raw}` : 'Folio — Search',
       selfHref: `/opds/search?q=${encodeURIComponent(raw)}`,
       kind: 'acquisition',

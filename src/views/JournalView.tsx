@@ -2,16 +2,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CaretLeft, CaretRight, HandArrowDown, Shuffle, X } from '@phosphor-icons/react';
 import { api } from '../api';
 import { Book3D } from '../components/Book3D';
-import { NO_FILE_LABEL, fileKind, fileSizeLabel, isOnKindle } from '../format';
+import { NO_FILE_LABEL, fileKind, fileSizeLabel, isOnKindle, todayIso } from '../format';
 import { playShelfSlide } from '../foley';
 import { DownloadBar } from '../components/DownloadBar';
 import { seriesLabel } from '../libraryList';
 import type { Book, QueueJob, ReadingStatus } from '../types';
-
-function todayIso(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
 
 interface JournalViewProps {
   books: Book[];
@@ -65,6 +60,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
   const [lendingOpen, setLendingOpen] = useState(false);
   const [borrowerName, setBorrowerName] = useState('');
   const [savingQuick, setSavingQuick] = useState(false);
+  const noteEpoch = useRef(0);
 
   const kindleCount = books.filter(isOnKindle).length;
   const finishedCount = books.filter((b) => b.reading_status === 'finished').length;
@@ -75,8 +71,13 @@ export const JournalView: React.FC<JournalViewProps> = ({
   const bookId = book?.id ?? null;
 
   useEffect(() => {
+    noteEpoch.current += 1;
     setLendingOpen(false);
     setBorrowerName('');
+    setEditingNote(false);
+    setDraftNote('');
+    setSavingNote(false);
+    setTurned(false);
   }, [bookId]);
 
   const handlePullRandom = () => {
@@ -165,11 +166,14 @@ export const JournalView: React.FC<JournalViewProps> = ({
 
   const saveNote = async () => {
     if (!book || savingNote) return;
+    const epoch = noteEpoch.current;
     setSavingNote(true);
     // If saving fails the editor stays open, so nothing typed is lost.
     const saved = await onUpdateMarginalia(book, draftNote.trim());
-    setSavingNote(false);
-    if (saved) setEditingNote(false);
+    if (noteEpoch.current === epoch) {
+      setSavingNote(false);
+      if (saved) setEditingNote(false);
+    }
   };
 
   const incoming = book && jobFor(book);

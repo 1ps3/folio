@@ -414,14 +414,14 @@ function* tokenize(source) {
   while (pos < length) {
     let mark = find('<', pos);
     while (mark < length && !/[a-z_:/!?]/i.test(source[mark + 1] ?? '')) mark = find('<', mark + 1);
-    if (mark > pos) yield { type: 'text', text: decodeEntities(source.slice(pos, mark)) };
+    if (mark > pos) yield { type: 'text', text: decodeEntities(source.slice(pos, mark)), start: pos, end: mark };
     if (mark >= length) return;
 
     if (source.startsWith('<!--', mark)) {
       pos = find('-->', mark + 2) + 3;
     } else if (source.startsWith('<![CDATA[', mark)) {
       const end = find(']]>', mark + 9);
-      yield { type: 'text', text: source.slice(mark + 9, end) };
+      yield { type: 'text', text: source.slice(mark + 9, end), start: mark + 9, end, cdata: true };
       pos = end + 3;
     } else if (!doctypeSeen && /^<!doctype/i.test(source.slice(mark, mark + 9))) {
       doctypeSeen = true;
@@ -828,6 +828,12 @@ const TOC_LIKE_TITLE = /^(?:table of )?contents$|^index$/i;
 const SPLIT_FILENAME = /(?:_split_|[-_](?:split|chunk|part)[-_]?)\d+\.x?html?$/i;
 const CHAPTER_HEADING =
   /^(?:(?:chapter|chap\.?|part|book|act|scene|letter|canto|stave|section|volume|vol\.?)\s+[\divxlcdm]+|prologue|epilogue|preface|foreword|introduction|afterword|appendix|notes|acknowledg(?:e)?ments?|(?=[ivxlcdm]+(?:[.:—–\s]|$))[ivxlcdm]{1,6}(?:[.:—–\s]|$)|\d{1,3}(?:[.:—–]\s|\s*$))/i;
+const FALLBACK_SPLIT_TAGS = new Set([
+  'p', 'div', 'li', 'blockquote', 'section', 'article', 'br', 'hr', 'pre', 'tr', 'dd', 'dt',
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6'
+]);
+const PROSE_SAMPLE =
+  /(?<![\p{L}\p{M}])[\p{L}\p{M}]{2,16}\s+[\p{L}\p{M}]{2,16}\s+[\p{L}\p{M}]{2,16}(?![\p{L}\p{M}])|(?:(?!\p{P})[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}][\p{P}\s]*){8,}/u;
 
 /** Reads an entry with caching on the book object, returning null when over budget or unreadable. */
 async function readCachedDocument(book, entry, budget) {
@@ -844,25 +850,31 @@ async function readCachedDocument(book, entry, budget) {
   }
 }
 
-/** Finds start offsets of requested id/name anchors in an XHTML document. */
+/** Finds start offsets of requested id/name anchors in an XHTML document, skipping hidden subtrees. */
 function findAnchorOffsets(source, wantedIds) {
   const offsets = new Map();
   let headingStart = -1;
   let headingHasText = false;
-  let inHead = false;
+  let hidden = '';
+  let hiddenDepth = 0;
 
   for (const token of tokenize(source)) {
-    if (token.type === 'open' && token.name === 'head' && !token.selfClosing) {
-      inHead = true;
-      continue;
+    if (hidden) {
+      if (token.type === 'open' && token.name === 'body' && hidden === 'head') {
+        hidden = '';
+        hiddenDepth = 0;
+      } else {
+        if (token.name === hidden && !token.selfClosing) hiddenDepth += token.type === 'open' ? 1 : -1;
+        if (hiddenDepth === 0) hidden = '';
+        continue;
+      }
     }
-    if (token.type === 'close' && token.name === 'head') {
-      inHead = false;
+    if (token.type === 'open' && HIDDEN_ELEMENTS.has(token.name)) {
+      if (!token.selfClosing) {
+        hidden = token.name;
+        hiddenDepth = 1;
+      }
       continue;
-    }
-    if (inHead) {
-      if (token.type === 'open' && token.name === 'body') inHead = false;
-      else continue;
     }
     if (token.type === 'text') {
       if (headingStart >= 0 && HAS_TEXT.test(token.text)) headingHasText = true;
@@ -888,18 +900,19 @@ function findAnchorOffsets(source, wantedIds) {
 }
 
 /** Extracts heading tags (h1-h3) with their character offsets and clean single-line text. */
-function scanHeadings(source, maxChars = source.length) {
-  const slice = maxChars < source.length ? source.slice(0, maxChars) : source;
+function scanHeadings(source, { maxBodyChars = Infinity, maxLevel = 3 } = {}) {
   const found = [];
-  let inHead = false;
   let hidden = '';
   let hiddenDepth = 0;
   let current = null;
+  let bodyChars = 0;
 
-  for (const token of tokenize(slice)) {
+  for (const token of tokenize(source)) {
     if (hidden) {
-      if (token.type === 'open' && token.name === 'body' && hidden === 'head') hidden = '';
-      else {
+      if (token.type === 'open' && token.name === 'body' && hidden === 'head') {
+        hidden = '';
+        hiddenDepth = 0;
+      } else {
         if (token.name === hidden && !token.selfClosing) hiddenDepth += token.type === 'open' ? 1 : -1;
         if (hiddenDepth === 0) hidden = '';
         continue;
@@ -912,23 +925,25 @@ function scanHeadings(source, maxChars = source.length) {
       }
       continue;
     }
-    if (token.type === 'open' && token.name === 'head' && !token.selfClosing) {
-      inHead = true;
-      continue;
-    }
-    if (inHead) {
-      if (token.type === 'close' && token.name === 'head') inHead = false;
-      else if (token.type === 'open' && token.name === 'body') inHead = false;
-      continue;
-    }
     if (token.type === 'text') {
       if (current) current.parts.push(token.text);
+      bodyChars += token.text.length;
+      if (bodyChars >= maxBodyChars && (!current || bodyChars >= maxBodyChars + 500)) break;
     } else if (token.type === 'open' && /^h[1-3]$/.test(token.name) && !token.selfClosing) {
-      current = { level: Number(token.name[1]), start: token.start, parts: [] };
+      const level = Number(token.name[1]);
+      if (level <= maxLevel) {
+        if (bodyChars >= maxBodyChars) break;
+        current = { level, start: token.start, parts: [] };
+      }
+      bodyChars += 1;
     } else if (token.type === 'close' && current && token.name === `h${current.level}`) {
       const text = singleLine(current.parts.join(''));
       if (text && text.length <= 140) found.push({ level: current.level, start: current.start, end: token.start, text });
       current = null;
+      if (bodyChars >= maxBodyChars) break;
+    } else {
+      if (token.type === 'open') bodyChars += 1;
+      if (bodyChars >= maxBodyChars && (!current || bodyChars >= maxBodyChars + 500)) break;
     }
   }
   return found;
@@ -1008,39 +1023,141 @@ async function splitByTocFragments(book, chapter, links, budget) {
   return parts.length >= 2 ? parts : null;
 }
 
-/** Finds standalone <p>/<div> blocks whose short text clearly announces a chapter (e.g. "Chapter 1", "PART II"). */
-function scanParagraphChapters(source) {
-  const found = [];
-  let inHead = false;
-  let current = null;
-  const STRONG_CHAPTER = /^(?:(?:chapter|part|book|act|letter|canto|stave|volume)\s+(?:[\divxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b|prologue\b|epilogue\b)/i;
+const STRONG_PARA_CHAPTER =
+  /^(?:(?:chapter|part|book|act|letter|canto|stave|volume)\s+(?:[\divxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b|prologue\b|epilogue\b)/i;
+const FALLBACK_OFFSET_STRIDE = 4096;
+
+/**
+ * Single-pass document scan for splitLargeDocument(): extracts h1-h3 headings,
+ * standalone paragraph-chapter announcements, and (for oversized documents)
+ * throttled fallback split offsets + prose sample while skipping HIDDEN_ELEMENTS.
+ */
+function scanDocumentStructure(source, collectFallback) {
+  const headings = [];
+  const paraChapters = [];
+  const splitOffsets = [];
+  const cdataRanges = [];
+  let hidden = '';
+  let hiddenDepth = 0;
+  let heading = null;
+  let para = null;
+  let seenBody = false;
+  let bodyStart = 0;
+  let sample = '';
+  let lastSplitOffset = -FALLBACK_OFFSET_STRIDE;
 
   for (const token of tokenize(source)) {
-    if (token.type === 'open' && token.name === 'head' && !token.selfClosing) {
-      inHead = true;
+    if (hidden) {
+      if (token.type === 'open' && token.name === 'body' && hidden === 'head') {
+        hidden = '';
+        hiddenDepth = 0;
+      } else {
+        if (token.name === hidden && !token.selfClosing) hiddenDepth += token.type === 'open' ? 1 : -1;
+        if (hiddenDepth === 0) hidden = '';
+        continue;
+      }
+    }
+    if (token.type === 'open' && HIDDEN_ELEMENTS.has(token.name)) {
+      if (!token.selfClosing) {
+        hidden = token.name;
+        hiddenDepth = 1;
+      }
       continue;
     }
-    if (inHead) {
-      if (token.type === 'close' && token.name === 'head') inHead = false;
-      else if (token.type === 'open' && token.name === 'body') inHead = false;
+    if (collectFallback && token.type === 'open' && token.name === 'body' && !seenBody) {
+      seenBody = true;
+      bodyStart = token.end;
+      sample = '';
+      splitOffsets.length = 0;
+      cdataRanges.length = 0;
+      lastSplitOffset = -FALLBACK_OFFSET_STRIDE;
       continue;
     }
     if (token.type === 'text') {
-      if (current && current.len < 120) {
-        current.parts.push(token.text);
-        current.len += token.text.length;
+      if (heading) heading.parts.push(token.text);
+      if (para && para.len < 120) {
+        para.parts.push(token.text);
+        para.len += token.text.length;
       }
-    } else if (token.type === 'open' && (token.name === 'p' || token.name === 'div') && !token.selfClosing) {
-      current = { name: token.name, start: token.start, parts: [], len: 0 };
-    } else if (token.type === 'close' && current && token.name === current.name) {
-      const text = singleLine(current.parts.join(''));
-      if (text && text.length <= 90 && STRONG_CHAPTER.test(text)) {
-        found.push({ level: 2, start: current.start, end: token.start, text });
+      if (collectFallback && sample.length < 8000) {
+        const trimmed = token.text.trimStart();
+        if (trimmed) {
+          if (sample.length > 0 && trimmed.length < token.text.length && !sample.endsWith(' ')) sample += ' ';
+          sample += trimmed.slice(0, 8000 - sample.length);
+        } else if (sample.length > 0 && token.text.length > 0 && !sample.endsWith(' ')) {
+          sample += ' ';
+        }
       }
-      current = null;
+      // Record tokenizer-verified offsets inside long visible text or CDATA nodes so oversized single
+      // paragraphs split cleanly without ever cutting inside attributes, comments, or hidden markup.
+      if (collectFallback && token.start !== undefined && token.end > token.start) {
+        let hadInteriorCdataSplit = false;
+        let probe = Math.max(token.start, lastSplitOffset + FALLBACK_OFFSET_STRIDE);
+        while (probe < token.end) {
+          let cut = probe;
+          const wsFloor = Math.max(token.start, cut - 256);
+          for (let i = cut; i > wsFloor; i--) {
+            const ch = source.charCodeAt(i - 1);
+            if (ch === 32 || ch === 10 || ch === 9 || ch === 13) {
+              cut = i;
+              break;
+            }
+          }
+          // Avoid splitting an HTML entity (&...;) in plain text or a UTF-16 surrogate pair.
+          if (!token.cdata) {
+            const ampFloor = Math.max(token.start, cut - 16);
+            for (let i = cut - 1; i >= ampFloor; i--) {
+              const ch = source.charCodeAt(i);
+              if (ch === 59) break; // ';'
+              if (ch === 38) { // '&'
+                cut = i;
+                break;
+              }
+            }
+          }
+          if (cut > token.start && cut < token.end) {
+            const prev = source.charCodeAt(cut - 1);
+            if (prev >= 0xd800 && prev <= 0xdbff) cut = cut + 1 < token.end ? cut + 1 : cut - 1;
+          }
+          // Never place a boundary right after "<![CDATA["; snap cleanly before it instead.
+          if (token.cdata && cut === token.start) {
+            cut = token.start - 9;
+          }
+          if (cut > lastSplitOffset && cut > bodyStart && cut < source.length) {
+            splitOffsets.push(cut);
+            lastSplitOffset = cut;
+            if (token.cdata && cut > token.start && cut < token.end) hadInteriorCdataSplit = true;
+          }
+          probe = Math.max(probe + FALLBACK_OFFSET_STRIDE, lastSplitOffset + FALLBACK_OFFSET_STRIDE);
+        }
+        if (hadInteriorCdataSplit) cdataRanges.push({ start: token.start, end: token.end });
+      }
+    } else if (token.type === 'open') {
+      if (/^h[1-3]$/.test(token.name) && !token.selfClosing) {
+        heading = { level: Number(token.name[1]), start: token.start, parts: [] };
+      } else if ((token.name === 'p' || token.name === 'div') && !token.selfClosing) {
+        para = { name: token.name, start: token.start, parts: [], len: 0 };
+      }
+      if (collectFallback && FALLBACK_SPLIT_TAGS.has(token.name) && token.start - lastSplitOffset >= FALLBACK_OFFSET_STRIDE) {
+        splitOffsets.push(token.start);
+        lastSplitOffset = token.start;
+      }
+    } else if (token.type === 'close') {
+      if (heading && token.name === `h${heading.level}`) {
+        const text = singleLine(heading.parts.join(''));
+        if (text && text.length <= 140) headings.push({ level: heading.level, start: heading.start, end: token.start, text });
+        heading = null;
+      }
+      if (para && token.name === para.name) {
+        const text = singleLine(para.parts.join(''));
+        if (text && text.length <= 90 && STRONG_PARA_CHAPTER.test(text)) {
+          paraChapters.push({ level: 2, start: para.start, end: token.start, text });
+        }
+        para = null;
+      }
     }
   }
-  return found;
+  return { headings, paraChapters, bodyStart, sample, splitOffsets, cdataRanges };
 }
 
 /** Splits a large single-file document by real chapter headings (or paragraph chunks if it exceeds the safety cap). */
@@ -1076,7 +1193,10 @@ async function splitLargeDocument(book, chapter, spineCount, budget) {
     return parts.length >= 2 ? parts : null;
   };
 
-  const groupedHeadings = groupAdjacentHeadings(scanHeadings(source));
+  const collectFallback = source.length > MAX_CHAPTER_CHARS + 50_000;
+  const { headings, paraChapters, bodyStart, sample, splitOffsets, cdataRanges } = scanDocumentStructure(source, collectFallback);
+
+  const groupedHeadings = groupAdjacentHeadings(headings);
   for (const maxLevel of [1, 2, 3]) {
     const candidates = groupedHeadings.filter((h) => h.level <= maxLevel);
     if (candidates.length < 2) continue;
@@ -1089,7 +1209,6 @@ async function splitLargeDocument(book, chapter, spineCount, budget) {
   }
 
   // Some converted EPUBs put "Chapter 1", "Chapter 2" inside <p>/<div> instead of <h1>/<h2>.
-  const paraChapters = scanParagraphChapters(source);
   if (paraChapters.length >= 2) {
     const avgSpan = (source.length - paraChapters[0].start) / paraChapters.length;
     if (avgSpan >= 600) {
@@ -1099,42 +1218,54 @@ async function splitLargeDocument(book, chapter, spineCount, budget) {
   }
 
   // Fallback for huge heading-less walls of real prose that would otherwise be truncated at MAX_CHAPTER_CHARS.
-  const bodyAt = Math.max(0, source.search(/<body\b/i));
-  const bodySample = source.slice(bodyAt, bodyAt + 8000);
-  if (source.length > MAX_CHAPTER_CHARS + 50_000 && /[a-zA-Z\u00C0-\u024F]{2,14} [a-zA-Z\u00C0-\u024F]{2,14} [a-zA-Z\u00C0-\u024F]{2,14}/.test(bodySample)) {
-    const chunkSize = 28_000;
+  // Every offset in splitOffsets comes from tokenizer-verified visible block tags or visible text nodes.
+  if (collectFallback && splitOffsets.length > 0 && PROSE_SAMPLE.test(sample)) {
+    const maxParts = Math.min(300, Math.max(2, MAX_CHAPTERS - spineCount + 1));
+    const chunkSize = Math.max(28_000, Math.ceil((source.length - bodyStart) / maxParts));
     const parts = [];
-    let from = 0;
-    let partNo = 1;
-    while (from < source.length && parts.length < 80) {
-      let to = Math.min(source.length, from + chunkSize);
-      if (to < source.length) {
-        const nextP = source.indexOf('</p>', to);
-        if (nextP >= 0 && nextP - to < 8000) to = nextP + 4;
+    let from = bodyStart;
+    let idx = 0;
+    while (from < source.length) {
+      let to = source.length;
+      if (parts.length < maxParts - 1 && source.length - from > chunkSize) {
+        const target = from + chunkSize;
+        while (idx < splitOffsets.length && splitOffsets[idx] < target) idx++;
+        if (idx < splitOffsets.length && splitOffsets[idx] > from && splitOffsets[idx] < source.length) {
+          to = splitOffsets[idx];
+        }
       }
+      const partNo = parts.length + 1;
       const label = chapter.title ? `${chapter.title} (${partNo})` : `Part ${partNo}`;
+      const slice = { entry: chapter.entry, from, to };
+      if (cdataRanges.length > 0) {
+        if (cdataRanges.some((r) => from > r.start && from < r.end)) slice.prefix = '<![CDATA[';
+        if (cdataRanges.some((r) => to > r.start && to < r.end)) slice.suffix = ']]>';
+      }
       parts.push({
         entry: chapter.entry,
         title: label,
-        slices: [{ entry: chapter.entry, from, to }],
+        slices: [slice],
         bytes: to - from
       });
       from = to;
-      partNo++;
     }
     if (parts.length >= 2) return parts;
   }
   return null;
 }
 
-/** Leading h1/h2 title from the first ~4 KB of a slice, or '' if none. */
-async function openingHeading(book, slice, budget) {
+/** Leading h1/h2 title from the first ~4.5 KB of body text in a slice, or '' if none. */
+async function openingHeading(book, slice, budget, cache) {
+  const key = `${slice.entry.name}:${slice.from ?? ''}:${slice.to ?? ''}:${slice.prefix ?? ''}:${slice.suffix ?? ''}`;
+  if (cache?.has(key)) return cache.get(key);
   const source = await readCachedDocument(book, slice.entry, budget);
   if (!source) return '';
-  const from = slice.from ?? 0;
-  const to = Math.min(slice.to ?? source.length, from + 4500);
-  const headings = groupAdjacentHeadings(scanHeadings(source.slice(from, to)).filter((h) => h.level <= 2));
-  return headings[0]?.text ?? '';
+  let piece = slice.from !== undefined || slice.to !== undefined ? source.slice(slice.from ?? 0, slice.to) : source;
+  if (slice.prefix || slice.suffix) piece = `${slice.prefix || ''}${piece}${slice.suffix || ''}`;
+  const headings = groupAdjacentHeadings(scanHeadings(piece, { maxBodyChars: 4500, maxLevel: 2 }));
+  const found = headings[0]?.text ?? '';
+  cache?.set(key, found);
+  return found;
 }
 
 /**
@@ -1148,18 +1279,27 @@ async function normalizeChapters(book, tocByEntry) {
   const budget = { left: MAX_SCAN_BYTES };
   const rawCount = book.chapters.length;
   const distinctEntries = new Set(book.chapters.map((c) => c.entry)).size;
+  const splitCache = new Map();
+  const headingCache = new Map();
 
-  // Stage 1 & 2: Split multi-chapter files
+  // Stage 1 & 2: Split multi-chapter files (memoized per entry + title so duplicate spine refs tokenize once)
   const expanded = [];
   for (const chapter of book.chapters) {
-    const byFrag = await splitByTocFragments(book, chapter, tocByEntry.get(chapter.entry), budget);
-    if (byFrag) {
-      expanded.push(...byFrag);
-      continue;
+    if (expanded.length >= MAX_CHAPTERS) break;
+    const cacheKey = `${chapter.entry.name}\0${chapter.title}`;
+    let split = splitCache.get(cacheKey);
+    if (split === undefined) {
+      split =
+        (await splitByTocFragments(book, chapter, tocByEntry.get(chapter.entry), budget)) ||
+        (await splitLargeDocument(book, chapter, rawCount, budget)) ||
+        null;
+      splitCache.set(cacheKey, split);
     }
-    const byHead = await splitLargeDocument(book, chapter, rawCount, budget);
-    if (byHead) {
-      expanded.push(...byHead);
+    if (split) {
+      for (const part of split) {
+        expanded.push({ ...part, slices: [...part.slices] });
+        if (expanded.length >= MAX_CHAPTERS) break;
+      }
       continue;
     }
     expanded.push(chapter);
@@ -1199,7 +1339,7 @@ async function normalizeChapters(book, tocByEntry) {
         prev.bytes + ch.bytes <= MAX_MERGED_BYTES &&
         prev.slices.length < MAX_MERGED_SLICES;
       if (canMerge) {
-        const head = await openingHeading(book, ch.slices[0], budget);
+        const head = await openingHeading(book, ch.slices[0], budget, headingCache);
         if (head && CHAPTER_HEADING.test(head)) {
           merged.push({ ...ch, title: head });
         } else {
@@ -1223,7 +1363,7 @@ async function normalizeChapters(book, tocByEntry) {
       let startPage = 1;
       for (let i = 0; i < chapters.length; i++) {
         const ch = chapters[i];
-        const head = ch.title || (await openingHeading(book, ch.slices[0], budget));
+        const head = ch.title || (await openingHeading(book, ch.slices[0], budget, headingCache));
         const startsNew = Boolean(head && CHAPTER_HEADING.test(head));
         const full =
           current &&
@@ -1257,7 +1397,7 @@ async function normalizeChapters(book, tocByEntry) {
   if (chapters.length <= 80) {
     for (const ch of chapters) {
       if (ch.title || ch.slices.length === 0) continue;
-      const head = await openingHeading(book, ch.slices[0], budget);
+      const head = await openingHeading(book, ch.slices[0], budget, headingCache);
       if (head) ch.title = head;
     }
   }
@@ -1279,7 +1419,8 @@ async function readChapterContent(book, chapter) {
       source = await readDocument(book.archive, slice.entry);
       book.docs.set(slice.entry, source);
     }
-    const piece = slice.from !== undefined || slice.to !== undefined ? source.slice(slice.from ?? 0, slice.to) : source;
+    let piece = slice.from !== undefined || slice.to !== undefined ? source.slice(slice.from ?? 0, slice.to) : source;
+    if (slice.prefix || slice.suffix) piece = `${slice.prefix || ''}${piece}${slice.suffix || ''}`;
     const part = extractBlocks(piece);
     for (const block of part.blocks) {
       if (blocks.length >= MAX_CHAPTER_BLOCKS || (block.text && chars >= MAX_CHAPTER_CHARS)) {
@@ -1549,14 +1690,16 @@ async function hasUsableCover(book) {
   }
 }
 
-/** The first place that leads to a file decides. A page without a picture leads nowhere. */
+/** Tries each candidate in order, falling back to the next usable raster image. A page without a picture leads nowhere. */
 async function readCover(book) {
+  const seen = new Set();
   for (const candidate of coverCandidates(book)) {
     const entry = isPage(candidate) ? await firstImage(book.archive, candidate.entry) : candidate.entry;
-    if (!entry) continue;
+    if (!entry || seen.has(entry)) continue;
+    seen.add(entry);
     const data = await readEntry(book.archive, entry, MAX_COVER_BYTES);
     const ext = imageExtension(data);
-    return ext ? { ext, data } : null;
+    if (ext) return { ext, data };
   }
   return null;
 }
@@ -1575,7 +1718,7 @@ function* coverCandidates({ archive, packageName, items, metadata, references })
   if (entry) yield all.find((item) => item.entry === entry) ?? { type: '', entry };
 
   const looksRight = all.filter((item) => LOOKS_LIKE_COVER.test(item.id) || LOOKS_LIKE_COVER.test(item.href.split('/').pop()));
-  yield* looksRight.filter(({ type }) => /^image\//.test(type)).slice(0, 1);
+  yield* looksRight.filter(({ type }) => /^image\/(?!svg)/.test(type)).slice(0, 1);
   yield* looksRight.filter(isPage).slice(0, 1);
 }
 

@@ -15,7 +15,7 @@ import type {
   TbrItem,
   WantedBook
 } from './types';
-import { noticeAnswer } from './offline';
+import { beginRequest, noticeAnswer } from './offline';
 
 /** A refusal from the server. `data` is its whole answer. */
 export class ApiError extends Error {
@@ -25,6 +25,7 @@ export class ApiError extends Error {
 }
 
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  const reqToken = beginRequest();
   let res: Response;
   try {
     res = await fetch(url, {
@@ -36,10 +37,20 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
       }
     });
   } catch {
-    noticeAnswer(url, init?.method, 0);
+    noticeAnswer(url, init?.method, 0, reqToken);
     throw new Error('Could not reach the Folio server. Check that it is running.');
   }
-  noticeAnswer(url, init?.method, res.status);
+  const ct = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  const authedJson =
+    res.status >= 200 &&
+    res.status < 300 &&
+    !res.redirected &&
+    (res.type === 'basic' || res.type === 'default') &&
+    ct === 'application/json' &&
+    res.headers.get('x-folio-offline') !== '1';
+  const swHandledAuth = res.headers.get('x-folio-sw-auth') === '1';
+  const swLive = res.headers.get('x-folio-sw-live') === '1';
+  noticeAnswer(url, init?.method, res.status, reqToken, authedJson, swHandledAuth, swLive);
   const data = await res.json().catch(() => ({}));
   // The page is served from disk and is always the newest; a running server keeps the code it started with.
   if (res.status === 404 && data?.error === 'API route not found') {
