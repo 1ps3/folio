@@ -48,7 +48,8 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
     (res.type === 'basic' || res.type === 'default') &&
     ct === 'application/json' &&
     res.headers.get('x-folio-offline') !== '1';
-  noticeAnswer(url, init?.method, res.status, reqToken, authedJson, Boolean(init?.keepalive));
+  const swHandledAuth = res.headers.get('x-folio-sw-auth') === '1';
+  noticeAnswer(url, init?.method, res.status, reqToken, authedJson, swHandledAuth);
   const data = await res.json().catch(() => ({}));
   // The page is served from disk and is always the newest; a running server keeps the code it started with.
   if (res.status === 404 && data?.error === 'API route not found') {

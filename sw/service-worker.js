@@ -237,7 +237,14 @@ async function observedApi(request) {
   const signOut = signOutEpoch;
   // Pass URL strings for GETs to match the worker's standard fetch style without holding auth prompts.
   const response = await ask(request.method === 'GET' ? request.url : request);
-  if (signOut !== signOutEpoch && response.status !== 401) return new Response(null, { status: 401 });
+  if (signOut !== signOutEpoch && response.status !== 401) {
+    return new Response(null, { status: 401, headers: { 'X-Folio-SW-Auth': '1' } });
+  }
+  if (response.status === 401) {
+    const headers = new Headers(response.headers);
+    headers.set('X-Folio-SW-Auth', '1');
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+  }
   return response;
 }
 

@@ -95,16 +95,10 @@ export function beginRequest(): RequestToken {
   };
 }
 
-function isWorkerObservedApi(pathname: string, method: string, keepalive: boolean): boolean {
-  if (keepalive) return false;
-  if (!pathname.startsWith('/api/') || pathname === '/api/health' || pathname === '/api/search/cover') return false;
-  if (/^\/api\/books\/(?:upload|import-csv|[^/]+\/(?:file|cover|download))$/.test(pathname)) return false;
-  return method === 'GET' || method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
-}
-
 /**
- * Called by the API client after every request. The worker observes standard API
- * routes directly; uploads and keepalive calls still report what they revealed here.
+ * Called by the API client after every request. The current worker observes
+ * standard API routes directly (marking 401s with X-Folio-SW-Auth); older
+ * workers during upgrades and non-observed routes still learn from here.
  * `status` is 0 when there was no answer.
  */
 export function noticeAnswer(
@@ -113,32 +107,42 @@ export function noticeAnswer(
   status: number,
   token?: RequestToken,
   authedJson = status >= 200 && status < 300,
-  keepalive = false
+  swHandledAuth = false
 ) {
   if (!supported) return;
   let pathname = url;
+  let hasSearch = false;
   try {
-    pathname = new URL(url, window.location.origin).pathname;
+    const parsed = new URL(url, window.location.origin);
+    pathname = parsed.pathname;
+    hasSearch = Boolean(parsed.search);
   } catch {
     const q = url.indexOf('?');
-    if (q >= 0) pathname = url.slice(0, q);
+    if (q >= 0) {
+      pathname = url.slice(0, q);
+      hasSearch = q < url.length - 1;
+    }
   }
   const upperMethod = (method || 'GET').toUpperCase();
   const reqId = token?.id ?? ++nextRequestId;
-  const handledByWorker = Boolean(token?.hadController) && isWorkerObservedApi(pathname, upperMethod, keepalive);
+  // Every version of Folio's worker intercepts GET /api/books and GET /api/shelves;
+  // other routes only skip the 401 message when the active worker confirmed handling it.
+  const handledByLibrarySw =
+    Boolean(token?.hadController) &&
+    upperMethod === 'GET' &&
+    !hasSearch &&
+    (pathname === '/api/books' || pathname === '/api/shelves');
 
   if (status === 0) void probe();
   if (authedJson && pathname.startsWith('/api/') && pathname !== '/api/health') {
     if (reqId > authFloorId) authFloorId = reqId;
-    if (token && !handledByWorker) {
+    if (token && !handledByLibrarySw) {
       navigator.serviceWorker.controller?.postMessage({ type: 'authed', startedAt: token.startedAt });
     }
   }
   if (status === 401) {
-    // Requests intercepted by the worker already passed through the worker's
-    // synchronous start-ordered 401 check in ask().
     const staleOnPage = token ? token.id < authFloorId : false;
-    if (!handledByWorker && !staleOnPage) {
+    if (!handledByLibrarySw && !swHandledAuth && !staleOnPage) {
       window.clearTimeout(refreshTimer);
       const msg: { type: 'signed-out'; startedAt?: number } = { type: 'signed-out' };
       if (token) msg.startedAt = token.startedAt;
