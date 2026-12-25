@@ -162,6 +162,8 @@ export interface TbrItem extends WantedBook {
   created_at: string;
 }
 
+export type SearchScope = 'all' | 'title' | 'author' | 'isbn';
+
 export interface SearchSourceStatus {
   sourceId: string;
   sourceName: string;

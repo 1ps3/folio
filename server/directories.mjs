@@ -3,6 +3,7 @@ import path from 'node:path';
 import { XMLParser } from 'fast-xml-parser';
 import { COVER_CACHE_DIR, CWA_INGEST_DIR, DATA_DIR, EPUB_DIR, ROOT_DIR, WATCH_DIR, db, pickSpineColors } from './db.mjs';
 import { UserError, errorMessage } from './errors.mjs';
+import { cleanIsbn, normalizeScope, scoreSearchResult } from './fuzzy.mjs';
 import { fetchJson, fetchText, isForbiddenLiteral, parseHttpUrl } from './net.mjs';
 
 const xmlParser = new XMLParser({
@@ -405,10 +406,22 @@ async function searchGutenberg(dir, query) {
 
 // ── OpenLibrary / Internet Archive ──
 
-async function searchOpenLibrary(dir, query) {
-  const q = query || 'classic literature';
+async function searchOpenLibrary(dir, query, scope = 'all') {
   const base = dir.url || 'https://openlibrary.org/search.json';
-  const url = `${base}?q=${encodeURIComponent(q)}&limit=${RESULTS_PER_SOURCE}&fields=key,title,author_name,first_publish_year,isbn,cover_i,number_of_pages_median,ia,ebook_access`;
+  const fields = 'key,title,author_name,first_publish_year,isbn,cover_i,number_of_pages_median,ia,ebook_access';
+  let param;
+  if (!query) {
+    param = `q=${encodeURIComponent('classic literature')}`;
+  } else if (scope === 'author') {
+    param = `author=${encodeURIComponent(query)}`;
+  } else if (scope === 'title') {
+    param = `title=${encodeURIComponent(query)}`;
+  } else if (scope === 'isbn') {
+    param = `isbn=${encodeURIComponent(cleanIsbn(query) || query)}`;
+  } else {
+    param = `q=${encodeURIComponent(query)}`;
+  }
+  const url = `${base}?${param}&limit=${RESULTS_PER_SOURCE}&fields=${fields}`;
   const { json: data } = await fetchJson(url, { timeoutMs: 8500 });
 
   return toArray(data?.docs)
@@ -603,7 +616,7 @@ async function fetchFeed(dir, url) {
   return { feed: parseFeed(response.text), url: response.url };
 }
 
-async function searchCustomOpds(dir, query) {
+async function searchCustomOpds(dir, query, scope = 'all') {
   const configured = (dir.url || '').trim();
   if (!configured) return [];
 
@@ -639,9 +652,12 @@ async function searchCustomOpds(dir, query) {
     return bookEntries(found.feed, found.url, dir);
   }
 
-  // A flat catalog with no search of its own: match its entries locally.
-  const q = query.toLowerCase();
-  return rootBooks.filter((b) => b.title.toLowerCase().includes(q) || b.author.toLowerCase().includes(q));
+  // A flat catalog with no search of its own: fuzzy-match its entries locally.
+  return rootBooks
+    .map((b, idx) => ({ item: b, score: scoreSearchResult(b, query, scope).score, idx }))
+    .filter(({ score }) => score > 0)
+    .sort((a, b) => b.score - a.score || a.idx - b.idx)
+    .map(({ item }) => item);
 }
 
 // ── Local folders ──
@@ -654,7 +670,7 @@ function isInsideRoot(root, candidate) {
 const MAX_LOCAL_ENTRIES = 25000;
 const MAX_LOCAL_DIRS = 2000;
 
-function searchLocalFolder(dir, query) {
+function searchLocalFolder(dir, query, scope = 'all') {
   const folder = dir.url;
   if (!folder || !fs.existsSync(folder)) return [];
   let realRoot;
@@ -667,13 +683,13 @@ function searchLocalFolder(dir, query) {
     return [];
   }
   const protectedRoots = protectedRootsSnapshot();
-  const q = (query || '').toLowerCase();
-  const found = [];
+  const q = String(query || '').trim();
+  const scored = [];
   let visitedEntries = 0;
   let visitedDirs = 0;
 
   function walk(current, depth = 0) {
-    if (depth > 3 || found.length >= 24 || visitedDirs >= MAX_LOCAL_DIRS || visitedEntries >= MAX_LOCAL_ENTRIES) return;
+    if (depth > 3 || (!q && scored.length >= 24) || visitedDirs >= MAX_LOCAL_DIRS || visitedEntries >= MAX_LOCAL_ENTRIES) return;
     visitedDirs += 1;
     let entries = [];
     try {
@@ -682,7 +698,7 @@ function searchLocalFolder(dir, query) {
       return;
     }
     for (const ent of entries) {
-      if (found.length >= 24 || visitedEntries >= MAX_LOCAL_ENTRIES) return;
+      if ((!q && scored.length >= 24) || visitedEntries >= MAX_LOCAL_ENTRIES) return;
       visitedEntries += 1;
       const full = path.join(current, ent.name);
       if (ent.isDirectory()) {
@@ -693,7 +709,9 @@ function searchLocalFolder(dir, query) {
       }
       if (!BOOK_FILE.test(ent.name)) continue;
       const clean = ent.name.replace(BOOK_FILE, '').replace(/[_-]+/g, ' ').trim();
-      if (q && !clean.toLowerCase().includes(q)) continue;
+      const authorLabel = current === folder ? 'Local File' : path.basename(current);
+      const match = q ? scoreSearchResult({ title: clean, author: authorLabel, year: '', isbn: '' }, q, scope) : { score: 1, exact: true };
+      if (match.score <= 0) continue;
       let realFull;
       let stat;
       try {
@@ -705,21 +723,24 @@ function searchLocalFolder(dir, query) {
       }
       if (!stat.isFile()) continue;
       const relative = path.relative(folder, full).split(path.sep).join('/');
-      found.push(
-        result(dir, {
+      scored.push({
+        score: match.score,
+        idx: scored.length,
+        item: result(dir, {
           key: relative,
           title: clean,
-          author: current === folder ? 'Local File' : path.basename(current),
+          author: authorLabel,
           pages: 300,
           downloadUrl: `local://${encodeURIComponent(dir.id)}/${encodeURIComponent(relative)}`,
           format: path.extname(ent.name).slice(1).toUpperCase(),
           note: 'Already on your server'
         })
-      );
+      });
     }
   }
   walk(folder);
-  return found;
+  if (q) scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+  return scored.slice(0, 24).map(({ item }) => item);
 }
 
 /**
@@ -856,40 +877,68 @@ export function clearSearchCache() {
   offeredCovers.clear();
 }
 
-function runSearch(dir, query) {
+/**
+ * Narrows single-query upstream catalogs when the user asked for a specific field
+ * (author, title, or ISBN), preserving fuzzy matches and order by relevance.
+ */
+function applyScopeFilter(items, query, scope, kind) {
+  if (!query || scope === 'all' || kind === 'local_folder' || kind === 'openlibrary') return items;
+  if (scope === 'isbn') {
+    const hasIsbnMetadata = items.some((item) => Boolean(item.isbn));
+    if (!hasIsbnMetadata) return items;
+  }
+  return items
+    .map((item, idx) => ({ item, score: scoreSearchResult(item, query, scope).score, idx }))
+    .filter(({ score }) => score > 0)
+    .sort((a, b) => b.score - a.score || a.idx - b.idx)
+    .map(({ item }) => item);
+}
+
+async function runSearch(dir, query, scope = 'all') {
+  const upstreamQuery = scope === 'isbn' ? (cleanIsbn(query) || query) : query;
+  let items;
   switch (dir.kind) {
     case 'standard_ebooks':
-      return searchStandardEbooks(dir, query);
+      items = await searchStandardEbooks(dir, upstreamQuery);
+      break;
     case 'gutenberg':
-      return searchGutenberg(dir, query);
+      items = await searchGutenberg(dir, upstreamQuery);
+      break;
     case 'openlibrary':
-      return searchOpenLibrary(dir, query);
+      items = await searchOpenLibrary(dir, query, scope);
+      break;
     case 'opds':
-      return searchCustomOpds(dir, query);
+      items = await searchCustomOpds(dir, upstreamQuery, scope);
+      break;
     case 'local_folder':
-      return searchLocalFolder(dir, query);
+      items = searchLocalFolder(dir, query, scope);
+      break;
     case 'shelfmark':
-      return searchShelfmark(dir, query);
+      items = await searchShelfmark(dir, upstreamQuery);
+      break;
     case 'readarr':
-      return searchReadarr(dir, query);
+      items = await searchReadarr(dir, upstreamQuery);
+      break;
     default:
-      return [];
+      items = [];
   }
+  return applyScopeFilter(items, query, scope, dir.kind);
 }
 
 /**
  * Searches one directory. Repeating a search of a public catalog within ten
  * minutes is answered from memory rather than by asking that site again.
  */
-export async function searchDirectory(dir, query, { fresh = false } = {}) {
+export async function searchDirectory(dir, query, { fresh = false, scope = 'all' } = {}) {
   const q = String(query || '').trim();
-  if (!CACHEABLE_KINDS.has(dir.kind)) return offerCovers(await runSearch(dir, q));
+  const normScope = normalizeScope(scope);
+  if (!CACHEABLE_KINDS.has(dir.kind)) return offerCovers(await runSearch(dir, q, normScope));
 
-  const key = `${dir.id}|${dir.url}|${dir.username}|${q.toLowerCase()}`;
+  const key = `${dir.id}|${dir.url}|${dir.username}|${normScope}|${q.toLowerCase()}`;
   const hit = searchCache.get(key);
   if (!fresh && hit && Date.now() - hit.at < SEARCH_TTL_MS) return offerCovers(hit.items);
 
-  const items = await runSearch(dir, q);
+  const items = await runSearch(dir, q, normScope);
   searchCache.delete(key);
   searchCache.set(key, { at: Date.now(), items });
   if (searchCache.size > SEARCH_CACHE_MAX) {

@@ -10,7 +10,7 @@ import type { Desk } from '../components/ResultActions';
 import { groupEditions } from '../editions';
 import type { Edition } from '../editions';
 import { errorText } from '../format';
-import type { DirectorySource, SearchResult, SearchSourceStatus } from '../types';
+import type { DirectorySource, SearchResult, SearchScope, SearchSourceStatus } from '../types';
 
 interface DigViewProps {
   /** What to search for on arrival; blank opens on the general listing. */
@@ -29,6 +29,13 @@ const formatWord = (format: string) => (/pdf/i.test(format) ? 'PDF' : 'EPUB');
 const RESULTS_SHOWN = 24;
 const titleButton =
   'bg-transparent border-0 p-0 font-serif-editorial italic leading-tight text-[#f4f1ea] hover:text-[#e2729b] cursor-pointer transition-colors';
+
+const SEARCH_SCOPES: ReadonlyArray<{ id: SearchScope; label: string; placeholder: string }> = [
+  { id: 'all', label: 'All fields', placeholder: 'Search title, author, or ISBN across your directories…' },
+  { id: 'title', label: 'Title', placeholder: 'Search by book title across your directories…' },
+  { id: 'author', label: 'Author', placeholder: 'Search by author name across your directories…' },
+  { id: 'isbn', label: 'ISBN', placeholder: 'Search by 10- or 13-digit ISBN…' }
+];
 
 const LAYOUT_KEY = 'folio-dig-layout';
 type Layout = 'grid' | 'list';
@@ -51,9 +58,11 @@ export const DigView: React.FC<DigViewProps> = ({
   onOpenScanner
 }) => {
   const [query, setQuery] = useState(initialQuery);
+  const [scope, setScope] = useState<SearchScope>('all');
   const [selectedSource, setSelectedSource] = useState('all');
   const [results, setResults] = useState<SearchResult[]>([]);
   const [sourceStats, setSourceStats] = useState<SearchSourceStatus[]>([]);
+  const [suggestion, setSuggestion] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [layout, setLayout] = useState(storedLayout);
@@ -70,20 +79,23 @@ export const DigView: React.FC<DigViewProps> = ({
   // Searches can overlap (typing, then tapping a source). Only the newest one may fill the page.
   const latestSearch = useRef(0);
 
-  const runSearch = async (q = query, src = selectedSource) => {
+  const runSearch = async (q = query, src = selectedSource, nextScope = scope) => {
     const ticket = ++latestSearch.current;
     onSearched(q);
     setSearching(true);
     setSearchError(null);
+    setSuggestion(null);
     try {
-      const data = await api.search(q, src);
+      const data = await api.search(q, src, nextScope);
       if (ticket !== latestSearch.current) return;
       setResults(data.results);
       setSourceStats(data.sources);
+      setSuggestion(data.suggestion ?? null);
     } catch (err) {
       if (ticket !== latestSearch.current) return;
       setResults([]);
       setSourceStats([]);
+      setSuggestion(null);
       setSearchError(errorText(err, 'The search did not complete'));
     } finally {
       if (ticket === latestSearch.current) setSearching(false);
@@ -91,7 +103,7 @@ export const DigView: React.FC<DigViewProps> = ({
   };
 
   useEffect(() => {
-    runSearch(initialQuery, 'all');
+    runSearch(initialQuery, 'all', 'all');
     // An answer that arrives after leaving this view is ignored.
     return () => {
       latestSearch.current += 1;
@@ -100,8 +112,18 @@ export const DigView: React.FC<DigViewProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    runSearch(query, selectedSource);
+    runSearch(query, selectedSource, scope);
   };
+
+  const searchByAuthor = (author: string) => {
+    const clean = author.trim();
+    if (!clean || /^unknown\b/i.test(clean)) return;
+    setQuery(clean);
+    setScope('author');
+    runSearch(clean, selectedSource, 'author');
+  };
+
+  const activeScopeMeta = SEARCH_SCOPES.find((s) => s.id === scope) ?? SEARCH_SCOPES[0];
 
   const pickLayout = (next: Layout) => {
     setLayout(next);
@@ -144,15 +166,32 @@ export const DigView: React.FC<DigViewProps> = ({
         </div>
       </div>
 
-      {/* Integrated Search Rail (2B) with pink magnifying glass & Dig submit */}
+      {/* Integrated Search Rail (2B) with pink magnifying glass, field scope & Dig submit */}
       <form onSubmit={handleSubmit} className="flex items-center gap-2 mb-3">
         <div className="flex-1 min-w-0 h-11 flex items-center gap-2 bg-[#12110f] border border-[#f4f1ea]/15 rounded-[10px] pl-3.5 pr-1.5 shadow-[inset_0_2px_5px_rgba(0,0,0,0.24)] focus-within:border-[#e2729b] focus-within:shadow-[0_0_0_3px_rgba(226,114,155,0.14)] transition-all">
           <MagnifyingGlass size={16} className="text-[#e2729b] shrink-0 pointer-events-none" />
+          <select
+            value={scope}
+            onChange={(e) => {
+              const next = e.target.value as SearchScope;
+              setScope(next);
+              if (query.trim()) runSearch(query, selectedSource, next);
+            }}
+            aria-label="Search field"
+            className="bg-transparent border-0 text-[#c9c4ba] hover:text-[#f4f1ea] font-mono-editorial text-[11px] pr-1 py-1 cursor-pointer focus:outline-none shrink-0"
+          >
+            {SEARCH_SCOPES.map((s) => (
+              <option key={s.id} value={s.id} className="bg-[#191714] text-[#f4f1ea]">
+                {s.label}
+              </option>
+            ))}
+          </select>
+          <span className="w-px h-[20px] bg-[#f4f1ea]/12 shrink-0" aria-hidden="true" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search title, author, or ISBN across your directories…"
+            placeholder={activeScopeMeta.placeholder}
             aria-label="Search your directories"
             maxLength={200}
             enterKeyHint="search"
@@ -184,7 +223,7 @@ export const DigView: React.FC<DigViewProps> = ({
           type="button"
           onClick={() => {
             setSelectedSource('all');
-            runSearch(query, 'all');
+            runSearch(query, 'all', scope);
           }}
           className={`font-mono-editorial text-[11px] px-2.5 py-1 rounded-full border whitespace-nowrap cursor-pointer transition-colors ${
             selectedSource === 'all'
@@ -201,7 +240,7 @@ export const DigView: React.FC<DigViewProps> = ({
             type="button"
             onClick={() => {
               setSelectedSource(dir.id);
-              runSearch(query, dir.id);
+              runSearch(query, dir.id, scope);
             }}
             className={`font-mono-editorial text-[11px] px-2.5 py-1 rounded-full border whitespace-nowrap cursor-pointer transition-colors ${
               selectedSource === dir.id
@@ -257,6 +296,24 @@ export const DigView: React.FC<DigViewProps> = ({
         </div>
       </div>
 
+      {/* Spelling suggestion when a typo hit fewer catalogs */}
+      {suggestion && !searching && (
+        <div className="flex items-center gap-2 mb-4 text-[12.5px] text-[#8f887d]">
+          <span>Did you mean</span>
+          <button
+            type="button"
+            onClick={() => {
+              setQuery(suggestion);
+              runSearch(suggestion, selectedSource, scope);
+            }}
+            className="bg-[#e2729b]/12 hover:bg-[#e2729b]/22 border border-[#e2729b]/40 rounded-full px-3 py-0.5 font-serif-editorial italic text-[13.5px] text-[#f4f1ea] cursor-pointer transition-colors"
+          >
+            {suggestion}
+          </button>
+          <span>?</span>
+        </div>
+      )}
+
       {/* Search Results as Living 3D Hardcovers */}
       {searching ? (
         <div className="py-14 text-center font-serif-editorial italic text-[#8f887d]">
@@ -303,7 +360,19 @@ export const DigView: React.FC<DigViewProps> = ({
                         {best.title}
                       </button>
                       <div className="text-[12px] text-[#8f887d] truncate mt-0.5">
-                        {[best.author, year].filter(Boolean).join(' · ')}
+                        {best.author && !/^unknown\b/i.test(best.author) ? (
+                          <button
+                            type="button"
+                            onClick={() => searchByAuthor(best.author)}
+                            title={`Search books by ${best.author}`}
+                            className="bg-transparent border-0 p-0 text-[12px] text-[#8f887d] hover:text-[#e2729b] cursor-pointer transition-colors"
+                          >
+                            {best.author}
+                          </button>
+                        ) : (
+                          best.author
+                        )}
+                        {year ? ` · ${year}` : ''}
                       </div>
                       {about && (
                         <p className="hidden sm:[display:-webkit-box] text-[12.5px] leading-snug text-[#8f887d] m-0 mt-1.5 line-clamp-2">
@@ -348,7 +417,18 @@ export const DigView: React.FC<DigViewProps> = ({
                   <button type="button" onClick={() => pickUp(edition)} className={`${titleButton} text-[14.5px] line-clamp-2`}>
                     {best.title}
                   </button>
-                  <div className="text-[11px] text-[#8f887d] truncate w-full">{best.author}</div>
+                  {best.author && !/^unknown\b/i.test(best.author) ? (
+                    <button
+                      type="button"
+                      onClick={() => searchByAuthor(best.author)}
+                      title={`Search books by ${best.author}`}
+                      className="bg-transparent border-0 p-0 text-[11px] text-[#8f887d] hover:text-[#e2729b] truncate w-full cursor-pointer transition-colors"
+                    >
+                      {best.author}
+                    </button>
+                  ) : (
+                    <div className="text-[11px] text-[#8f887d] truncate w-full">{best.author}</div>
+                  )}
                   <ResultActions item={liveVersion(edition.versions, desk)} desk={desk} />
                 </div>
               );

@@ -3,6 +3,7 @@
 // browse and download stored EPUBs and PDFs directly from Folio.
 
 import { db, listBooks } from './db.mjs';
+import { cleanIsbn, scoreQueryAgainstFields } from './fuzzy.mjs';
 
 const NAV_TYPE = 'application/atom+xml;profile=opds-catalog;kind=navigation;charset=utf-8';
 const ACQ_TYPE = 'application/atom+xml;profile=opds-catalog;kind=acquisition;charset=utf-8';
@@ -228,12 +229,28 @@ export function registerOpdsRoutes(app) {
       .slice(0, 200)
       .replace(/[\uD800-\uDBFF]$/, '')
       .toWellFormed();
-    const terms = raw.toLowerCase().split(/\s+/).filter(Boolean);
-    const files = downloadableBooks().filter((b) => {
-      if (terms.length === 0) return true;
-      const hay = `${b.title} ${b.author} ${b.series} ${b.tags} ${b.isbn} ${b.shelf_name || ''}`.toLowerCase();
-      return terms.every((t) => hay.includes(t));
-    });
+    const cleanedQuery = raw.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g, '').trim();
+    const allFiles = downloadableBooks();
+    const files = !cleanedQuery
+      ? allFiles
+      : allFiles
+          .map((b, idx) => ({
+            book: b,
+            idx,
+            score: scoreQueryAgainstFields(cleanedQuery, [
+              { value: b.title, weight: 1.35 },
+              { value: b.author, weight: 1.2 },
+              { value: `${b.series} ${b.series_no}`.trim(), weight: 1.0 },
+              { value: b.tags, weight: 0.95 },
+              { value: b.isbn, weight: 1.15 },
+              { value: cleanIsbn(b.isbn), weight: 1.15 },
+              { value: b.shelf_name || '', weight: 0.7 },
+              { value: b.marginalia || '', weight: 0.5 }
+            ]).score
+          }))
+          .filter(({ score }) => score > 0)
+          .sort((a, b) => b.score - a.score || a.idx - b.idx)
+          .map(({ book }) => book);
     const xml = feedWrap({
       id: raw ? `urn:folio:opds:search:${encodeURIComponent(raw)}` : 'urn:folio:opds:search',
       title: raw ? `Folio — Search: ${raw}` : 'Folio — Search',

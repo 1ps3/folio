@@ -43,6 +43,7 @@ import { cacheCover, enqueueAcquisition, fetchOfferedCover, removeStaleDownloads
 import { parseAllowedOrigins, parseTrustProxy, registerSecurity } from './auth.mjs';
 import { readEpubChapter, readEpubInfo } from './epub.mjs';
 import { UserError, errorMessage } from './errors.mjs';
+import { extractDigScope, scoreSearchResult, suggestDigCorrection } from './fuzzy.mjs';
 import { deliverBookToKindle, safeFileBase, sendKindleTest } from './kindle.mjs';
 import { classifyAddress } from './net.mjs';
 import {
@@ -863,7 +864,7 @@ export async function buildApp(options = {}) {
 
   // ── Unified multi-directory search ──
   app.get('/api/search', async (req) => {
-    const query = String(req.query?.q ?? '').trim().slice(0, 200);
+    const { scope, query } = extractDigScope(req.query?.q, req.query?.scope);
     const sourceFilter = String(req.query?.source ?? 'all');
 
     const dirs =
@@ -874,7 +875,7 @@ export async function buildApp(options = {}) {
     const settled = await Promise.all(
       dirs.map(async (dir) => {
         try {
-          const items = await searchDirectory(dir, query);
+          const items = await searchDirectory(dir, query, { scope });
           return { sourceId: dir.id, sourceName: dir.name, ok: true, error: null, items };
         } catch (err) {
           return {
@@ -888,13 +889,29 @@ export async function buildApp(options = {}) {
       })
     );
 
-    // Deal the sources out in turn so that no single catalog fills the first screen.
-    const results = [];
-    const longest = Math.max(0, ...settled.map((s) => s.items.length));
-    for (let i = 0; i < longest; i++) {
-      for (const source of settled) {
-        if (i < source.items.length) results.push(source.items[i]);
+    // When browsing without a query, deal sources out in turn so no single catalog fills the first screen.
+    // When searching, rank by fuzzy match relevance while keeping gentle source-rank diversity.
+    let results;
+    if (!query) {
+      results = [];
+      const longest = Math.max(0, ...settled.map((s) => s.items.length));
+      for (let i = 0; i < longest; i++) {
+        for (const source of settled) {
+          if (i < source.items.length) results.push(source.items[i]);
+        }
       }
+    } else {
+      const scored = [];
+      settled.forEach((source, sourceIdx) => {
+        source.items.forEach((item, rankInSource) => {
+          const match = scoreSearchResult(item, query, scope);
+          // Combine fuzzy relevance with a small per-source position penalty so equally strong hits interleave.
+          const combined = match.score + (match.exact ? 12 : 0) - rankInSource * 1.5;
+          scored.push({ item, combined, rankInSource, sourceIdx });
+        });
+      });
+      scored.sort((a, b) => b.combined - a.combined || a.rankInSource - b.rankInSource || a.sourceIdx - b.sourceIdx);
+      results = scored.map(({ item }) => item);
     }
 
     const sources = settled.map(({ sourceId, sourceName, ok, error, items }) => ({
@@ -905,7 +922,9 @@ export async function buildApp(options = {}) {
       error
     }));
 
-    return { query, results, sources };
+    const suggestion = suggestDigCorrection(query, results, scope);
+
+    return { query, scope, results, sources, suggestion };
   });
 
   // Artwork for a search result, fetched here so the page never has to ask the

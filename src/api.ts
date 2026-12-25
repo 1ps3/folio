@@ -10,6 +10,7 @@ import type {
   QueueJob,
   ReadingPlace,
   SearchResult,
+  SearchScope,
   SearchSourceStatus,
   Shelf,
   TbrItem,
@@ -160,9 +161,17 @@ export const api = {
       body: '{}'
     }),
 
-  search: (q: string, source = 'all') =>
-    jsonFetch<{ query: string; results: SearchResult[]; sources: SearchSourceStatus[] }>(
-      `/api/search?q=${encodeURIComponent(q)}&source=${encodeURIComponent(source)}`
+  search: (q: string, source = 'all', scope: SearchScope = 'all') =>
+    jsonFetch<{
+      query: string;
+      scope?: SearchScope;
+      results: SearchResult[];
+      sources: SearchSourceStatus[];
+      suggestion?: string | null;
+    }>(
+      `/api/search?q=${encodeURIComponent(q)}&source=${encodeURIComponent(source)}${
+        scope !== 'all' ? `&scope=${encodeURIComponent(scope)}` : ''
+      }`
     ),
 
   /**

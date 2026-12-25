@@ -1,11 +1,12 @@
-import React, { useCallback, useRef, useState } from 'react';
-import { X } from '@phosphor-icons/react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
+import { MagnifyingGlass, X } from '@phosphor-icons/react';
 import { Book3D } from '../components/Book3D';
 import { BookPeek } from '../components/BookPeek';
 import { DigTabs } from '../components/DigTabs';
 import { DownloadBar, isActiveJob } from '../components/DownloadBar';
 import type { Desk } from '../components/ResultActions';
 import { canLookInside, isFetchable } from '../editions';
+import { cleanIsbn, parseSearchQuery, scoreQueryAgainstFields } from '../fuzzy';
 import type { TbrItem } from '../types';
 
 interface TbrViewProps {
@@ -19,10 +20,53 @@ interface TbrViewProps {
 /** Books to be read: saved from a search, fetched whenever their turn comes. */
 export const TbrView: React.FC<TbrViewProps> = ({ desk, onOpenTab, onFind, onRemove }) => {
   const { tbr: items, queue } = desk;
+  const [query, setQuery] = useState('');
   /** The book that was picked up to look inside. */
   const [held, setHeld] = useState<{ item: TbrItem; origin: HTMLElement | null } | null>(null);
   const putBack = useCallback(() => setHeld(null), []);
   const places = useRef(new Map<string, HTMLElement>());
+
+  const visibleItems = useMemo(() => {
+    const { filters, freeText } = parseSearchQuery(query);
+    if (filters.length === 0 && !freeText) return items;
+    const scored: Array<{ item: TbrItem; score: number; idx: number }> = [];
+    items.forEach((item, idx) => {
+      let total = 0;
+      for (const { field, value } of filters) {
+        if (field === 'author') {
+          const s = scoreQueryAgainstFields(value, [{ value: item.author, weight: 1.25 }]);
+          if (s <= 0) return;
+          total += s;
+        } else if (field === 'title') {
+          const s = scoreQueryAgainstFields(value, [{ value: item.title, weight: 1.35 }]);
+          if (s <= 0) return;
+          total += s;
+        } else if (field === 'isbn') {
+          const wanted = cleanIsbn(value);
+          if (wanted && !cleanIsbn(item.isbn).includes(wanted)) return;
+          total += 100;
+        } else if (field === 'year') {
+          if (!item.year.includes(value)) return;
+          total += 100;
+        }
+      }
+      if (freeText) {
+        const s = scoreQueryAgainstFields(freeText, [
+          { value: item.title, weight: 1.35 },
+          { value: item.author, weight: 1.2 },
+          { value: item.sourceName, weight: 0.7 },
+          { value: item.year, weight: 0.8 },
+          { value: item.isbn, weight: 1.1 },
+          { value: cleanIsbn(item.isbn), weight: 1.1 }
+        ]);
+        if (s <= 0) return;
+        total += s;
+      }
+      scored.push({ item, score: total, idx });
+    });
+    scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+    return scored.map(({ item }) => item);
+  }, [items, query]);
 
   return (
     <section>
@@ -38,14 +82,60 @@ export const TbrView: React.FC<TbrViewProps> = ({ desk, onOpenTab, onFind, onRem
         <DigTabs current="tbr" tbrCount={items.length} onOpen={onOpenTab} />
       </div>
 
+      {items.length > 0 && (
+        <div className="relative mb-4">
+          <MagnifyingGlass
+            size={14}
+            className="absolute left-3 top-1/2 -translate-y-1/2 text-[#8f887d] pointer-events-none"
+          />
+          <input
+            type="text"
+            role="searchbox"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') setQuery('');
+            }}
+            placeholder="Filter your TBR by title, author, or author:…"
+            aria-label="Filter your to be read list"
+            maxLength={200}
+            autoComplete="off"
+            className="w-full h-10 bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg pl-9 pr-9 text-[13px] text-[#f4f1ea] placeholder:text-[#8f887d] focus:outline-none focus:border-[#e2729b]"
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery('')}
+              aria-label="Clear filter"
+              className="absolute right-0 top-0 w-10 h-10 grid place-items-center bg-transparent border-0 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer"
+            >
+              <X size={13} />
+            </button>
+          )}
+        </div>
+      )}
+
       {items.length === 0 ? (
         <div className="py-12 text-center font-serif-editorial italic text-[#8f887d]">
           Nothing on your TBR yet. Search for a book and tap “+ TBR” to save it here without downloading it.
         </div>
+      ) : visibleItems.length === 0 ? (
+        <div className="py-12 text-center font-serif-editorial italic text-[#8f887d]">
+          Nothing on your TBR matches that search.
+          <div className="mt-3 not-italic font-sans">
+            <button
+              type="button"
+              onClick={() => setQuery('')}
+              className="bg-transparent border border-[#f4f1ea]/15 rounded-lg px-3.5 py-1.5 text-[12.5px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer"
+            >
+              Clear filter
+            </button>
+          </div>
+        </div>
       ) : (
         <div className="max-h-[min(68dvh,680px)] overflow-y-auto overscroll-contain rounded-[10px] border border-[#f4f1ea]/10 bg-[#12110f]/45 px-4 sm:px-5 py-5 mb-8">
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-x-5 gap-y-7">
-            {items.map((item) => {
+            {visibleItems.map((item) => {
               const job = item.downloadUrl ? queue.find((j) => j.download_url === item.downloadUrl) : undefined;
               return (
                 <div key={item.id} className="flex flex-col items-center text-center gap-1.5">

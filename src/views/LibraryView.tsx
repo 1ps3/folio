@@ -10,8 +10,8 @@ import { NO_FILE_LABEL, fileKind, fileSizeLabel, isOnKindle, todayIso } from '..
 import { playShelfSlide, playShelfTick } from '../foley';
 import { BatchBar } from '../components/BatchBar';
 import { DownloadBar } from '../components/DownloadBar';
-import { SORTS, facetsOf, matchesFacet, sameWords, searchBooks, seriesLabel, sortBooks, tagsOf } from '../libraryList';
-import type { Facet, SortId } from '../libraryList';
+import { SORTS, facetsOf, matchesFacet, matchesStatusFilter, sameWords, searchBooks, seriesLabel, sortBooks, tagsOf } from '../libraryList';
+import type { Facet, SortId, StatusFilter } from '../libraryList';
 import { useShelfPrefs } from '../shelfPrefs';
 import type { DropTarget } from '../shelfOrder';
 import type { Book, QueueJob, ReadingStatus, Shelf } from '../types';
@@ -219,6 +219,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<SortId>(storedSort);
   const [chosenFacet, setFacet] = useState<Facet | null>(null);
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   // The ids of the books chosen to be handled together; null while nobody is choosing.
   const [chosen, setChosen] = useState<Set<string> | null>(null);
   const { prefs, updatePrefs, resetPrefs } = useShelfPrefs();
@@ -279,33 +280,58 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   }, [bookcaseEl]);
 
   const facets = useMemo(() => facetsOf(books), [books]);
-  // A tag nobody carries any more no longer narrows anything.
-  const facet = facets.find((f) => f.kind === chosenFacet?.kind && sameWords(f.value, chosenFacet.value)) ?? null;
+  // A tag, series, or author nobody carries any more no longer narrows anything.
+  const facet = useMemo<Facet | null>(() => {
+    if (!chosenFacet) return null;
+    if (chosenFacet.kind === 'author') {
+      return books.some((b) => matchesFacet(b, chosenFacet)) ? chosenFacet : null;
+    }
+    return facets.find((f) => f.kind === chosenFacet.kind && sameWords(f.value, chosenFacet.value)) ?? null;
+  }, [books, facets, chosenFacet]);
   const facetKey = facet && `${facet.kind} ${facet.value}`;
 
-  /** Everything that matches the search box and the tag, on any shelf. */
-  const matching = useMemo(
-    () => searchBooks(facet ? books.filter((b) => matchesFacet(b, facet)) : books, query),
-    [books, facetKey, query]
-  );
+  /** Counts for the quick status pills across the library. */
+  const statusCounts = useMemo(() => {
+    let unread = 0;
+    let reading = 0;
+    let finished = 0;
+    let lent = 0;
+    for (const b of books) {
+      if (b.reading_status === 'reading') reading += 1;
+      else if (b.reading_status === 'finished') finished += 1;
+      else unread += 1;
+      if (b.lent_to) lent += 1;
+    }
+    return { unread, reading, finished, lent };
+  }, [books]);
+
+  /** Everything that matches the search box, status filter, and facet, on any shelf. */
+  const matching = useMemo(() => {
+    let pool = books;
+    if (facet) pool = pool.filter((b) => matchesFacet(b, facet));
+    if (statusFilter !== 'all') pool = pool.filter((b) => matchesStatusFilter(b, statusFilter));
+    return searchBooks(pool, query);
+  }, [books, facetKey, statusFilter, query]);
   const filtered = useMemo(() => {
     const here = matching.filter((b) => {
       if (selectedShelfId === 'all') return true;
       if (selectedShelfId === 'kindle') return isOnKindle(b);
       return b.shelf_id === selectedShelfId;
     });
+    // When searching in default shelf order, keep fuzzy relevance order from searchBooks.
+    if (query.trim() && sort === 'shelf' && facet?.kind !== 'series') return here;
     // One series on its own reads best from its first book to its last.
     return sortBooks(here, facet?.kind === 'series' ? 'series' : sort);
-  }, [matching, selectedShelfId, sort, facetKey]);
+  }, [matching, selectedShelfId, sort, facetKey, query]);
 
-  const narrowed = Boolean(query.trim() || facet);
+  const narrowed = Boolean(query.trim() || facet || statusFilter !== 'all');
   /** The books stand as they do on the real shelf, so they can be put elsewhere on it. */
   const inShelfOrder = sort === 'shelf' && !narrowed && selectedShelfId !== 'kindle';
   const chosenBooks = chosen ? filtered.filter((b) => chosen.has(b.id)) : [];
 
   useEffect(() => {
     cancelRoulette();
-  }, [viewMode, selectedShelfId, query, facetKey, sort, cancelRoulette]);
+  }, [viewMode, selectedShelfId, query, facetKey, statusFilter, sort, cancelRoulette]);
 
   const pickSort = (next: SortId) => {
     setSort(next);
@@ -672,8 +698,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               if (e.key === 'Escape') setQuery('');
               if (e.key === 'Enter') e.currentTarget.blur();
             }}
-            placeholder="Search your books…"
-            aria-label="Search your books by title, author, series or tag"
+            placeholder="Search title, author, tag, notes, or author:…"
+            aria-label="Search your books by title, author, series, tag, notes, or field prefixes like author:"
             maxLength={200}
             enterKeyHint="search"
             autoComplete="off"
@@ -719,10 +745,47 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         </button>
       </div>
 
-      {facets.length > 0 && (
-        <div role="group" aria-label="Series and tags" className="flex items-center gap-1.5 overflow-x-auto no-scrollbar mb-4">
+      {(books.length > 0 || facets.length > 0 || facet?.kind === 'author') && (
+        <div role="group" aria-label="Filters, series and tags" className="flex items-center gap-1.5 overflow-x-auto no-scrollbar mb-4">
+          {(['reading', 'unread', 'finished', 'lent'] as const).map((st) => {
+            const count = statusCounts[st];
+            if (count === 0 && statusFilter !== st) return null;
+            const on = statusFilter === st;
+            const label = st === 'reading' ? 'Reading' : st === 'unread' ? 'Unread' : st === 'finished' ? 'Finished' : 'Lent';
+            return (
+              <button
+                key={st}
+                type="button"
+                onClick={() => setStatusFilter(on ? 'all' : st)}
+                aria-pressed={on}
+                className={`font-mono-editorial text-[11px] px-2.5 py-1.5 rounded-full border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  on
+                    ? 'bg-[#e2729b]/15 border-[#e2729b] text-[#f4f1ea]'
+                    : 'bg-transparent border-[#f4f1ea]/12 text-[#8f887d] hover:text-[#f4f1ea]'
+                }`}
+              >
+                {label} <span className="text-[10.5px] opacity-75">{count}</span>
+              </button>
+            );
+          })}
+          {facet?.kind === 'author' && (
+            <button
+              type="button"
+              onClick={() => setFacet(null)}
+              aria-pressed
+              title="Clear author filter"
+              className="inline-flex items-center gap-1 text-[12px] px-3 py-1.5 rounded-full border bg-[#e2729b]/15 border-[#e2729b] text-[#f4f1ea] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            >
+              <span className="font-mono-editorial text-[10px] uppercase tracking-[0.06em] text-[#e2729b]">Author</span>
+              {facet.value}
+              <X size={11} />
+            </button>
+          )}
+          {facets.length > 0 && (statusCounts.reading > 0 || statusCounts.unread > 0 || statusCounts.finished > 0 || statusCounts.lent > 0) && (
+            <span className="w-px h-4 bg-[#f4f1ea]/12 shrink-0 mx-0.5" aria-hidden="true" />
+          )}
           {facets.map((f) => {
-            const on = facet === f;
+            const on = facet?.kind === f.kind && sameWords(facet.value, f.value);
             return (
               <button
                 key={`${f.kind} ${f.value}`}
@@ -837,6 +900,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 onClick={() => {
                   setQuery('');
                   setFacet(null);
+                  setStatusFilter('all');
                 }}
                 className="bg-transparent border border-[#f4f1ea]/15 rounded-lg px-3.5 py-2 text-[12.5px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer"
               >
@@ -1088,7 +1152,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   {pulledBook.title}
                 </h3>
                 <div className="text-[13px] text-[#8f887d]">
-                  {pulledBook.author}
+                  {pulledBook.author ? (
+                    <button
+                      type="button"
+                      onClick={() => toggleFacet({ kind: 'author', value: pulledBook.author })}
+                      title={`Show all books by ${pulledBook.author}`}
+                      className="bg-transparent border-0 p-0 text-[13px] text-[#8f887d] hover:text-[#e2729b] cursor-pointer transition-colors"
+                    >
+                      {pulledBook.author}
+                    </button>
+                  ) : null}
                   {pulledBook.year ? ` · ${pulledBook.year}` : ''}
                 </div>
                 {(pulledBook.series || pulledBook.tags) && (
