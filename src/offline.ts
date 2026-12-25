@@ -107,7 +107,8 @@ export function noticeAnswer(
   status: number,
   token?: RequestToken,
   authedJson = status >= 200 && status < 300,
-  swHandledAuth = false
+  swHandledAuth = false,
+  swLive = false
 ) {
   if (!supported) return;
   let pathname = url;
@@ -132,9 +133,16 @@ export function noticeAnswer(
     upperMethod === 'GET' &&
     !hasSearch &&
     (pathname === '/api/books' || pathname === '/api/shelves');
+  // Controlled library responses can come from cache under an older worker without
+  // X-Folio-Offline, so only advance auth ordering on explicit live server proof.
+  const provedLiveAuth =
+    authedJson &&
+    pathname.startsWith('/api/') &&
+    pathname !== '/api/health' &&
+    (!handledByLibrarySw || swLive);
 
   if (status === 0) void probe();
-  if (authedJson && pathname.startsWith('/api/') && pathname !== '/api/health') {
+  if (provedLiveAuth) {
     if (reqId > authFloorId) authFloorId = reqId;
     if (token && !handledByLibrarySw) {
       navigator.serviceWorker.controller?.postMessage({ type: 'authed', startedAt: token.startedAt });

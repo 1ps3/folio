@@ -232,6 +232,22 @@ function isObservedApi(request, url) {
   );
 }
 
+function withHeader(response, name, value) {
+  const headers = new Headers(response.headers);
+  headers.set(name, value);
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
+function isLiveJsonAuth(response) {
+  return (
+    response.status >= 200 &&
+    response.status < 300 &&
+    !response.redirected &&
+    response.type === 'basic' &&
+    contentTypeOf(response) === 'application/json'
+  );
+}
+
 /** Network-only pass-through for non-cached API routes so auth ordering stays synchronous in the worker. */
 async function observedApi(request) {
   const signOut = signOutEpoch;
@@ -240,11 +256,7 @@ async function observedApi(request) {
   if (signOut !== signOutEpoch && response.status !== 401) {
     return new Response(null, { status: 401, headers: { 'X-Folio-SW-Auth': '1' } });
   }
-  if (response.status === 401) {
-    const headers = new Headers(response.headers);
-    headers.set('X-Folio-SW-Auth', '1');
-    return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
-  }
+  if (response.status === 401) return withHeader(response, 'X-Folio-SW-Auth', '1');
   return response;
 }
 
@@ -281,21 +293,20 @@ async function libraryAnswer(event) {
   const response = await answerOf(network);
   if (response) {
     if (signOut !== signOutEpoch && response.status !== 401) return new Response(null, { status: 401 });
-    return response;
+    return isLiveJsonAuth(response) ? withHeader(response, 'X-Folio-SW-Live', '1') : response;
   }
   if (signOut !== signOutEpoch) return new Response(null, { status: 401 });
   const copy = await saved(LIBRARY_CACHE, event.request);
   if (signOut !== signOutEpoch) return new Response(null, { status: 401 });
   if (!copy) {
     const late = await network;
-    return signOut !== signOutEpoch && late.status !== 401 ? new Response(null, { status: 401 }) : late;
+    if (signOut !== signOutEpoch && late.status !== 401) return new Response(null, { status: 401 });
+    return isLiveJsonAuth(late) ? withHeader(late, 'X-Folio-SW-Live', '1') : late;
   }
   const page = await self.clients.get(event.clientId);
   if (signOut !== signOutEpoch) return new Response(null, { status: 401 });
   page?.postMessage({ type: 'saved-copy' });
-  const headers = new Headers(copy.headers);
-  headers.set('X-Folio-Offline', '1');
-  return new Response(copy.body, { status: copy.status, statusText: copy.statusText, headers });
+  return withHeader(copy, 'X-Folio-Offline', '1');
 }
 
 /** Covers: the saved picture at once; private covers re-check sign-in first when stale. */
