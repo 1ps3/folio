@@ -157,12 +157,23 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
     }
   };
 
+  const changedSettings = (Object.keys(settingsDraft) as Array<keyof AppSettings>).reduce<Partial<AppSettings>>(
+    (acc, key) => {
+      if (settingsDraft[key] !== settings[key]) {
+        acc[key] = settingsDraft[key] as never;
+      }
+      return acc;
+    },
+    {}
+  );
+  const hasUnsaved = Object.keys(changedSettings).length > 0;
+
   const handleSaveDelivery = async (e: React.FormEvent) => {
     e.preventDefault();
     if (savingSettings) return;
     setSavingSettings(true);
     try {
-      await onSaveSettings(formSettings);
+      await onSaveSettings(changedSettings);
       setSettingsDraft({});
       onNotify('Saved Kindle & home server delivery settings');
     } catch (err) {
@@ -172,10 +183,6 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
     }
   };
 
-  const hasUnsaved = (Object.keys(settingsDraft) as Array<keyof AppSettings>).some(
-    (key) => settingsDraft[key] !== settings[key]
-  );
-
   /** The test uses what is saved, so anything typed is saved first. */
   const handleTestKindle = async () => {
     if (testingKindle || savingSettings) return;
@@ -183,7 +190,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
     setKindleTest(null);
     try {
       if (hasUnsaved) {
-        await onSaveSettings(formSettings);
+        await onSaveSettings(changedSettings);
         setSettingsDraft({});
       }
       const { message } = await api.testKindle();

@@ -47,17 +47,25 @@ const wasSilent = () => Date.now() - lastSilence < SILENCE_LASTS_MS;
 // sessionEpoch increments on both sign-out and fresh sign-in so a delayed 401
 // from an earlier session cannot wipe a newly authenticated session's cache.
 const AUTH_FRESH_MS = 10_000;
+// Unique per worker startup so an idle SW restart never compares an older
+// worker instance's sessionEpoch against this restarted worker's reset counter.
+const WORKER_ID =
+  typeof self.crypto?.randomUUID === 'function'
+    ? self.crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 let lastAuthedAt = 0;
 let sessionStartedAt = 0;
 let signOutEpoch = 0;
 let sessionEpoch = 0;
+let nextAskId = 0;
+let lastAuthedAskId = 0;
 let authCheck = null;
 
 function broadcastSessionEpoch() {
   self.clients
     ?.matchAll?.({ type: 'window', includeUncontrolled: true })
     ?.then((list) => {
-      for (const client of list) client.postMessage?.({ type: 'session-epoch', epoch: sessionEpoch });
+      for (const client of list) client.postMessage?.({ type: 'session-epoch', workerId: WORKER_ID, epoch: sessionEpoch });
     })
     ?.catch?.(() => {});
 }
@@ -110,14 +118,14 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('message', (event) => {
-  const { type, urls, script, epoch, startedAt } = event.data || {};
+  const { type, urls, script, workerId, epoch, startedAt } = event.data || {};
   if (type === 'keep') event.waitUntil(keepLoaded(urls));
   if (type === 'signed-out') {
-    if (typeof epoch === 'number' && epoch !== sessionEpoch) return;
+    if (workerId === WORKER_ID && typeof epoch === 'number' && epoch !== sessionEpoch) return;
     if (typeof startedAt === 'number' && sessionStartedAt > 0 && startedAt < sessionStartedAt) return;
     event.waitUntil(forgetLibrary());
   }
-  if (type === 'sync-epoch') event.source?.postMessage?.({ type: 'session-epoch', epoch: sessionEpoch });
+  if (type === 'sync-epoch') event.source?.postMessage?.({ type: 'session-epoch', workerId: WORKER_ID, epoch: sessionEpoch });
   if (type === 'take-over') event.waitUntil(takeOver(event.source, script));
 });
 
@@ -200,19 +208,21 @@ async function libraryAnswer(event) {
 
 /** Covers: the saved picture at once; private covers re-check sign-in first when stale. */
 async function cover(event, url = new URL(event.request.url)) {
-  const refresh = async () => {
-    const reqSignOut = signOutEpoch;
+  const signOut = signOutEpoch;
+  const isPrivate = url.pathname.startsWith('/data/covers/');
+  const refresh = async (reqSignOut = signOutEpoch) => {
+    if (isPrivate && reqSignOut !== signOutEpoch) return new Response(null, { status: 401 });
     const response = await ask(event.request.url);
     await keep(COVER_CACHE, event.request.url, response, reqSignOut);
-    if (url.pathname.startsWith('/data/covers/') && reqSignOut !== signOutEpoch && response.status !== 401) {
+    if (isPrivate && reqSignOut !== signOutEpoch && response.status !== 401) {
       return new Response(null, { status: 401 });
     }
     return response;
   };
-  const signOut = signOutEpoch;
   const copy = await saved(COVER_CACHE, event.request);
-  if (!copy) return refresh();
-  if (url.pathname.startsWith('/data/covers/')) {
+  if (isPrivate && signOut !== signOutEpoch) return new Response(null, { status: 401 });
+  if (!copy) return refresh(signOut);
+  if (isPrivate) {
     if (!wasSilent() && Date.now() - lastAuthedAt >= AUTH_FRESH_MS) {
       const auth = await verifySession();
       if (auth.state === 'unauthed') return auth.response.clone();
@@ -220,7 +230,7 @@ async function cover(event, url = new URL(event.request.url)) {
     if (signOut !== signOutEpoch) return new Response(null, { status: 401 });
     return copy;
   }
-  if (!wasSilent()) event.waitUntil(refresh().catch(() => {}));
+  if (!wasSilent()) event.waitUntil(refresh(signOut).catch(() => {}));
   return copy;
 }
 
@@ -284,6 +294,7 @@ function pathnameOf(request) {
  * silence would look like an unreachable server, and bring out the saved copy.
  */
 async function ask(request, init) {
+  const askId = ++nextAskId;
   const signOut = signOutEpoch;
   const session = sessionEpoch;
   let response;
@@ -295,15 +306,16 @@ async function ask(request, init) {
   }
   lastSilence = 0;
   if (response.status === 401) {
-    // Only invalidate the session this request belonged to; a stale 401 from an
-    // earlier session must not wipe a newly authenticated session's cache.
-    if (session === sessionEpoch) await forgetLibrary();
+    // Only invalidate if this request belongs to the current session AND no
+    // newer request started after it has already confirmed a live session.
+    if (session === sessionEpoch && askId >= lastAuthedAskId) await forgetLibrary();
   } else if (signOut === signOutEpoch && response.status >= 200 && response.status < 300 && !response.redirected && response.type === 'basic') {
     const pathname = pathnameOf(request);
     // Only non-cacheable authenticated JSON API responses prove a live server session
     // (immutable static assets may be served from browser HTTP cache after sign-out).
     if (pathname.startsWith('/api/') && pathname !== '/api/health' && contentTypeOf(response) === 'application/json') {
       const now = Date.now();
+      if (askId > lastAuthedAskId) lastAuthedAskId = askId;
       if (lastAuthedAt === 0) {
         sessionEpoch += 1;
         sessionStartedAt = now;
@@ -322,6 +334,7 @@ function verifySession() {
   const session = sessionEpoch;
   const controller = new AbortController();
   const network = ask('/api/shelves', { method: 'HEAD', cache: 'no-store', redirect: 'manual', signal: controller.signal });
+  const askId = nextAskId;
   network.catch(() => {});
   const entry = { signOut, promise: null };
   entry.promise = answerOf(network)
@@ -343,7 +356,7 @@ function verifySession() {
         return { state: 'ok', response: null };
       }
       // Fail closed on 401, 403, 429 lockout, 5xx, auth-gateway redirects, or non-JSON responses.
-      if (session === sessionEpoch) {
+      if (session === sessionEpoch && askId >= lastAuthedAskId) {
         lastAuthedAt = 0;
         if (response.status === 401 || response.status === 403 || response.type === 'opaqueredirect' || response.redirected) {
           await forgetLibrary();
@@ -380,6 +393,7 @@ function forgetLibrary() {
   sessionEpoch += 1;
   lastAuthedAt = 0;
   sessionStartedAt = 0;
+  lastAuthedAskId = 0;
   broadcastSessionEpoch();
   return Promise.all([caches.delete(LIBRARY_CACHE), caches.delete(COVER_CACHE)]);
 }
@@ -426,7 +440,10 @@ async function keepLoaded(urls) {
       const url = new URL(href, self.location.origin);
       const cacheName = url.origin === self.location.origin ? cacheFor(url) : null;
       if (!cacheName) return;
+      const isPrivateCache = cacheName === LIBRARY_CACHE || cacheName === COVER_CACHE;
+      if (isPrivateCache && signOut !== signOutEpoch) return;
       if (cacheName !== LIBRARY_CACHE && ((await saved(SHELL_CACHE, href)) || (await saved(cacheName, href)))) return;
+      if (isPrivateCache && signOut !== signOutEpoch) return;
       await keep(cacheName, href, await ask(href), signOut);
     })
   );

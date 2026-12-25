@@ -67,12 +67,13 @@ export interface RequestToken {
   id: number;
   startedAt: number;
   hadController: boolean;
+  workerId: string | null;
   workerEpoch: number | null;
 }
 
 let nextRequestId = 0;
 let authFloorId = 0;
-let knownWorkerEpoch: number | null = null;
+let knownWorker: { id: string; epoch: number } | null = null;
 
 /** Captures request ordering and SW state before fetch() so a stale 401 cannot clear a newer session. */
 export function beginRequest(): RequestToken {
@@ -80,7 +81,8 @@ export function beginRequest(): RequestToken {
     id: ++nextRequestId,
     startedAt: Date.now(),
     hadController: Boolean(supported && navigator.serviceWorker.controller),
-    workerEpoch: knownWorkerEpoch
+    workerId: knownWorker?.id ?? null,
+    workerEpoch: knownWorker?.epoch ?? null
   };
 }
 
@@ -128,10 +130,13 @@ export function noticeAnswer(
     const staleOnPage = token ? token.id < authFloorId : false;
     if (!handledByWorker && !staleOnPage) {
       window.clearTimeout(refreshTimer);
-      const msg: { type: 'signed-out'; startedAt?: number; epoch?: number } = { type: 'signed-out' };
+      const msg: { type: 'signed-out'; startedAt?: number; workerId?: string; epoch?: number } = { type: 'signed-out' };
       if (token) {
         msg.startedAt = token.startedAt;
-        if (token.workerEpoch !== null) msg.epoch = token.workerEpoch;
+        if (token.workerId !== null && token.workerEpoch !== null) {
+          msg.workerId = token.workerId;
+          msg.epoch = token.workerEpoch;
+        }
       }
       navigator.serviceWorker.controller?.postMessage(msg);
     }
@@ -214,12 +219,16 @@ export function startOffline() {
 
   navigator.serviceWorker.addEventListener('message', (event) => {
     if (event.data?.type === 'saved-copy') setOffline(true);
-    if (event.data?.type === 'session-epoch' && typeof event.data.epoch === 'number') {
-      knownWorkerEpoch = event.data.epoch;
+    if (
+      event.data?.type === 'session-epoch' &&
+      typeof event.data.workerId === 'string' &&
+      typeof event.data.epoch === 'number'
+    ) {
+      knownWorker = { id: event.data.workerId, epoch: event.data.epoch };
     }
   });
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    knownWorkerEpoch = null;
+    knownWorker = null;
     navigator.serviceWorker.controller?.postMessage({ type: 'sync-epoch' });
   });
   navigator.serviceWorker.controller?.postMessage({ type: 'sync-epoch' });
