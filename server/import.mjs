@@ -229,17 +229,26 @@ export function importBooksCsv(csvText, { shelfId } = {}) {
       if (compiled.exact) bucket.exact.add(compiled.exact);
       if (compiled.words.length === 0) continue;
 
-      // Pick the lowest-cost anchor token for Case A (prefer full words not sharing an initial with this author).
+      // Pick the lowest-cost anchor token for Case A: prefer full words not sharing an initial
+      // with this author, then lowest global frequency (unique words have 0 -> anchorWord stays O(1)),
+      // then smallest first-letter bucket for initial-based probes.
       let anchor = '';
-      let anchorScore = Infinity;
+      let bestInitPen = 2;
+      let bestGlobalHits = Infinity;
+      let bestFirstHits = Infinity;
       for (const w of compiled.uniqueWords) {
         if (w.length <= 1) continue;
-        const wordHits = bucket.anchorWord.get(w)?.length ?? 0;
+        const initPen = compiled.initials.has(w[0]) ? 1 : 0;
+        const globalHits = bucket.allByWord.get(w)?.length ?? 0;
         const firstHits = bucket.anchorWordFirst.get(w[0])?.length ?? 0;
-        const initPenalty = compiled.initials.has(w[0]) ? 1_000_000 : 0;
-        const score = initPenalty + wordHits + firstHits;
-        if (score < anchorScore) {
-          anchorScore = score;
+        if (
+          initPen < bestInitPen ||
+          (initPen === bestInitPen &&
+            (globalHits < bestGlobalHits || (globalHits === bestGlobalHits && firstHits < bestFirstHits)))
+        ) {
+          bestInitPen = initPen;
+          bestGlobalHits = globalHits;
+          bestFirstHits = firstHits;
           anchor = w;
         }
       }

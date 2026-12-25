@@ -1113,6 +1113,14 @@ describe('regression guards', () => {
       runStartupMaintenance();
       assert.equal(db.prepare("SELECT value FROM settings WHERE key = 'smtpHost'").get().value, '');
       await json('PUT', '/api/settings', { smtpHost: '', smtpPass: '' });
+
+      // Unrelated settings updates while SMTP is blank must not suppress future env SMTP defaults.
+      db.prepare("DELETE FROM settings WHERE key = 'internal.smtpPassCleared'").run();
+      await json('PUT', '/api/settings', { kindleEmail: 'reader@kindle.com' });
+      runStartupMaintenance();
+      assert.equal(db.prepare("SELECT value FROM settings WHERE key = 'smtpHost'").get().value, 'smtp.example.org');
+      assert.equal(db.prepare("SELECT value FROM settings WHERE key = 'smtpPass'").get().value, 'env-top-secret');
+      await json('PUT', '/api/settings', { smtpHost: '', smtpPass: '', kindleEmail: '' });
     } finally {
       if (prevHost === undefined) delete process.env.SMTP_HOST;
       else process.env.SMTP_HOST = prevHost;

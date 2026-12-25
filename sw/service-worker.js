@@ -48,9 +48,19 @@ const wasSilent = () => Date.now() - lastSilence < SILENCE_LASTS_MS;
 // from an earlier session cannot wipe a newly authenticated session's cache.
 const AUTH_FRESH_MS = 10_000;
 let lastAuthedAt = 0;
+let sessionStartedAt = 0;
 let signOutEpoch = 0;
 let sessionEpoch = 0;
 let authCheck = null;
+
+function broadcastSessionEpoch() {
+  self.clients
+    ?.matchAll?.({ type: 'window', includeUncontrolled: true })
+    ?.then((list) => {
+      for (const client of list) client.postMessage?.({ type: 'session-epoch', epoch: sessionEpoch });
+    })
+    ?.catch?.(() => {});
+}
 
 // Marks a navigation that the browser must handle by itself. See openPage().
 // src/offline.ts removes it from the address bar.
@@ -100,9 +110,14 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('message', (event) => {
-  const { type, urls, script } = event.data || {};
+  const { type, urls, script, epoch, startedAt } = event.data || {};
   if (type === 'keep') event.waitUntil(keepLoaded(urls));
-  if (type === 'signed-out') event.waitUntil(forgetLibrary());
+  if (type === 'signed-out') {
+    if (typeof epoch === 'number' && epoch !== sessionEpoch) return;
+    if (typeof startedAt === 'number' && sessionStartedAt > 0 && startedAt < sessionStartedAt) return;
+    event.waitUntil(forgetLibrary());
+  }
+  if (type === 'sync-epoch') event.source?.postMessage?.({ type: 'session-epoch', epoch: sessionEpoch });
   if (type === 'take-over') event.waitUntil(takeOver(event.source, script));
 });
 
@@ -164,14 +179,23 @@ async function libraryAnswer(event) {
   });
   event.waitUntil(network.catch(() => {}));
   const response = await answerOf(network);
-  if (response) return response;
+  if (response) {
+    if (signOut !== signOutEpoch && response.status !== 401) return new Response(null, { status: 401 });
+    return response;
+  }
   if (signOut !== signOutEpoch) return new Response(null, { status: 401 });
   const copy = await saved(LIBRARY_CACHE, event.request);
   if (signOut !== signOutEpoch) return new Response(null, { status: 401 });
-  if (!copy) return network;
+  if (!copy) {
+    const late = await network;
+    return signOut !== signOutEpoch && late.status !== 401 ? new Response(null, { status: 401 }) : late;
+  }
   const page = await self.clients.get(event.clientId);
+  if (signOut !== signOutEpoch) return new Response(null, { status: 401 });
   page?.postMessage({ type: 'saved-copy' });
-  return copy;
+  const headers = new Headers(copy.headers);
+  headers.set('X-Folio-Offline', '1');
+  return new Response(copy.body, { status: copy.status, statusText: copy.statusText, headers });
 }
 
 /** Covers: the saved picture at once; private covers re-check sign-in first when stale. */
@@ -180,6 +204,9 @@ async function cover(event, url = new URL(event.request.url)) {
     const reqSignOut = signOutEpoch;
     const response = await ask(event.request.url);
     await keep(COVER_CACHE, event.request.url, response, reqSignOut);
+    if (url.pathname.startsWith('/data/covers/') && reqSignOut !== signOutEpoch && response.status !== 401) {
+      return new Response(null, { status: 401 });
+    }
     return response;
   };
   const signOut = signOutEpoch;
@@ -276,8 +303,13 @@ async function ask(request, init) {
     // Only non-cacheable authenticated JSON API responses prove a live server session
     // (immutable static assets may be served from browser HTTP cache after sign-out).
     if (pathname.startsWith('/api/') && pathname !== '/api/health' && contentTypeOf(response) === 'application/json') {
-      if (lastAuthedAt === 0) sessionEpoch += 1;
-      lastAuthedAt = Date.now();
+      const now = Date.now();
+      if (lastAuthedAt === 0) {
+        sessionEpoch += 1;
+        sessionStartedAt = now;
+        broadcastSessionEpoch();
+      }
+      lastAuthedAt = now;
     }
   }
   return response;
@@ -347,6 +379,8 @@ function forgetLibrary() {
   signOutEpoch += 1;
   sessionEpoch += 1;
   lastAuthedAt = 0;
+  sessionStartedAt = 0;
+  broadcastSessionEpoch();
   return Promise.all([caches.delete(LIBRARY_CACHE), caches.delete(COVER_CACHE)]);
 }
 

@@ -62,19 +62,84 @@ async function probe() {
 }
 
 let refreshTimer: number | undefined;
+
+export interface RequestToken {
+  id: number;
+  startedAt: number;
+  hadController: boolean;
+  workerEpoch: number | null;
+}
+
+let nextRequestId = 0;
+let authFloorId = 0;
+let knownWorkerEpoch: number | null = null;
+
+/** Captures request ordering and SW state before fetch() so a stale 401 cannot clear a newer session. */
+export function beginRequest(): RequestToken {
+  return {
+    id: ++nextRequestId,
+    startedAt: Date.now(),
+    hadController: Boolean(supported && navigator.serviceWorker.controller),
+    workerEpoch: knownWorkerEpoch
+  };
+}
+
 /**
  * Called by the API client after every request. The worker leaves most API
  * requests alone, so it learns from here what they revealed. `status` is 0 when
  * there was no answer.
  */
-export function noticeAnswer(url: string, method: string | undefined, status: number) {
+export function noticeAnswer(
+  url: string,
+  method: string | undefined,
+  status: number,
+  token?: RequestToken,
+  fromCache = false
+) {
   if (!supported) return;
+  let pathname = url;
+  let hasSearch = false;
+  try {
+    const parsed = new URL(url, window.location.origin);
+    pathname = parsed.pathname;
+    hasSearch = Boolean(parsed.search);
+  } catch {
+    const q = url.indexOf('?');
+    if (q >= 0) {
+      pathname = url.slice(0, q);
+      hasSearch = q < url.length - 1;
+    }
+  }
+  const upperMethod = (method || 'GET').toUpperCase();
+  const reqId = token?.id ?? ++nextRequestId;
+
   if (status === 0) void probe();
-  if (status === 401) navigator.serviceWorker.controller?.postMessage({ type: 'signed-out' });
+  if (!fromCache && status >= 200 && status < 300 && pathname.startsWith('/api/') && pathname !== '/api/health') {
+    if (reqId > authFloorId) authFloorId = reqId;
+  }
+  if (status === 401) {
+    // Requests intercepted by the worker (/api/books and /api/shelves GETs) already
+    // passed through the worker's own epoch-scoped 401 check in ask().
+    const handledByWorker =
+      Boolean(token?.hadController) &&
+      upperMethod === 'GET' &&
+      !hasSearch &&
+      (pathname === '/api/books' || pathname === '/api/shelves');
+    const staleOnPage = token ? token.id < authFloorId : false;
+    if (!handledByWorker && !staleOnPage) {
+      window.clearTimeout(refreshTimer);
+      const msg: { type: 'signed-out'; startedAt?: number; epoch?: number } = { type: 'signed-out' };
+      if (token) {
+        msg.startedAt = token.startedAt;
+        if (token.workerEpoch !== null) msg.epoch = token.workerEpoch;
+      }
+      navigator.serviceWorker.controller?.postMessage(msg);
+    }
+  }
 
   // A change to the library makes the saved copy out of date. Reading both lists
   // again, through the worker, renews it.
-  const changedLibrary = method && method !== 'GET' && status >= 200 && status < 300 && /^\/api\/(books|shelves)\b/.test(url);
+  const changedLibrary = method && method !== 'GET' && status >= 200 && status < 300 && /^\/api\/(books|shelves)\b/.test(pathname);
   if (changedLibrary && navigator.serviceWorker.controller) {
     window.clearTimeout(refreshTimer);
     refreshTimer = window.setTimeout(() => {
@@ -149,7 +214,15 @@ export function startOffline() {
 
   navigator.serviceWorker.addEventListener('message', (event) => {
     if (event.data?.type === 'saved-copy') setOffline(true);
+    if (event.data?.type === 'session-epoch' && typeof event.data.epoch === 'number') {
+      knownWorkerEpoch = event.data.epoch;
+    }
   });
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    knownWorkerEpoch = null;
+    navigator.serviceWorker.controller?.postMessage({ type: 'sync-epoch' });
+  });
+  navigator.serviceWorker.controller?.postMessage({ type: 'sync-epoch' });
   window.addEventListener('online', probe);
   window.addEventListener('offline', probe);
   // A phone keeps the app open in the background while its owner leaves the house.

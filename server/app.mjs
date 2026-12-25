@@ -1006,9 +1006,10 @@ export async function buildApp(options = {}) {
     }
 
     const nextSmtpHost = ('smtpHost' in patch ? patch.smtpHost : currentSettings.smtpHost).trim();
+    const nextSmtpPass = 'smtpPass' in patch ? patch.smtpPass : currentSettings.smtpPass;
     transaction(() => {
       setSettingsMap(patch);
-      if (clearSmtpEnv || !nextSmtpHost) {
+      if (clearSmtpEnv || (Boolean(nextSmtpPass) && !nextSmtpHost)) {
         db.prepare(
           "INSERT INTO settings (key, value) VALUES ('internal.smtpPassCleared', '1') ON CONFLICT(key) DO UPDATE SET value = '1'"
         ).run();

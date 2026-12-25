@@ -15,7 +15,7 @@ import type {
   TbrItem,
   WantedBook
 } from './types';
-import { noticeAnswer } from './offline';
+import { beginRequest, noticeAnswer } from './offline';
 
 /** A refusal from the server. `data` is its whole answer. */
 export class ApiError extends Error {
@@ -25,6 +25,7 @@ export class ApiError extends Error {
 }
 
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  const reqToken = beginRequest();
   let res: Response;
   try {
     res = await fetch(url, {
@@ -36,10 +37,10 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
       }
     });
   } catch {
-    noticeAnswer(url, init?.method, 0);
+    noticeAnswer(url, init?.method, 0, reqToken);
     throw new Error('Could not reach the Folio server. Check that it is running.');
   }
-  noticeAnswer(url, init?.method, res.status);
+  noticeAnswer(url, init?.method, res.status, reqToken, res.headers.get('x-folio-offline') === '1');
   const data = await res.json().catch(() => ({}));
   // The page is served from disk and is always the newest; a running server keeps the code it started with.
   if (res.status === 404 && data?.error === 'API route not found') {
