@@ -335,17 +335,15 @@ function seedIfEmpty() {
     }
   }
 
-  // cwaIngestDir is stored empty unless the user overrides it, so the folder
-  // always follows CWA_INGEST_DIR (see effectiveCwaIngestDir).
-  // SMTP_PASS is only seeded when bound to a configured SMTP_HOST.
-  const hasEnvSmtpHost = Boolean(String(process.env.SMTP_HOST || '').trim());
+  // Seed blank rows only; environment mail defaults are applied exclusively by
+  // runStartupMaintenance() so stored hosts and explicit clears are always respected.
   const defaultSettings = {
-    kindleEmail: process.env.KINDLE_EMAIL || '',
-    smtpHost: process.env.SMTP_HOST || '',
-    smtpPort: process.env.SMTP_PORT || '587',
-    smtpUser: hasEnvSmtpHost ? process.env.SMTP_USER || '' : '',
-    smtpPass: hasEnvSmtpHost ? process.env.SMTP_PASS || '' : '',
-    smtpFrom: hasEnvSmtpHost ? process.env.SMTP_FROM || '' : '',
+    kindleEmail: '',
+    smtpHost: '',
+    smtpPort: '587',
+    smtpUser: '',
+    smtpPass: '',
+    smtpFrom: '',
     cwaIngestDir: '',
     autoSendKindle: 'false'
   };
@@ -609,14 +607,18 @@ export function runStartupMaintenance() {
 
   // Mail settings left blank in the app pick up values provided through the
   // environment, also when those were added after the first start — but never
-  // restore SMTP_PASS without a matching non-empty SMTP_HOST or after an explicit clear.
+  // restore SMTP_PASS without a matching non-empty SMTP_HOST or after an explicit clear,
+  // and never bind an env SMTP_HOST onto an already-stored password.
   const stored = (key) => db.prepare('SELECT value FROM settings WHERE key = ?').get(key)?.value ?? '';
+  const ensureRow = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
+  for (const key of SETTING_KEYS) ensureRow.run(key, key === 'smtpPort' ? '587' : key === 'autoSendKindle' ? 'false' : '');
   const fillBlank = db.prepare("UPDATE settings SET value = ? WHERE key = ? AND value = ''");
-  const hostWasBlank = stored('smtpHost') === '';
+  const hostWasBlank = stored('smtpHost').trim() === '';
+  const storedPass = stored('smtpPass');
   const envHost = String(process.env.SMTP_HOST || '').trim().toLowerCase();
   const passExplicitlyCleared = stored('internal.smtpPassCleared') === '1';
   if (process.env.KINDLE_EMAIL) fillBlank.run(String(process.env.KINDLE_EMAIL), 'kindleEmail');
-  if (envHost && !passExplicitlyCleared) fillBlank.run(String(process.env.SMTP_HOST).trim(), 'smtpHost');
+  if (envHost && !passExplicitlyCleared && !storedPass) fillBlank.run(String(process.env.SMTP_HOST).trim(), 'smtpHost');
   const effectiveHost = stored('smtpHost').trim().toLowerCase();
   const sameEnvHost = Boolean(envHost) && effectiveHost === envHost;
   if (sameEnvHost) {
@@ -626,7 +628,7 @@ export function runStartupMaintenance() {
       fillBlank.run(String(process.env.SMTP_PASS), 'smtpPass');
     }
   }
-  if (hostWasBlank && envHost && !passExplicitlyCleared && /^\d+$/.test(process.env.SMTP_PORT || '')) {
+  if (hostWasBlank && sameEnvHost && !passExplicitlyCleared && /^\d+$/.test(process.env.SMTP_PORT || '')) {
     db.prepare("UPDATE settings SET value = ? WHERE key = 'smtpPort'").run(process.env.SMTP_PORT);
   }
 

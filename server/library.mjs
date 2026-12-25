@@ -80,24 +80,30 @@ function authorIsKnown(author) {
   return !AUTHOR_PLACEHOLDERS.has(words(author).join(' '));
 }
 
-/** Precomputes normalized words and O(1) lookup sets for an author name. */
+/** Precomputes normalized words, bitmask, and O(1) lookup sets for an author name. */
 export function compileAuthor(author) {
   const list = words(author);
   const set = new Set(list);
   const firstLetters = new Set();
   const initials = new Set();
+  let mask = 0;
   for (const w of list) {
-    firstLetters.add(w[0]);
+    const ch = w[0];
+    firstLetters.add(ch);
+    const code = ch.charCodeAt(0);
+    mask |= 1 << (code >= 97 && code <= 122 ? code - 97 : 26);
     if (w.length === 1) initials.add(w);
   }
-  return { words: list, exact: list.join(' '), set, firstLetters, initials };
+  const uniqueWords = [...set].sort((x, y) => y.length - x.length);
+  return { words: list, uniqueWords, exact: list.join(' '), set, firstLetters, initials, mask };
 }
 
 /** O(W) comparison of two compiled author names with the same semantics as sameAuthor(). */
 export function sameCompiledAuthor(a, b) {
   const [fewer, more] = a.words.length <= b.words.length ? [a, b] : [b, a];
   if (fewer.words.length === 0) return false;
-  for (const word of fewer.words) {
+  if ((fewer.mask & more.mask) !== fewer.mask) return false;
+  for (const word of fewer.uniqueWords) {
     if (more.set.has(word)) continue;
     if (word.length === 1 && more.firstLetters.has(word)) continue;
     if (more.initials.has(word[0])) continue;

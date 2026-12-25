@@ -8,8 +8,6 @@ import { compileAuthor, isbn13, sameCompiledAuthor, titleKeys } from './library.
 const MAX_CSV_ROWS = 5000;
 const MAX_CSV_COLS = 200;
 const MAX_CELL_CHARS = 65536;
-const MAX_PAIR_POSTING = 256;
-const MAX_LONG_POSTING = 64;
 const DEFAULT_IMPORT_COVER = '/covers/gatsby.jpg';
 
 /** RFC-4180 CSV parser handling quoted fields, doubled quotes, embedded newlines, and UTF-8 BOM. */
@@ -197,29 +195,19 @@ export function importBooksCsv(csvText, { shelfId } = {}) {
 
   const isbnSet = new Set();
   const byTitleKey = new Map();
-  const addToPosting = (map, token, entry, limit) => {
-    let list = map.get(token);
+  const pushMap = (map, k, v) => {
+    let list = map.get(k);
     if (!list) {
       list = [];
-      map.set(token, list);
+      map.set(k, list);
     }
-    if (list.length < limit) list.push(entry);
+    list.push(v);
   };
-  /** Sorted first-letter pairs (e.g. "j:w" for "Jane Walker" / "J. Walker" / "Jane W."). */
-  const letterPairs = (compiled) => {
-    const letters = [...compiled.firstLetters].sort();
-    const pairs = [];
-    if (letters.length === 1) {
-      pairs.push(`${letters[0]}:${letters[0]}`);
-      return pairs;
-    }
-    for (let i = 0; i < letters.length; i++) {
-      for (let j = i + 1; j < letters.length; j++) {
-        pairs.push(`${letters[i]}:${letters[j]}`);
-      }
-    }
-    return pairs;
-  };
+  // Exact zero-drop fuzzy author index (equivalent to sameAuthor() across all names, any length):
+  //   * Case A (existing is shorter/equal): each existing author picks one rarest anchor token so
+  //     querying Q's words, initials, and first letters is guaranteed to hit every matching E.
+  //   * Case B (query is shorter/equal): querying Q's single rarest token against full inverted
+  //     postings is guaranteed to hit every matching E while staying O(N*W) even on adversarial rows.
   const indexBook = ({ title, author, isbn }, compiled = compileAuthor(author)) => {
     const normIsbn = isbn13(isbn);
     if (normIsbn) isbnSet.add(normIsbn);
@@ -227,22 +215,56 @@ export function importBooksCsv(csvText, { shelfId } = {}) {
       if (!key) continue;
       let bucket = byTitleKey.get(key);
       if (!bucket) {
-        bucket = { exact: new Set(), byPair: new Map(), bySingle: new Map(), byFirst: new Map(), byWord: new Map() };
+        bucket = {
+          exact: new Set(),
+          anchorWord: new Map(),
+          anchorWordFirst: new Map(),
+          anchorInit: new Map(),
+          allByWord: new Map(),
+          allByInit: new Map(),
+          allByFirst: new Map()
+        };
         byTitleKey.set(key, bucket);
       }
       if (compiled.exact) bucket.exact.add(compiled.exact);
       if (compiled.words.length === 0) continue;
-      if (compiled.words.length <= 6) {
-        // Pair-of-initials index keeps "J. Walker" <-> "Jane W." and 100+ same-surname authors exact and fast.
-        for (const pair of letterPairs(compiled)) addToPosting(bucket.byPair, pair, compiled, MAX_PAIR_POSTING);
-        if (compiled.firstLetters.size === 1) {
-          addToPosting(bucket.bySingle, [...compiled.firstLetters][0], compiled, MAX_PAIR_POSTING);
+
+      // Pick the lowest-cost anchor token for Case A (prefer full words not sharing an initial with this author).
+      let anchor = '';
+      let anchorScore = Infinity;
+      for (const w of compiled.uniqueWords) {
+        if (w.length <= 1) continue;
+        const wordHits = bucket.anchorWord.get(w)?.length ?? 0;
+        const firstHits = bucket.anchorWordFirst.get(w[0])?.length ?? 0;
+        const initPenalty = compiled.initials.has(w[0]) ? 1_000_000 : 0;
+        const score = initPenalty + wordHits + firstHits;
+        if (score < anchorScore) {
+          anchorScore = score;
+          anchor = w;
         }
-        for (const letter of compiled.firstLetters) addToPosting(bucket.byFirst, letter, compiled, MAX_PAIR_POSTING);
       }
-      for (const word of compiled.set) {
-        if (word.length > 1) addToPosting(bucket.byWord, word, compiled, MAX_LONG_POSTING);
+      if (anchor) {
+        pushMap(bucket.anchorWord, anchor, compiled);
+        pushMap(bucket.anchorWordFirst, anchor[0], compiled);
+      } else {
+        let bestInit = compiled.uniqueWords[0];
+        let bestInitHits = Infinity;
+        for (const ch of compiled.initials) {
+          const hits = bucket.anchorInit.get(ch)?.length ?? 0;
+          if (hits < bestInitHits) {
+            bestInitHits = hits;
+            bestInit = ch;
+          }
+        }
+        pushMap(bucket.anchorInit, bestInit, compiled);
       }
+
+      // Full postings for Case B (rarest-token probe on query).
+      for (const w of compiled.uniqueWords) {
+        if (w.length > 1) pushMap(bucket.allByWord, w, compiled);
+      }
+      for (const ch of compiled.initials) pushMap(bucket.allByInit, ch, compiled);
+      for (const ch of compiled.firstLetters) pushMap(bucket.allByFirst, ch, compiled);
     }
   };
   for (const book of existing) indexBook(book);
@@ -257,31 +279,70 @@ export function importBooksCsv(csvText, { shelfId } = {}) {
       if (compiled.exact && bucket.exact.has(compiled.exact)) return true;
       if (compiled.words.length === 0) continue;
 
-      const checked = new Set();
-      const checkList = (list) => {
-        if (!list) return false;
-        for (const existingAuthor of list) {
-          if (checked.has(existingAuthor)) continue;
-          checked.add(existingAuthor);
-          if (sameCompiledAuthor(compiled, existingAuthor)) return true;
-        }
-        return false;
-      };
-
-      if (compiled.words.length <= 6) {
-        for (const pair of letterPairs(compiled)) {
-          if (checkList(bucket.byPair.get(pair))) return true;
-        }
-        // Any 1-initial or single-letter-signature name (e.g. "Walker" or "J. Jones") matches via first letter.
-        for (const letter of compiled.firstLetters) {
-          if (checkList(bucket.bySingle.get(letter))) return true;
-        }
-        if (compiled.firstLetters.size === 1) {
-          if (checkList(bucket.byFirst.get([...compiled.firstLetters][0]))) return true;
+      // Case A: any existing author E with E.words.length <= compiled.words.length.
+      for (const w of compiled.uniqueWords) {
+        if (w.length <= 1) continue;
+        const list = bucket.anchorWord.get(w);
+        if (list) {
+          for (const existingAuthor of list) {
+            if (sameCompiledAuthor(compiled, existingAuthor)) return true;
+          }
         }
       }
-      for (const word of compiled.set) {
-        if (word.length > 1 && checkList(bucket.byWord.get(word))) return true;
+      for (const init of compiled.initials) {
+        const list = bucket.anchorWordFirst.get(init);
+        if (list) {
+          for (const existingAuthor of list) {
+            if (sameCompiledAuthor(compiled, existingAuthor)) return true;
+          }
+        }
+      }
+      for (const ch of compiled.firstLetters) {
+        const list = bucket.anchorInit.get(ch);
+        if (list) {
+          for (const existingAuthor of list) {
+            if (sameCompiledAuthor(compiled, existingAuthor)) return true;
+          }
+        }
+      }
+
+      // Case B: any existing author E with compiled.words.length <= E.words.length
+      // (probe only the single rarest token of compiled — 100% exact).
+      let rarest = compiled.uniqueWords[0];
+      let rarestCount = Infinity;
+      for (const w of compiled.uniqueWords) {
+        const count =
+          w.length > 1
+            ? (bucket.allByWord.get(w)?.length ?? 0) + (bucket.allByInit.get(w[0])?.length ?? 0)
+            : (bucket.allByFirst.get(w)?.length ?? 0);
+        if (count < rarestCount) {
+          rarestCount = count;
+          rarest = w;
+          if (count === 0) break;
+        }
+      }
+      if (rarestCount > 0) {
+        if (rarest.length > 1) {
+          const byWord = bucket.allByWord.get(rarest);
+          if (byWord) {
+            for (const existingAuthor of byWord) {
+              if (sameCompiledAuthor(compiled, existingAuthor)) return true;
+            }
+          }
+          const byInit = bucket.allByInit.get(rarest[0]);
+          if (byInit) {
+            for (const existingAuthor of byInit) {
+              if (sameCompiledAuthor(compiled, existingAuthor)) return true;
+            }
+          }
+        } else {
+          const byFirst = bucket.allByFirst.get(rarest);
+          if (byFirst) {
+            for (const existingAuthor of byFirst) {
+              if (sameCompiledAuthor(compiled, existingAuthor)) return true;
+            }
+          }
+        }
       }
     }
     return false;

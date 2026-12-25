@@ -421,7 +421,7 @@ function* tokenize(source) {
       pos = find('-->', mark + 2) + 3;
     } else if (source.startsWith('<![CDATA[', mark)) {
       const end = find(']]>', mark + 9);
-      yield { type: 'text', text: source.slice(mark + 9, end) };
+      yield { type: 'text', text: source.slice(mark + 9, end), start: mark + 9, end, cdata: true };
       pos = end + 3;
     } else if (!doctypeSeen && /^<!doctype/i.test(source.slice(mark, mark + 9))) {
       doctypeSeen = true;
@@ -1036,6 +1036,7 @@ function scanDocumentStructure(source, collectFallback) {
   const headings = [];
   const paraChapters = [];
   const splitOffsets = [];
+  const cdataRanges = [];
   let hidden = '';
   let hiddenDepth = 0;
   let heading = null;
@@ -1068,6 +1069,7 @@ function scanDocumentStructure(source, collectFallback) {
       bodyStart = token.end;
       sample = '';
       splitOffsets.length = 0;
+      cdataRanges.length = 0;
       lastSplitOffset = -FALLBACK_OFFSET_STRIDE;
       continue;
     }
@@ -1086,9 +1088,10 @@ function scanDocumentStructure(source, collectFallback) {
           sample += ' ';
         }
       }
-      // Record tokenizer-verified offsets inside long visible text nodes so oversized single paragraphs
-      // split cleanly without ever cutting inside attributes, comments, or hidden markup.
+      // Record tokenizer-verified offsets inside long visible text or CDATA nodes so oversized single
+      // paragraphs split cleanly without ever cutting inside attributes, comments, or hidden markup.
       if (collectFallback && token.start !== undefined && token.end > token.start) {
+        let hadInteriorCdataSplit = false;
         let probe = Math.max(token.start, lastSplitOffset + FALLBACK_OFFSET_STRIDE);
         while (probe < token.end) {
           let cut = probe;
@@ -1100,26 +1103,34 @@ function scanDocumentStructure(source, collectFallback) {
               break;
             }
           }
-          // Avoid splitting an HTML entity (&...;) or a UTF-16 surrogate pair.
-          const ampFloor = Math.max(token.start, cut - 16);
-          for (let i = cut - 1; i >= ampFloor; i--) {
-            const ch = source.charCodeAt(i);
-            if (ch === 59) break; // ';'
-            if (ch === 38) { // '&'
-              cut = i;
-              break;
+          // Avoid splitting an HTML entity (&...;) in plain text or a UTF-16 surrogate pair.
+          if (!token.cdata) {
+            const ampFloor = Math.max(token.start, cut - 16);
+            for (let i = cut - 1; i >= ampFloor; i--) {
+              const ch = source.charCodeAt(i);
+              if (ch === 59) break; // ';'
+              if (ch === 38) { // '&'
+                cut = i;
+                break;
+              }
             }
           }
           if (cut > token.start && cut < token.end) {
             const prev = source.charCodeAt(cut - 1);
             if (prev >= 0xd800 && prev <= 0xdbff) cut = cut + 1 < token.end ? cut + 1 : cut - 1;
           }
+          // Never place a boundary right after "<![CDATA["; snap cleanly before it instead.
+          if (token.cdata && cut === token.start) {
+            cut = token.start - 9;
+          }
           if (cut > lastSplitOffset && cut > bodyStart && cut < source.length) {
             splitOffsets.push(cut);
             lastSplitOffset = cut;
+            if (token.cdata && cut > token.start && cut < token.end) hadInteriorCdataSplit = true;
           }
           probe = Math.max(probe + FALLBACK_OFFSET_STRIDE, lastSplitOffset + FALLBACK_OFFSET_STRIDE);
         }
+        if (hadInteriorCdataSplit) cdataRanges.push({ start: token.start, end: token.end });
       }
     } else if (token.type === 'open') {
       if (/^h[1-3]$/.test(token.name) && !token.selfClosing) {
@@ -1146,7 +1157,7 @@ function scanDocumentStructure(source, collectFallback) {
       }
     }
   }
-  return { headings, paraChapters, bodyStart, sample, splitOffsets };
+  return { headings, paraChapters, bodyStart, sample, splitOffsets, cdataRanges };
 }
 
 /** Splits a large single-file document by real chapter headings (or paragraph chunks if it exceeds the safety cap). */
@@ -1183,7 +1194,7 @@ async function splitLargeDocument(book, chapter, spineCount, budget) {
   };
 
   const collectFallback = source.length > MAX_CHAPTER_CHARS + 50_000;
-  const { headings, paraChapters, bodyStart, sample, splitOffsets } = scanDocumentStructure(source, collectFallback);
+  const { headings, paraChapters, bodyStart, sample, splitOffsets, cdataRanges } = scanDocumentStructure(source, collectFallback);
 
   const groupedHeadings = groupAdjacentHeadings(headings);
   for (const maxLevel of [1, 2, 3]) {
@@ -1225,10 +1236,15 @@ async function splitLargeDocument(book, chapter, spineCount, budget) {
       }
       const partNo = parts.length + 1;
       const label = chapter.title ? `${chapter.title} (${partNo})` : `Part ${partNo}`;
+      const slice = { entry: chapter.entry, from, to };
+      if (cdataRanges.length > 0) {
+        if (cdataRanges.some((r) => from > r.start && from < r.end)) slice.prefix = '<![CDATA[';
+        if (cdataRanges.some((r) => to > r.start && to < r.end)) slice.suffix = ']]>';
+      }
       parts.push({
         entry: chapter.entry,
         title: label,
-        slices: [{ entry: chapter.entry, from, to }],
+        slices: [slice],
         bytes: to - from
       });
       from = to;
@@ -1240,11 +1256,12 @@ async function splitLargeDocument(book, chapter, spineCount, budget) {
 
 /** Leading h1/h2 title from the first ~4.5 KB of body text in a slice, or '' if none. */
 async function openingHeading(book, slice, budget, cache) {
-  const key = `${slice.entry.name}:${slice.from ?? ''}:${slice.to ?? ''}`;
+  const key = `${slice.entry.name}:${slice.from ?? ''}:${slice.to ?? ''}:${slice.prefix ?? ''}:${slice.suffix ?? ''}`;
   if (cache?.has(key)) return cache.get(key);
   const source = await readCachedDocument(book, slice.entry, budget);
   if (!source) return '';
-  const piece = slice.from !== undefined || slice.to !== undefined ? source.slice(slice.from ?? 0, slice.to) : source;
+  let piece = slice.from !== undefined || slice.to !== undefined ? source.slice(slice.from ?? 0, slice.to) : source;
+  if (slice.prefix || slice.suffix) piece = `${slice.prefix || ''}${piece}${slice.suffix || ''}`;
   const headings = groupAdjacentHeadings(scanHeadings(piece, { maxBodyChars: 4500, maxLevel: 2 }));
   const found = headings[0]?.text ?? '';
   cache?.set(key, found);
@@ -1402,7 +1419,8 @@ async function readChapterContent(book, chapter) {
       source = await readDocument(book.archive, slice.entry);
       book.docs.set(slice.entry, source);
     }
-    const piece = slice.from !== undefined || slice.to !== undefined ? source.slice(slice.from ?? 0, slice.to) : source;
+    let piece = slice.from !== undefined || slice.to !== undefined ? source.slice(slice.from ?? 0, slice.to) : source;
+    if (slice.prefix || slice.suffix) piece = `${slice.prefix || ''}${piece}${slice.suffix || ''}`;
     const part = extractBlocks(piece);
     for (const block of part.blocks) {
       if (blocks.length >= MAX_CHAPTER_BLOCKS || (block.text && chars >= MAX_CHAPTER_CHARS)) {

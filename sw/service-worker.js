@@ -42,10 +42,14 @@ const wasSilent = () => Date.now() - lastSilence < SILENCE_LASTS_MS;
 
 // Recently confirmed sign-in, shared across cached /data/covers/* requests so
 // a shelf load triggers at most one coalesced HEAD check instead of N fetches.
-// authEpoch increments on every sign-out so in-flight responses cannot undo it.
+// signOutEpoch increments only on sign-out (forgetLibrary) so in-flight reads
+// or writes started before sign-out cannot leak cached private data or undo it.
+// sessionEpoch increments on both sign-out and fresh sign-in so a delayed 401
+// from an earlier session cannot wipe a newly authenticated session's cache.
 const AUTH_FRESH_MS = 10_000;
 let lastAuthedAt = 0;
-let authEpoch = 0;
+let signOutEpoch = 0;
+let sessionEpoch = 0;
 let authCheck = null;
 
 // Marks a navigation that the browser must handle by itself. See openPage().
@@ -153,15 +157,17 @@ async function openPage(event, url) {
 
 /** Books and shelves: network first, then the last good answer. */
 async function libraryAnswer(event) {
-  const epoch = authEpoch;
+  const signOut = signOutEpoch;
   const network = ask(event.request.url).then(async (response) => {
-    await keep(LIBRARY_CACHE, event.request.url, response, epoch);
+    await keep(LIBRARY_CACHE, event.request.url, response, signOut);
     return response;
   });
   event.waitUntil(network.catch(() => {}));
   const response = await answerOf(network);
   if (response) return response;
+  if (signOut !== signOutEpoch) return new Response(null, { status: 401 });
   const copy = await saved(LIBRARY_CACHE, event.request);
+  if (signOut !== signOutEpoch) return new Response(null, { status: 401 });
   if (!copy) return network;
   const page = await self.clients.get(event.clientId);
   page?.postMessage({ type: 'saved-copy' });
@@ -171,11 +177,12 @@ async function libraryAnswer(event) {
 /** Covers: the saved picture at once; private covers re-check sign-in first when stale. */
 async function cover(event, url = new URL(event.request.url)) {
   const refresh = async () => {
-    const epoch = authEpoch;
+    const reqSignOut = signOutEpoch;
     const response = await ask(event.request.url);
-    await keep(COVER_CACHE, event.request.url, response, epoch);
+    await keep(COVER_CACHE, event.request.url, response, reqSignOut);
     return response;
   };
+  const signOut = signOutEpoch;
   const copy = await saved(COVER_CACHE, event.request);
   if (!copy) return refresh();
   if (url.pathname.startsWith('/data/covers/')) {
@@ -183,6 +190,7 @@ async function cover(event, url = new URL(event.request.url)) {
       const auth = await verifySession();
       if (auth.state === 'unauthed') return auth.response.clone();
     }
+    if (signOut !== signOutEpoch) return new Response(null, { status: 401 });
     return copy;
   }
   if (!wasSilent()) event.waitUntil(refresh().catch(() => {}));
@@ -249,7 +257,8 @@ function pathnameOf(request) {
  * silence would look like an unreachable server, and bring out the saved copy.
  */
 async function ask(request, init) {
-  const epoch = authEpoch;
+  const signOut = signOutEpoch;
+  const session = sessionEpoch;
   let response;
   try {
     response = init ? await fetch(request, init) : await fetch(request);
@@ -259,12 +268,15 @@ async function ask(request, init) {
   }
   lastSilence = 0;
   if (response.status === 401) {
-    await forgetLibrary();
-  } else if (epoch === authEpoch && response.status >= 200 && response.status < 300 && !response.redirected && response.type === 'basic') {
+    // Only invalidate the session this request belonged to; a stale 401 from an
+    // earlier session must not wipe a newly authenticated session's cache.
+    if (session === sessionEpoch) await forgetLibrary();
+  } else if (signOut === signOutEpoch && response.status >= 200 && response.status < 300 && !response.redirected && response.type === 'basic') {
     const pathname = pathnameOf(request);
     // Only non-cacheable authenticated JSON API responses prove a live server session
     // (immutable static assets may be served from browser HTTP cache after sign-out).
     if (pathname.startsWith('/api/') && pathname !== '/api/health' && contentTypeOf(response) === 'application/json') {
+      if (lastAuthedAt === 0) sessionEpoch += 1;
       lastAuthedAt = Date.now();
     }
   }
@@ -273,12 +285,19 @@ async function ask(request, init) {
 
 /** Coalesced, abortable sign-in check shared by concurrent cached private cover requests. */
 function verifySession() {
-  if (authCheck) return authCheck;
+  if (authCheck && authCheck.signOut === signOutEpoch) return authCheck.promise;
+  const signOut = signOutEpoch;
+  const session = sessionEpoch;
   const controller = new AbortController();
   const network = ask('/api/shelves', { method: 'HEAD', cache: 'no-store', redirect: 'manual', signal: controller.signal });
   network.catch(() => {});
-  authCheck = answerOf(network)
+  const entry = { signOut, promise: null };
+  entry.promise = answerOf(network)
     .then(async (response) => {
+      if (signOut !== signOutEpoch) {
+        controller.abort();
+        return { state: 'unauthed', response: new Response(null, { status: 401 }) };
+      }
       if (!response) {
         controller.abort();
         return { state: 'offline', response: null };
@@ -292,17 +311,20 @@ function verifySession() {
         return { state: 'ok', response: null };
       }
       // Fail closed on 401, 403, 429 lockout, 5xx, auth-gateway redirects, or non-JSON responses.
-      lastAuthedAt = 0;
-      if (response.status === 401 || response.status === 403 || response.type === 'opaqueredirect' || response.redirected) {
-        await forgetLibrary();
+      if (session === sessionEpoch) {
+        lastAuthedAt = 0;
+        if (response.status === 401 || response.status === 403 || response.type === 'opaqueredirect' || response.redirected) {
+          await forgetLibrary();
+        }
       }
       const denied = response.status >= 400 && response.status < 600 ? response : new Response(null, { status: 401 });
       return { state: 'unauthed', response: denied };
     })
     .finally(() => {
-      authCheck = null;
+      if (authCheck === entry) authCheck = null;
     });
-  return authCheck;
+  authCheck = entry;
+  return entry.promise;
 }
 
 /** What the server said, or null when the request failed or stayed unanswered too long. */
@@ -322,7 +344,8 @@ function answerOf(network) {
  * the shelves, and the covers, which show what stands on them.
  */
 function forgetLibrary() {
-  authEpoch += 1;
+  signOutEpoch += 1;
+  sessionEpoch += 1;
   lastAuthedAt = 0;
   return Promise.all([caches.delete(LIBRARY_CACHE), caches.delete(COVER_CACHE)]);
 }
@@ -337,9 +360,9 @@ function isKeepable(response) {
   return response.status === 200 && response.type === 'basic' && !response.redirected;
 }
 
-async function keep(cacheName, url, response, epoch = authEpoch) {
+async function keep(cacheName, url, response, signOut = signOutEpoch) {
   if (!isKeepable(response)) return;
-  if (epoch !== authEpoch && (cacheName === LIBRARY_CACHE || cacheName === COVER_CACHE)) return;
+  if (signOut !== signOutEpoch && (cacheName === LIBRARY_CACHE || cacheName === COVER_CACHE)) return;
   const ct = contentTypeOf(response);
   // A gateway's own web page (or SVG wrapper) must never poison these caches.
   if (cacheName === LIBRARY_CACHE && ct !== 'application/json') return;
@@ -348,7 +371,7 @@ async function keep(cacheName, url, response, epoch = authEpoch) {
   const copy = response.clone();
   try {
     const cache = await caches.open(cacheName);
-    if (epoch !== authEpoch && (cacheName === LIBRARY_CACHE || cacheName === COVER_CACHE)) return;
+    if (signOut !== signOutEpoch && (cacheName === LIBRARY_CACHE || cacheName === COVER_CACHE)) return;
     await cache.put(url, copy);
     if (cacheName !== COVER_CACHE) return;
     // The oldest come first, and saving a cover again moves it to the end.
@@ -362,7 +385,7 @@ async function keep(cacheName, url, response, epoch = authEpoch) {
 /** Fetches again what a page loaded before this worker was looking after it. */
 async function keepLoaded(urls) {
   if (!Array.isArray(urls)) return;
-  const epoch = authEpoch;
+  const signOut = signOutEpoch;
   const safeUrls = urls.filter((href) => typeof href === 'string' && href.length > 0 && href.length <= 2000).slice(0, 200);
   await Promise.allSettled(
     safeUrls.map(async (href) => {
@@ -370,7 +393,7 @@ async function keepLoaded(urls) {
       const cacheName = url.origin === self.location.origin ? cacheFor(url) : null;
       if (!cacheName) return;
       if (cacheName !== LIBRARY_CACHE && ((await saved(SHELL_CACHE, href)) || (await saved(cacheName, href)))) return;
-      await keep(cacheName, href, await ask(href), epoch);
+      await keep(cacheName, href, await ask(href), signOut);
     })
   );
 }

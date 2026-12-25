@@ -1108,6 +1108,11 @@ describe('regression guards', () => {
         '',
         'restart maintenance must not restore SMTP_PASS after explicit clear of host and password'
       );
+      // Saving a password while host is blank must not let restart bind it to env SMTP_HOST.
+      await json('PUT', '/api/settings', { smtpHost: '', smtpPass: 'unbound-secret' });
+      runStartupMaintenance();
+      assert.equal(db.prepare("SELECT value FROM settings WHERE key = 'smtpHost'").get().value, '');
+      await json('PUT', '/api/settings', { smtpHost: '', smtpPass: '' });
     } finally {
       if (prevHost === undefined) delete process.env.SMTP_HOST;
       else process.env.SMTP_HOST = prevHost;

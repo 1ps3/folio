@@ -1005,13 +1005,14 @@ export async function buildApp(options = {}) {
       patch.cwaIngestDir = resolvedIngest === CWA_INGEST_DIR ? '' : resolvedIngest;
     }
 
+    const nextSmtpHost = ('smtpHost' in patch ? patch.smtpHost : currentSettings.smtpHost).trim();
     transaction(() => {
       setSettingsMap(patch);
-      if (clearSmtpEnv) {
+      if (clearSmtpEnv || !nextSmtpHost) {
         db.prepare(
           "INSERT INTO settings (key, value) VALUES ('internal.smtpPassCleared', '1') ON CONFLICT(key) DO UPDATE SET value = '1'"
         ).run();
-      } else if ('smtpPass' in patch && patch.smtpPass !== '') {
+      } else if ('smtpPass' in patch && patch.smtpPass !== '' && nextSmtpHost) {
         db.prepare("DELETE FROM settings WHERE key = 'internal.smtpPassCleared'").run();
       }
     });

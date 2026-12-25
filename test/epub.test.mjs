@@ -1049,6 +1049,20 @@ describe('parser regressions', () => {
       if (joined.includes('FINAL SENTINEL ENDING')) sawEnding = true;
     }
     assert.equal(sawEnding, true, 'ending text is preserved');
+
+    // Oversized visible CDATA paragraph also splits cleanly without losing the ending or leaking CDATA markers.
+    const cdataBody = `<p><![CDATA[${sentence.repeat(7500)}<b>literal tag</b> CDATA FINAL ENDING]]></p>`;
+    const cdataBytes = book({ pages: { 'cdata.xhtml': `<html><body>${cdataBody}</body></html>` } });
+    const cdataInfo = await withFile(cdataBytes, readEpubInfo);
+    assert.ok(cdataInfo.chapters.length > 2, 'oversized CDATA paragraph is split into multiple chapters');
+    const cdataLast = await withFile(cdataBytes, (f) => readEpubChapter(f, cdataInfo.chapters.length - 1));
+    assert.ok(cdataLast.blocks.some((b) => b.text.includes('<b>literal tag</b> CDATA FINAL ENDING')), 'CDATA ending and literal tags are preserved');
+    for (let i = 0; i < cdataInfo.chapters.length; i++) {
+      const ch = await withFile(cdataBytes, (f) => readEpubChapter(f, i));
+      const joined = ch.blocks.map((b) => b.text).join('\n');
+      assert.equal(joined.includes(']]>'), false, `chapter ${i} does not leak CDATA terminator`);
+      assert.equal(joined.includes('<![CDATA['), false, `chapter ${i} does not leak CDATA opener`);
+    }
   });
 
   test('stage 4 reuses cached opening headings across 80 duplicate spine references', async () => {
