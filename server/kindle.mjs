@@ -4,33 +4,56 @@ import net from 'node:net';
 import path from 'node:path';
 import nodemailer from 'nodemailer';
 import { CWA_INGEST_DIR, effectiveCwaIngestDir, getSettingsMap, resolveBookFile } from './db.mjs';
+import { validateServerDirPath } from './directories.mjs';
 import { UserError, errorMessage } from './errors.mjs';
 import { classifyAddress } from './net.mjs';
 
 /** Amazon rejects Send-to-Kindle email attachments above 50 MB. */
 const KINDLE_EMAIL_LIMIT_BYTES = 50 * 1024 * 1024;
 
+function clipUnicode(text, max) {
+  return String(text).slice(0, max).replace(/[\uD800-\uDBFF]$/, '').toWellFormed();
+}
+
 /** A file name that is safe on any filesystem and still readable, accents included. */
 export function safeFileBase(text) {
-  const clean = String(text ?? '')
-    .replace(/[^\p{L}\p{N}._ -]/gu, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/^\.+/, '')
-    .slice(0, 120)
-    .replace(/[. ]+$/, '');
+  const clean = clipUnicode(
+    String(text ?? '')
+      .toWellFormed()
+      .replace(/[^\p{L}\p{N}._ -]/gu, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^\.+/, ''),
+    120
+  ).replace(/[. ]+$/, '');
   if (!clean) return 'book';
   if (/^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(?:\s*\.|$)/i.test(clean)) {
-    return `_${clean}`.slice(0, 120).replace(/[. ]+$/, '');
+    return clipUnicode(`_${clean}`, 120).replace(/[. ]+$/, '');
   }
   return clean;
+}
+
+function validatedIngestDir(settings) {
+  const targetDir = effectiveCwaIngestDir(settings);
+  if (targetDir !== CWA_INGEST_DIR) {
+    validateServerDirPath(targetDir, 'cwa_ingest');
+    let realTarget;
+    try {
+      realTarget = fs.realpathSync(targetDir);
+    } catch {
+      throw new UserError(`Folio cannot write to the Calibre-Web-Automated folder ${targetDir}.`, 409);
+    }
+    validateServerDirPath(realTarget, 'cwa_ingest');
+    return realTarget;
+  }
+  return targetDir;
 }
 
 export function copyToCwaIngest(filePath, baseName) {
   if (!filePath || !fs.existsSync(filePath)) {
     throw new UserError('There is no EPUB on file for this book yet. Fetch one from Dig Next or upload one first.', 409);
   }
-  const targetDir = effectiveCwaIngestDir();
+  const targetDir = validatedIngestDir();
   if (targetDir === CWA_INGEST_DIR) {
     fs.mkdirSync(targetDir, { recursive: true });
   } else {
@@ -64,7 +87,7 @@ function isLoopbackAddress(address) {
   return false;
 }
 
-/** Resolves an SMTP host and rejects NEVER-reachable addresses (cloud metadata, link-local, etc.). */
+/** Resolves an SMTP host and rejects NEVER-reachable addresses while keeping dual-stack failover addresses. */
 async function resolveSmtpTarget(rawHost) {
   const host = String(rawHost || '').trim().replace(/^\[|\]$/g, '');
   if (!host) throw new UserError('Add a mail server (SMTP host) under Directories.', 400);
@@ -72,7 +95,7 @@ async function resolveSmtpTarget(rawHost) {
     if (classifyAddress(host) === 'blocked') {
       throw new UserError('Folio will not connect to that reserved address as a mail server.', 400);
     }
-    return { connectHost: host, servername: undefined, loopback: isLoopbackAddress(host) };
+    return { addresses: [host], servername: undefined, loopback: isLoopbackAddress(host) };
   }
   let addresses;
   try {
@@ -80,15 +103,27 @@ async function resolveSmtpTarget(rawHost) {
   } catch (err) {
     throw new UserError(mailProblem({ code: 'EDNS', message: errorMessage(err) }), 502);
   }
-  const allowed = addresses.filter((entry) => classifyAddress(entry.address) !== 'blocked');
+  const allowed = [];
+  for (const entry of addresses) {
+    if (classifyAddress(entry.address) !== 'blocked' && !allowed.includes(entry.address)) {
+      allowed.push(entry.address);
+    }
+  }
   if (allowed.length === 0) {
     throw new UserError('Folio will not connect to that reserved address as a mail server.', 400);
   }
   return {
-    connectHost: allowed[0].address,
+    addresses: allowed.slice(0, 4),
     servername: host,
-    loopback: isLoopbackAddress(host) || allowed.every((entry) => isLoopbackAddress(entry.address))
+    loopback: isLoopbackAddress(host) || allowed.every((addr) => isLoopbackAddress(addr))
   };
+}
+
+const CONNECT_RETRY_CODES = new Set(['ECONNECTION', 'ETIMEDOUT', 'ESOCKET', 'ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH']);
+
+function isConnectionStageFailure(err) {
+  if (!err || typeof err.responseCode === 'number') return false;
+  return CONNECT_RETRY_CODES.has(err.code) || CONNECT_RETRY_CODES.has(err.errno);
 }
 
 /** A mail server's refusal in words that say what to do about it, without echoing arbitrary service banners. */
@@ -118,7 +153,7 @@ function mailProblem(err) {
   return `The mail server did not accept the delivery${code}.`;
 }
 
-/** Emails one attachment to the Kindle address. */
+/** Emails one attachment to the Kindle address, failing over across vetted dual-stack addresses on connection errors. */
 async function mailToKindle(settings, { subject, text, attachment }) {
   const from = settings.smtpFrom || settings.smtpUser;
   if (!from) {
@@ -129,25 +164,32 @@ async function mailToKindle(settings, { subject, text, attachment }) {
   const target = await resolveSmtpTarget(settings.smtpHost);
   // Prevent STARTTLS downgrade when authenticating or using Submission port 587 to a non-loopback host.
   const requireTLS = !secure && !target.loopback && (port === 587 || Boolean(settings.smtpUser || settings.smtpPass));
-  const transporter = nodemailer.createTransport({
-    host: target.connectHost,
-    servername: target.servername,
-    port,
-    secure,
-    requireTLS,
-    auth: settings.smtpUser ? { user: settings.smtpUser, pass: settings.smtpPass || '' } : undefined,
-    connectionTimeout: 15000,
-    greetingTimeout: 15000,
-    socketTimeout: 60000
-  });
-  try {
-    await transporter.sendMail({ from, to: settings.kindleEmail, subject, text, attachments: [attachment] });
-  } catch (err) {
-    throw new UserError(mailProblem(err), 502);
-  } finally {
-    transporter.close();
+
+  let lastErr;
+  for (let i = 0; i < target.addresses.length; i++) {
+    const transporter = nodemailer.createTransport({
+      host: target.addresses[i],
+      servername: target.servername,
+      port,
+      secure,
+      requireTLS,
+      auth: settings.smtpUser ? { user: settings.smtpUser, pass: settings.smtpPass || '' } : undefined,
+      connectionTimeout: 15000,
+      greetingTimeout: 15000,
+      socketTimeout: 60000
+    });
+    try {
+      await transporter.sendMail({ from, to: settings.kindleEmail, subject, text, attachments: [attachment] });
+      return from;
+    } catch (err) {
+      lastErr = err;
+      if (i + 1 < target.addresses.length && isConnectionStageFailure(err)) continue;
+      break;
+    } finally {
+      transporter.close();
+    }
   }
-  return from;
+  throw new UserError(mailProblem(lastErr), 502);
 }
 
 function notSetUp(settings) {
@@ -176,7 +218,7 @@ export async function sendKindleTest() {
   }
   if (!usesCwa(settings)) throw notSetUp(settings);
 
-  const dir = effectiveCwaIngestDir(settings);
+  const dir = validatedIngestDir(settings);
   try {
     if (!fs.statSync(dir).isDirectory()) throw new Error('not a directory');
     fs.accessSync(dir, fs.constants.W_OK);

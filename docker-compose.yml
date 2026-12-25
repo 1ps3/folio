@@ -29,6 +29,8 @@ services:
       - FOLIO_ALLOWED_ORIGINS=${FOLIO_ALLOWED_ORIGINS:-}
       # Behind a reverse proxy: the address it connects from (e.g. 172.16.0.0/12 for Docker's own networks)
       - FOLIO_TRUST_PROXY=${FOLIO_TRUST_PROXY:-}
+      # Optional colon-separated allowlist of container paths for local_folder / cwaIngestDir (e.g. /watch:/cwa-ingest)
+      - FOLIO_ALLOWED_PATHS=${FOLIO_ALLOWED_PATHS:-}
       # false = start with one empty shelf instead of the sample library (first start only)
       - FOLIO_SEED_DEMO=${FOLIO_SEED_DEMO:-true}
       - KINDLE_EMAIL=${KINDLE_EMAIL:-}
@@ -46,6 +48,7 @@ services:
       - ./data:/data
       - ./data/cwa-ingest:/cwa-ingest
       - ./data/watch:/watch:ro
+      - ./data/watch:/data/watch:ro
 
   # ── Default Companion: Calibre-Web-Automated (EPUB Fixer + Kindle Delivery + OPDS) ──
   calibre-web-automated:

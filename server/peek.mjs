@@ -68,13 +68,13 @@ async function lookOnline(item) {
   }
   activeRemotePeeks += 1;
   try {
-    const deadline = Date.now() + TIMEOUT_MS;
+    const budget = { fetched: 0, requests: 0, deadline: Date.now() + TIMEOUT_MS };
     const options = fetchOptionsFor(item);
-    let file = await openRemote(item.downloadUrl, options, deadline);
+    let file = await openRemote(item.downloadUrl, options, budget);
     if (isPage(file.head)) {
       // The same short "your download has started" page that the fetch queue follows.
       const next = findInterstitialTarget(file.head.subarray(0, MAX_INTERSTITIAL_BYTES).toString('utf8'), file.url);
-      if (next) file = await openRemote(next, options, deadline);
+      if (next) file = await openRemote(next, options, budget);
     }
     if (file.head.subarray(0, 5).toString('latin1') === '%PDF-') throw noPdf();
     if (isPage(file.head)) throw new UserError('This source shows a web page in place of the book, so there is nothing to look into.', 502);
@@ -88,14 +88,12 @@ const isPage = (head) => /^\uFEFF?\s*<(!doctype|html|\?xml)/i.test(head.toString
 
 /** A file on another server, read a part at a time through the few methods the EPUB reader uses of a file handle. */
 class RemoteFile {
-  constructor({ url, options, size, head, deadline }) {
+  constructor({ url, options, size, head, budget }) {
     this.url = url;
     this.options = options;
     this.size = size;
     this.head = head;
-    this.deadline = deadline;
-    this.fetched = head.length;
-    this.requests = 1;
+    this.budget = budget;
     this.parts = [{ start: 0, data: head }];
   }
 
@@ -112,20 +110,13 @@ class RemoteFile {
   }
 
   async fetchRange(start, end) {
-    if (++this.requests > MAX_REQUESTS) {
-      throw new UserError('The source required too many small requests to look inside this book.', 502);
-    }
-    const remainingBytes = MAX_FETCHED - this.fetched;
-    if (remainingBytes <= 0) throw tooBig();
-    const answer = await request(this.url, this.options, start, end, remainingBytes, this.deadline);
+    const answer = await request(this.url, this.options, start, end, this.budget);
     if (answer.size !== this.size || answer.body.length === 0) {
       throw new UserError('The source stopped sending this book halfway.', 502);
     }
     if (answer.partial && answer.start + answer.body.length < this.size && answer.body.length < MIN_PART_BYTES) {
       throw new UserError('The source sent parts that are too small to read.', 502);
     }
-    if (this.fetched + answer.body.length > MAX_FETCHED) throw tooBig();
-    this.fetched += answer.body.length;
     const part = { start: answer.start, data: answer.body };
     this.parts.push(part);
     return { answer, part };
@@ -134,7 +125,7 @@ class RemoteFile {
   async fetchPart(position, length) {
     const start = Math.floor(position / PART) * PART;
     const end = Math.min(this.size, Math.ceil((position + length) / PART) * PART);
-    if (this.fetched + end - start > MAX_FETCHED) throw tooBig();
+    if (this.budget.fetched + end - start > MAX_FETCHED) throw tooBig();
 
     let { answer, part } = await this.fetchRange(start, end);
     if (answer.start > position) {
@@ -143,7 +134,7 @@ class RemoteFile {
 
     if (answer.start + answer.body.length <= position) {
       const followEnd = Math.min(this.size, position + Math.max(length, PART));
-      if (this.fetched + followEnd - position > MAX_FETCHED) throw tooBig();
+      if (this.budget.fetched + followEnd - position > MAX_FETCHED) throw tooBig();
       ({ answer, part } = await this.fetchRange(position, followEnd));
       if (answer.start > position || answer.start + answer.body.length <= position) {
         throw new UserError('The source stopped sending this book halfway.', 502);
@@ -157,8 +148,8 @@ class RemoteFile {
 
 const tooBig = () => new UserError('This file is too large to look into before fetching it.', 502);
 
-async function openRemote(url, options, deadline) {
-  const answer = await request(url, options, 0, FIRST_PART, MAX_FETCHED, deadline);
+async function openRemote(url, options, budget) {
+  const answer = await request(url, options, 0, FIRST_PART, budget);
   if (answer.start !== 0 || answer.body.length === 0) {
     throw new UserError('The source sent a part of this book that Folio cannot place.', 502);
   }
@@ -166,15 +157,20 @@ async function openRemote(url, options, deadline) {
     throw new UserError('The source sent parts that are too small to read.', 502);
   }
   // Later parts come from where the first one was found, without the detour.
-  return new RemoteFile({ url: answer.url, options, size: answer.size, head: answer.body, deadline });
+  return new RemoteFile({ url: answer.url, options, size: answer.size, head: answer.body, budget });
 }
 
 /**
  * Bytes start to end (not included) of a file. A server that does not hand out
  * parts sends all of it, which then answers every later question as well.
  */
-async function request(url, options, start, end, maxBytes, deadline) {
-  const remainingMs = deadline - Date.now();
+async function request(url, options, start, end, budget) {
+  if (++budget.requests > MAX_REQUESTS) {
+    throw new UserError('The source required too many small requests to look inside this book.', 502);
+  }
+  const remainingBytes = MAX_FETCHED - budget.fetched;
+  if (remainingBytes <= 0) throw tooBig();
+  const remainingMs = budget.deadline - Date.now();
   if (remainingMs <= 0) {
     throw new UserError('The source took too long to send this book.', 502);
   }
@@ -184,7 +180,7 @@ async function request(url, options, start, end, maxBytes, deadline) {
       ...options,
       timeoutMs: remainingMs,
       headers: { Range: `bytes=${start}-${end - 1}`, 'Accept-Encoding': 'identity' },
-      maxBytes: Math.max(1, maxBytes)
+      maxBytes: Math.max(1, remainingBytes)
     });
   } catch (err) {
     const reason = errorMessage(err);
@@ -195,6 +191,8 @@ async function request(url, options, start, end, maxBytes, deadline) {
     throw new UserError(`The source did not send this book: ${reason}`, 502);
   }
   const { status, headers, body } = answer;
+  if (budget.fetched + body.length > MAX_FETCHED) throw tooBig();
+  budget.fetched += body.length;
   if (status !== 206) return { start: 0, size: body.length, body, url: answer.url, partial: false };
   const range = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(String(headers['content-range'] || '').trim());
   if (!range) throw new UserError('The source sent a part of this book that Folio cannot place.', 502);

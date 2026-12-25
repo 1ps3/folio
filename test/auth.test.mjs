@@ -159,13 +159,19 @@ describe('with FOLIO_PASSWORD set', () => {
     }
   });
 
-  test('the health check and the home-screen files stay reachable without leaking library counts', async () => {
+  test('the health check and the home-screen files stay reachable without leaking library counts or bypassing lockout', async () => {
     const health = await app.inject({ method: 'GET', url: '/api/health' });
     assert.equal(health.statusCode, 200);
     assert.deepEqual(health.json(), { ok: true }, 'unauthenticated health omits library metadata');
-    const authedHealth = await app.inject({ method: 'GET', url: '/api/health', headers: good });
-    assert.equal(authedHealth.statusCode, 200);
-    assert.equal(typeof authedHealth.json().books, 'number');
+    // Basic credentials are deliberately NOT evaluated on public /api/health so it cannot bypass lockout.
+    const basicHealth = await app.inject({ method: 'GET', url: '/api/health', headers: good });
+    assert.equal(basicHealth.statusCode, 200);
+    assert.deepEqual(basicHealth.json(), { ok: true });
+    // An already-signed session cookie still receives full counts.
+    const cookie = cookieOf(await app.inject({ method: 'GET', url: '/', headers: good }));
+    const sessionHealth = await app.inject({ method: 'GET', url: '/api/health', headers: { cookie } });
+    assert.equal(sessionHealth.statusCode, 200);
+    assert.equal(typeof sessionHealth.json().books, 'number');
     assert.equal((await app.inject({ method: 'GET', url: '/manifest.webmanifest' })).statusCode, 200);
     assert.equal((await app.inject({ method: 'GET', url: '/icon.svg' })).statusCode, 200);
     assert.equal((await app.inject({ method: 'GET', url: '/api/health?x=1' })).statusCode, 200);
@@ -309,6 +315,23 @@ describe('with FOLIO_PASSWORD set', () => {
       headers: { ...good, 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'no-cors' }
     });
     assert.equal(crossSearch.statusCode, 403);
+    const crossHeadSearch = await app.inject({
+      method: 'HEAD',
+      url: '/api/search?q=test',
+      headers: { ...good, 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'no-cors' }
+    });
+    assert.equal(crossHeadSearch.statusCode, 403);
+
+    // Authenticated private covers are never stored in browser HTTP cache.
+    const coverPath = path.join(dataDir, 'covers', 'auth-private.jpg');
+    fs.writeFileSync(coverPath, Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(400, 1)]));
+    try {
+      const cov = await app.inject({ method: 'GET', url: '/data/covers/auth-private.jpg', headers: good });
+      assert.equal(cov.statusCode, 200);
+      assert.equal(cov.headers['cache-control'], 'private, no-store');
+    } finally {
+      fs.rmSync(coverPath, { force: true });
+    }
   });
 
   test('IPv6 lockout groups addresses by /64 prefix', async () => {

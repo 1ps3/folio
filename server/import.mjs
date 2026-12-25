@@ -8,7 +8,7 @@ import { compileAuthor, isbn13, sameCompiledAuthor, titleKeys } from './library.
 const MAX_CSV_ROWS = 5000;
 const MAX_CSV_COLS = 200;
 const MAX_CELL_CHARS = 65536;
-const MAX_FUZZY_PER_TITLE = 64;
+const MAX_POSTING_LIST = 64;
 const DEFAULT_IMPORT_COVER = '/covers/gatsby.jpg';
 
 /** RFC-4180 CSV parser handling quoted fields, doubled quotes, embedded newlines, and UTF-8 BOM. */
@@ -18,6 +18,7 @@ export function parseCsv(source) {
   let row = [];
   let field = '';
   let inQuotes = false;
+  let atFieldStart = true;
   let skipCol = false;
 
   for (let i = 0; i < text.length; i++) {
@@ -33,24 +34,29 @@ export function parseCsv(source) {
       } else if (!skipCol && field.length < MAX_CELL_CHARS) {
         field += ch;
       }
-    } else if (ch === '"' && field === '' && !skipCol) {
+    } else if (ch === '"' && atFieldStart) {
+      // Keep tracking CSV quotes even in ignored excess columns so embedded newlines never split rows.
       inQuotes = true;
+      atFieldStart = false;
     } else if (ch === ',') {
       if (!skipCol) {
         row.push(field);
         if (row.length >= MAX_CSV_COLS) skipCol = true;
       }
       field = '';
+      atFieldStart = true;
     } else if (ch === '\r' || ch === '\n') {
       if (ch === '\r' && text[i + 1] === '\n') i++;
       if (!skipCol) row.push(field);
       field = '';
       skipCol = false;
+      atFieldStart = true;
       if (row.some((cell) => cell.trim() !== '')) rows.push(row);
       row = [];
       if (rows.length > MAX_CSV_ROWS + 1) break;
-    } else if (!skipCol && field.length < MAX_CELL_CHARS) {
-      field += ch;
+    } else {
+      atFieldStart = false;
+      if (!skipCol && field.length < MAX_CELL_CHARS) field += ch;
     }
   }
   if (field !== '' || row.length > 0) {
@@ -190,6 +196,14 @@ export function importBooksCsv(csvText, { shelfId } = {}) {
 
   const isbnSet = new Set();
   const byTitleKey = new Map();
+  const addToPosting = (map, token, entry) => {
+    let list = map.get(token);
+    if (!list) {
+      list = [];
+      map.set(token, list);
+    }
+    if (list.length < MAX_POSTING_LIST) list.push(entry);
+  };
   const indexBook = ({ title, author, isbn }, compiled = compileAuthor(author)) => {
     const normIsbn = isbn13(isbn);
     if (normIsbn) isbnSet.add(normIsbn);
@@ -197,12 +211,23 @@ export function importBooksCsv(csvText, { shelfId } = {}) {
       if (!key) continue;
       let bucket = byTitleKey.get(key);
       if (!bucket) {
-        bucket = { exact: new Set(), fuzzy: [] };
+        bucket = { exact: new Set(), byWord: new Map(), byInitial: new Map(), allInitials: [] };
         byTitleKey.set(key, bucket);
       }
       if (compiled.exact) bucket.exact.add(compiled.exact);
-      if (compiled.words.length > 0 && bucket.fuzzy.length < MAX_FUZZY_PER_TITLE) {
-        bucket.fuzzy.push(compiled);
+      if (compiled.words.length === 0) continue;
+      let hasFullWord = false;
+      for (const word of compiled.set) {
+        if (word.length > 1) {
+          hasFullWord = true;
+          addToPosting(bucket.byWord, word, compiled);
+        }
+      }
+      for (const letter of compiled.firstLetters) {
+        addToPosting(bucket.byInitial, letter, compiled);
+      }
+      if (!hasFullWord && bucket.allInitials.length < MAX_POSTING_LIST) {
+        bucket.allInitials.push(compiled);
       }
     }
   };
@@ -216,8 +241,32 @@ export function importBooksCsv(csvText, { shelfId } = {}) {
       const bucket = byTitleKey.get(key);
       if (!bucket) continue;
       if (compiled.exact && bucket.exact.has(compiled.exact)) return true;
-      if (compiled.words.length > 0 && bucket.fuzzy.some((existingAuthor) => sameCompiledAuthor(compiled, existingAuthor))) {
-        return true;
+      if (compiled.words.length === 0) continue;
+
+      const checked = new Set();
+      const checkList = (list) => {
+        if (!list) return false;
+        for (const existingAuthor of list) {
+          if (checked.has(existingAuthor)) continue;
+          checked.add(existingAuthor);
+          if (sameCompiledAuthor(compiled, existingAuthor)) return true;
+        }
+        return false;
+      };
+
+      // Check full-word inverted postings first (keeps distinct surnames O(1) even past 64+ authors).
+      let hasFullWord = false;
+      for (const word of compiled.set) {
+        if (word.length > 1) {
+          hasFullWord = true;
+          if (checkList(bucket.byWord.get(word))) return true;
+        }
+      }
+      if (checkList(bucket.allInitials)) return true;
+      if (!hasFullWord) {
+        for (const letter of compiled.firstLetters) {
+          if (checkList(bucket.byInitial.get(letter))) return true;
+        }
       }
     }
     return false;

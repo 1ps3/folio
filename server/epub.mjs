@@ -1114,6 +1114,49 @@ function scanDocumentStructure(source, collectFallback) {
   return { headings, paraChapters, bodyStart, sample, splitOffsets };
 }
 
+/** Finds a safe split offset near target outside HTML tags and UTF-16 surrogate pairs. */
+function safeTextCut(source, from, target) {
+  let pos = Math.min(source.length, Math.max(from + 1, target));
+  // Check whether pos sits inside an open <...> tag by scanning back for the nearest '<' or '>'.
+  const tagScanStart = Math.max(from, pos - 4096);
+  let insideTag = false;
+  let tagOpen = -1;
+  for (let i = pos - 1; i >= tagScanStart; i--) {
+    const ch = source.charCodeAt(i);
+    if (ch === 62) break; // '>'
+    if (ch === 60) {
+      insideTag = true;
+      tagOpen = i;
+      break;
+    }
+  }
+  if (insideTag) {
+    if (tagOpen > from) {
+      pos = tagOpen;
+    } else {
+      const close = source.indexOf('>', pos);
+      pos = close >= 0 && close + 1 < source.length ? close + 1 : source.length;
+    }
+  } else {
+    // Prefer a whitespace break inside the current text node so words are not split in half.
+    const wsFloor = Math.max(from + 1, pos - 2048);
+    for (let i = pos; i > wsFloor; i--) {
+      const ch = source.charCodeAt(i - 1);
+      if (ch === 62 || ch === 60) break; // don't cross into a tag
+      if (ch === 32 || ch === 10 || ch === 9 || ch === 13) {
+        pos = i;
+        break;
+      }
+    }
+  }
+  // Never split a UTF-16 surrogate pair.
+  if (pos > from && pos < source.length) {
+    const prev = source.charCodeAt(pos - 1);
+    if (prev >= 0xd800 && prev <= 0xdbff) pos = pos + 1 <= source.length ? pos + 1 : pos - 1;
+  }
+  return pos > from ? pos : source.length;
+}
+
 /** Splits a large single-file document by real chapter headings (or paragraph chunks if it exceeds the safety cap). */
 async function splitLargeDocument(book, chapter, spineCount, budget) {
   const minForHeadings = spineCount <= 3 ? 16 * 1024 : 32 * 1024;
@@ -1172,19 +1215,23 @@ async function splitLargeDocument(book, chapter, spineCount, budget) {
   }
 
   // Fallback for huge heading-less walls of real prose that would otherwise be truncated at MAX_CHAPTER_CHARS.
-  if (collectFallback && splitOffsets.length > 0 && PROSE_SAMPLE.test(sample)) {
+  if (collectFallback && PROSE_SAMPLE.test(sample)) {
     const maxParts = Math.min(300, Math.max(2, MAX_CHAPTERS - spineCount + 1));
     const chunkSize = Math.max(28_000, Math.ceil((source.length - bodyStart) / maxParts));
+    const maxTagSpan = Math.min(MAX_CHAPTER_CHARS - 20_000, Math.floor(chunkSize * 1.5));
     const parts = [];
     let from = bodyStart;
     let idx = 0;
     while (from < source.length) {
       let to = source.length;
-      if (parts.length < maxParts - 1) {
+      if (parts.length < maxParts - 1 && source.length - from > chunkSize) {
         const target = from + chunkSize;
         while (idx < splitOffsets.length && splitOffsets[idx] < target) idx++;
-        if (idx < splitOffsets.length && splitOffsets[idx] > from && splitOffsets[idx] < source.length) {
+        if (idx < splitOffsets.length && splitOffsets[idx] > from && splitOffsets[idx] - from <= maxTagSpan) {
           to = splitOffsets[idx];
+        } else {
+          // Single ultra-long paragraph without intermediate tags: cut safely inside text content.
+          to = safeTextCut(source, from, target);
         }
       }
       const partNo = parts.length + 1;
@@ -1344,7 +1391,7 @@ async function normalizeChapters(book, tocByEntry) {
   if (chapters.length <= 80) {
     for (const ch of chapters) {
       if (ch.title || ch.slices.length === 0) continue;
-      const head = await openingHeading(book, ch.slices[0], budget);
+      const head = await openingHeading(book, ch.slices[0], budget, headingCache);
       if (head) ch.title = head;
     }
   }

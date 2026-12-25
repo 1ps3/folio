@@ -167,7 +167,7 @@ function dispositionHeader(fileName, disposition = 'attachment') {
     .replace(/["\\]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
-  const safeName = `${baseName.replace(/[\r\n\0]/g, '') || 'book'}${ext}`;
+  const safeName = `${baseName.replace(/[\r\n\0]/g, '').replace(/[\uD800-\uDBFF]$/, '').toWellFormed() || 'book'}${ext}`;
   const encoded = encodeURIComponent(safeName).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
   return `${disposition}; filename="${asciiBase || 'book'}${ext}"; filename*=UTF-8''${encoded}`;
 }
@@ -245,7 +245,7 @@ export async function buildApp(options = {}) {
   // With a proxy named, `req.ip` is the visitor's own address as that proxy
   // reports it. The sign-in lockout counts by it (auth.mjs).
   const app = Fastify({ logger: logLevel === 'silent' ? false : { level: logLevel }, trustProxy });
-  const { authEnabled, isAuthenticated } = registerSecurity(app, {
+  const { authEnabled, hasSignedSession } = registerSecurity(app, {
     username: auth.username || 'folio',
     password: auth.password || '',
     sessionSecret: auth.password ? internalSecret('session') : '',
@@ -284,7 +284,9 @@ export async function buildApp(options = {}) {
       }
     },
     setHeaders(reply) {
-      reply.header('Cache-Control', 'private, max-age=86400');
+      // With sign-in enabled, keep private covers out of the browser's HTTP cache so
+      // SW forgetLibrary() completely removes them on sign-out.
+      reply.header('Cache-Control', authEnabled ? 'private, no-store' : 'private, max-age=86400');
     }
   });
 
@@ -324,7 +326,7 @@ export async function buildApp(options = {}) {
 
   // ── Health ──
   app.get('/api/health', async (req) => {
-    if (app.authEnabled && !isAuthenticated(req)) return { ok: true };
+    if (app.authEnabled && !hasSignedSession(req)) return { ok: true };
     const settings = getSettingsMap();
     return {
       ok: true,
@@ -911,7 +913,7 @@ export async function buildApp(options = {}) {
   app.get('/api/search/cover', async (req, reply) => {
     const image = await fetchOfferedCover(typeof req.query?.url === 'string' ? req.query.url : '');
     reply.header('Content-Type', image.type);
-    reply.header('Cache-Control', 'private, max-age=86400');
+    reply.header('Cache-Control', authEnabled ? 'private, no-store' : 'private, max-age=86400');
     return reply.send(image.body);
   });
 
@@ -979,8 +981,12 @@ export async function buildApp(options = {}) {
         throw new UserError('That address is reserved and cannot be used as an SMTP host.', 400);
       }
     }
-    // Changing the SMTP server clears the stored password unless a fresh one was supplied,
-    // preventing masked credentials from being redirected to a different host.
+    const clearSmtpEnv =
+      ('smtpHost' in patch &&
+        currentSettings.smtpHost &&
+        patch.smtpHost.toLowerCase() !== currentSettings.smtpHost.toLowerCase() &&
+        !('smtpPass' in patch)) ||
+      ('smtpPass' in patch && patch.smtpPass === '');
     if (
       'smtpHost' in patch &&
       currentSettings.smtpHost &&
@@ -1005,7 +1011,16 @@ export async function buildApp(options = {}) {
       patch.cwaIngestDir = resolvedIngest === CWA_INGEST_DIR ? '' : resolvedIngest;
     }
 
-    setSettingsMap(patch);
+    transaction(() => {
+      setSettingsMap(patch);
+      if (clearSmtpEnv) {
+        db.prepare(
+          "INSERT INTO settings (key, value) VALUES ('internal.smtpPassCleared', '1') ON CONFLICT(key) DO UPDATE SET value = '1'"
+        ).run();
+      } else if ('smtpPass' in patch && patch.smtpPass !== '') {
+        db.prepare("DELETE FROM settings WHERE key = 'internal.smtpPassCleared'").run();
+      }
+    });
     return publicSettings();
   });
 

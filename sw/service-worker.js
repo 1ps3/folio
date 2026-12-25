@@ -258,9 +258,9 @@ async function ask(request, init) {
     await forgetLibrary();
   } else if (response.status >= 200 && response.status < 300 && !response.redirected && response.type === 'basic') {
     const pathname = pathnameOf(request);
-    const ct = contentTypeOf(response);
-    const validApi = !pathname.startsWith('/api/') || !isHtmlType(ct);
-    if (validApi && pathname !== '/api/health' && pathname !== '/favicon.ico' && !BUILD.extras.includes(pathname)) {
+    // Only non-cacheable authenticated JSON API responses prove a live server session
+    // (immutable static assets may be served from browser HTTP cache after sign-out).
+    if (pathname.startsWith('/api/') && pathname !== '/api/health' && contentTypeOf(response) === 'application/json') {
       lastAuthedAt = Date.now();
     }
   }

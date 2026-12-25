@@ -246,6 +246,26 @@ describe('Goodreads and StoryGraph CSV import', () => {
     assert.equal(r2.json().imported, 400);
     assert.ok(Date.now() - start < 2500, 'pathological CSV inputs stay fast');
     db.prepare("DELETE FROM books WHERE title = 'Shared Bucket Title' OR author = 'Author A'").run();
+
+    // Quoted embedded newline past column 200 does not split into a phantom book row.
+    const wideHeader = `Title,Author${',Extra'.repeat(205)}`;
+    const wideRow = `"Only One Book","Single Author"${',x'.repeat(204)},"line1\nPhantom Title,Ghost"`;
+    const r3 = await json('POST', '/api/books/import-csv', { csv: `${wideHeader}\n${wideRow}`, shelf_id: 'study-wall-a' });
+    assert.equal(r3.statusCode, 200, r3.body);
+    assert.equal(r3.json().imported, 1);
+    assert.equal(r3.json().books[0].title, 'Only One Book');
+    db.prepare("DELETE FROM books WHERE title = 'Only One Book'").run();
+
+    // Fuzzy author matching still catches duplicates past 64 distinct authors on one title.
+    const many = ['Title,Author'];
+    for (let i = 0; i < 70; i++) many.push(`"Anthology","Writer${i} Surname${i}"`);
+    many.push('"Anthology","Jane Walker"');
+    many.push('"Anthology","J. Walker"');
+    const r4 = await json('POST', '/api/books/import-csv', { csv: many.join('\n'), shelf_id: 'study-wall-a' });
+    assert.equal(r4.statusCode, 200, r4.body);
+    assert.equal(r4.json().imported, 71);
+    assert.equal(r4.json().skipped, 1);
+    db.prepare("DELETE FROM books WHERE title = 'Anthology'").run();
   });
 
   test('transaction() preserves original error if SQLite already ended the transaction', () => {

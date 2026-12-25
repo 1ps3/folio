@@ -52,6 +52,8 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
   const [scanning, setScanning] = useState(false);
   const scanButtonRef = useRef<HTMLButtonElement>(null);
   const lookedUpIsbn = useRef('');
+  const lookupSeq = useRef(0);
+  const autoFilled = useRef<{ title: string; author: string } | null>(null);
   const [title, setTitle] = useState('');
   const [author, setAuthor] = useState('');
   const [year, setYear] = useState('');
@@ -80,6 +82,11 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
   const chosenShelfId = shelves.some((s) => s.id === shelfId) ? shelfId : shelves[0]?.id || '';
 
   const clearLookupFields = () => {
+    if (autoFilled.current) {
+      if (title === autoFilled.current.title) setTitle('');
+      if (author === autoFilled.current.author) setAuthor('');
+      autoFilled.current = null;
+    }
     setYear('');
     setPages('320');
     setCoverUrl('');
@@ -87,26 +94,30 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
   };
 
   const lookUp = async (number: string) => {
-    if (!number || lookingUp) return;
+    if (!number) return;
     if (lookedUpIsbn.current && number !== lookedUpIsbn.current) {
       clearLookupFields();
     }
+    const seq = ++lookupSeq.current;
     // A number is on its way, typed or scanned, so the camera has nothing left to do.
     setScanning(false);
     setLookingUp(true);
     try {
       const info = await api.lookupIsbn(number);
+      if (seq !== lookupSeq.current) return;
       setTitle(info.title);
       setAuthor(info.author);
       setYear(info.year);
       setPages(String(info.pages));
       setCoverUrl(info.coverUrl);
       lookedUpIsbn.current = number;
+      autoFilled.current = { title: info.title, author: info.author };
       onNotify(`Found “${info.title}” via OpenLibrary`);
     } catch (err) {
+      if (seq !== lookupSeq.current) return;
       onNotify(errorText(err, 'ISBN not found'));
     } finally {
-      setLookingUp(false);
+      if (seq === lookupSeq.current) setLookingUp(false);
     }
   };
 
@@ -118,6 +129,9 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
   };
 
   const resetForm = () => {
+    lookupSeq.current += 1;
+    setLookingUp(false);
+    autoFilled.current = null;
     setIsbn('');
     setTitle('');
     setAuthor('');
@@ -243,6 +257,9 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
               onChange={(e) => {
                 const val = e.target.value;
                 setIsbn(val);
+                // Invalidate any in-flight lookup so stale responses cannot overwrite the new draft.
+                lookupSeq.current += 1;
+                setLookingUp(false);
                 if (lookedUpIsbn.current && val.trim() !== lookedUpIsbn.current) {
                   clearLookupFields();
                 }

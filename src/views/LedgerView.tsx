@@ -225,10 +225,11 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ books, onOpenBook, onNot
         ctx.fillText('SPINES FINISHED THIS YEAR', pad, y);
         y += 14;
         const barH = 44;
-        const gap = finishedYear.length > 60 ? 1 : finishedYear.length > 35 ? 2 : 3;
+        const gap =
+          finishedYear.length > 300 ? 0 : finishedYear.length > 150 ? 0.5 : finishedYear.length > 60 ? 1 : finishedYear.length > 35 ? 2 : 3;
         const totalGap = Math.max(0, finishedYear.length - 1) * gap;
         const availW = Math.max(0, contentW - totalGap);
-        const minSegW = Math.min(12, Math.max(2, availW / finishedYear.length));
+        const minSegW = Math.min(12, availW / finishedYear.length);
         const flexW = Math.max(0, availW - minSegW * finishedYear.length);
         const totalBookPages = finishedYear.reduce((s, b) => s + Math.max(80, b.pages || 260), 0);
         let sx = pad;
@@ -239,8 +240,12 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ books, onOpenBook, onNot
           const drawW = Math.min(segW, width - pad - sx);
           if (drawW <= 0) break;
           ctx.fillStyle = b.spine_color || '#7d1d1c';
-          drawRoundedRect(ctx, sx, y, drawW, barH, 3);
-          ctx.fill();
+          if (drawW >= 3) {
+            drawRoundedRect(ctx, sx, y, drawW, barH, Math.min(3, drawW / 2));
+            ctx.fill();
+          } else {
+            ctx.fillRect(sx, y, drawW, barH);
+          }
           if (drawW >= 8) {
             ctx.fillStyle = 'rgba(232, 217, 190, 0.45)';
             ctx.fillRect(sx + 3, y + 7, drawW - 6, 1.5);

@@ -236,17 +236,26 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
       if (!article) return;
       const originX = article.getBoundingClientRect().left;
       const pageLeft = p * stride - 4;
+      const nextPageLeft = (p + 1) * stride - 4;
       const blocks = article.querySelectorAll<HTMLElement>('[data-block]');
-      let found = 0;
+      let startingInCol: number | null = null;
+      let spanningInCol: number | null = null;
+      let lastSeen = 0;
       for (const el of blocks) {
         const rect = el.getBoundingClientRect();
-        if (rect.left - originX >= pageLeft || rect.right - originX > p * stride + 4) {
-          found = Number(el.dataset.block ?? 0);
+        const left = rect.left - originX;
+        const right = rect.right - originX;
+        const idx = Number(el.dataset.block ?? 0);
+        lastSeen = idx;
+        if (left >= pageLeft && left < nextPageLeft) {
+          startingInCol = idx;
           break;
         }
-        found = Number(el.dataset.block ?? 0);
+        if (spanningInCol === null && (left >= pageLeft || right > p * stride + 4)) {
+          spanningInCol = idx;
+        }
       }
-      place.current = { chapter: chapterIndex, block: found };
+      place.current = { chapter: chapterIndex, block: startingInCol ?? spanningInCol ?? lastSeen };
       queueSave();
     },
     [stride, queueSave]

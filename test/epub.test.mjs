@@ -1029,4 +1029,31 @@ describe('parser regressions', () => {
     assert.ok(!allText.includes('SECRET_ONE') && !allText.includes('SECRET_TWO'));
     assert.ok(allText.includes('Real visible story.'));
   });
+
+  test('single huge prose paragraph splits cleanly without truncating the ending', async () => {
+    const sentence = 'It was the best of times, it was the worst of times in the quiet library. ';
+    const html = `<html><body><p>${sentence.repeat(8000)}FINAL SENTINEL ENDING</p></body></html>`;
+    const bytes = book({ pages: { 'one.xhtml': html } });
+    const info = await withFile(bytes, readEpubInfo);
+    assert.ok(info.chapters.length > 2, 'single long paragraph is split into multiple chapters');
+    const last = await withFile(bytes, (f) => readEpubChapter(f, info.chapters.length - 1));
+    assert.ok(last.blocks.some((b) => b.text.includes('FINAL SENTINEL ENDING')), 'ending text is preserved');
+  });
+
+  test('stage 4 reuses cached opening headings across 80 duplicate spine references', async () => {
+    const bigHead = `<style>${'.a { color: red; }\n'.repeat(300)}</style>`;
+    const page = `<html><head>${bigHead}</head><body><h1>Memoized Heading</h1><p>Body words.</p></body></html>`;
+    const parts = {
+      pages: { 'u.xhtml': page },
+      spine: `<spine>${'<itemref idref="p0"/>'.repeat(80)}</spine>`,
+      nav: '',
+      ncx: ''
+    };
+    const start = Date.now();
+    const info = await infoOf(parts);
+    assert.equal(info.chapters.length, 80);
+    assert.equal(info.chapters[0].title, 'Memoized Heading');
+    assert.equal(info.chapters[79].title, 'Memoized Heading');
+    assert.ok(Date.now() - start < 1000, 'stage 4 heading cache avoids repeated scans');
+  });
 });

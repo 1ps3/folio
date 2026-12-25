@@ -151,10 +151,11 @@ describe('telling a book from a web page', () => {
 
     const start = Date.now();
     assert.equal(findInterstitialTarget('<meta '.repeat(50000), page), '');
-    assert.ok(Date.now() - start < 500, 'malformed <meta tags run in linear time');
+    assert.equal(findInterstitialTarget(`<meta http-equiv="refresh" content="0; url=${' '.repeat(30000)}">`, page), '');
+    assert.ok(Date.now() - start < 500, 'malformed <meta tags and whitespace-padded refresh URLs run in linear time');
   });
 
-  test('safeFileBase blocks Windows reserved device variants and leading dotfiles', () => {
+  test('safeFileBase blocks Windows reserved device variants, leading dotfiles, and surrogate splits', () => {
     assert.equal(safeFileBase('CON .txt'), '_CON .txt');
     assert.equal(safeFileBase('NUL .epub'), '_NUL .epub');
     assert.equal(safeFileBase('COM¹'), '_COM¹');
@@ -162,6 +163,9 @@ describe('telling a book from a web page', () => {
     assert.equal(safeFileBase('.bashrc'), 'bashrc');
     assert.equal(safeFileBase('..hidden'), 'hidden');
     assert.equal(safeFileBase('...'), 'book');
+    const astral = safeFileBase(`${'a'.repeat(119)}\u{1D400}`);
+    assert.equal(astral.isWellFormed(), true);
+    assert.doesNotThrow(() => encodeURIComponent(astral));
   });
 });
 
@@ -314,12 +318,25 @@ describe('fetching from a catalog you added', () => {
     assert.equal(elsewhere.requests.length, beforeElsewhere);
   });
 
-  test('Readarr/Shelfmark API keys are never sent to un-offered cover URLs via TBR', async () => {
+  test('Readarr/Shelfmark API keys are never sent to un-offered cover URLs or redirect targets', async () => {
     const seen = [];
-    const readarr = await mockUpstream((req, res) => {
-      seen.push({ path: req.url, apiKey: req.headers['x-api-key'] });
+    const readarr = await mockUpstream((req, res, url) => {
+      seen.push({ path: url.pathname, apiKey: req.headers['x-api-key'] });
+      if (url.pathname === '/api/v1/book/lookup') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify([{
+          foreignBookId: '99',
+          title: 'Redirect Cover Book',
+          authorTitle: 'Author',
+          images: [{ coverType: 'cover', remoteUrl: `${readarr.origin}/covers/offered.jpg` }]
+        }]));
+      }
+      if (url.pathname === '/covers/offered.jpg') {
+        res.writeHead(302, { location: `${readarr.origin}/api/v1/system/backup` });
+        return res.end();
+      }
       res.writeHead(200, { 'content-type': 'image/jpeg' });
-      res.end(tinyJpeg());
+      return res.end(tinyJpeg());
     });
     try {
       const added = await json('POST', '/api/directories', {
@@ -338,6 +355,16 @@ describe('fetching from a catalog you added', () => {
       });
       assert.equal(tbr.statusCode, 200, tbr.body);
       assert.equal(seen.length, 0, 'un-offered Readarr endpoint was never contacted with API key');
+
+      // Even when a cover URL WAS offered by Readarr search, a redirect to an un-offered Readarr endpoint is blocked.
+      const search = await get(`/api/search?q=redirect&source=${dir.id}`);
+      assert.equal(search.statusCode, 200);
+      const offeredCover = search.json().results[0]?.coverUrl;
+      assert.equal(offeredCover, `${readarr.origin}/covers/offered.jpg`);
+      const coverRes = await get(`/api/search/cover?url=${encodeURIComponent(offeredCover)}`);
+      assert.equal(coverRes.statusCode, 502);
+      assert.equal(seen.some((r) => r.path === '/api/v1/system/backup'), false, 'redirect to un-offered endpoint was blocked');
+
       await app.inject({ method: 'DELETE', url: `/api/tbr/${tbr.json().id}` });
       await app.inject({ method: 'DELETE', url: `/api/directories/${dir.id}` });
     } finally {

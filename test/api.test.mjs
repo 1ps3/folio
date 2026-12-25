@@ -13,7 +13,7 @@ fs.writeFileSync(path.join(distDir, 'index.html'), '<!doctype html><title>folio 
 fs.writeFileSync(path.join(distDir, 'assets', 'app-abc123.js'), 'console.log("app")');
 
 const { buildApp } = await import('../server/app.mjs');
-const { db, closeDb, COVER_CACHE_DIR, EPUB_DIR, CWA_INGEST_DIR, resolveBookFile } = await import('../server/db.mjs');
+const { db, closeDb, COVER_CACHE_DIR, DATA_DIR, EPUB_DIR, CWA_INGEST_DIR, resolveBookFile, runStartupMaintenance } = await import('../server/db.mjs');
 
 const MASK = '••••••••';
 let app;
@@ -1086,11 +1086,28 @@ describe('regression guards', () => {
     db.prepare("DELETE FROM books WHERE title LIKE 'Big CSV Book %'").run();
   });
 
-  test('clears masked secrets when changing SMTP host or directory origin', async () => {
-    await json('PUT', '/api/settings', { smtpHost: 'smtp.example.org', smtpPass: 'top-secret' });
-    await json('PUT', '/api/settings', { smtpHost: 'evil.example.net', smtpPass: MASK });
-    assert.equal(db.prepare("SELECT value FROM settings WHERE key = 'smtpPass'").get().value, '');
-    await json('PUT', '/api/settings', { smtpHost: '', smtpPass: '' });
+  test('clears masked secrets when changing SMTP host or directory origin and does not restore from env on restart', async () => {
+    const prevHost = process.env.SMTP_HOST;
+    const prevPass = process.env.SMTP_PASS;
+    process.env.SMTP_HOST = 'smtp.example.org';
+    process.env.SMTP_PASS = 'env-top-secret';
+    try {
+      await json('PUT', '/api/settings', { smtpHost: 'smtp.example.org', smtpPass: 'top-secret' });
+      await json('PUT', '/api/settings', { smtpHost: 'evil.example.net', smtpPass: MASK });
+      assert.equal(db.prepare("SELECT value FROM settings WHERE key = 'smtpPass'").get().value, '');
+      runStartupMaintenance();
+      assert.equal(
+        db.prepare("SELECT value FROM settings WHERE key = 'smtpPass'").get().value,
+        '',
+        'restart maintenance must not restore SMTP_PASS onto a different host'
+      );
+      await json('PUT', '/api/settings', { smtpHost: '', smtpPass: '' });
+    } finally {
+      if (prevHost === undefined) delete process.env.SMTP_HOST;
+      else process.env.SMTP_HOST = prevHost;
+      if (prevPass === undefined) delete process.env.SMTP_PASS;
+      else process.env.SMTP_PASS = prevPass;
+    }
 
     const created = (await json('POST', '/api/directories', {
       name: 'Secret OPDS',
@@ -1130,6 +1147,10 @@ describe('regression guards', () => {
     );
     assert.equal(
       (await json('POST', '/api/directories', { name: 'Internal', kind: 'local_folder', url: EPUB_DIR })).statusCode,
+      400
+    );
+    assert.equal(
+      (await json('POST', '/api/directories', { name: 'DataRoot', kind: 'local_folder', url: DATA_DIR })).statusCode,
       400
     );
   });

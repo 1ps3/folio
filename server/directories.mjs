@@ -131,12 +131,82 @@ function isSameOrInside(root, candidate) {
   return isInsideRoot(normRoot, normCandidate);
 }
 
+/** Resolves symlinks on the target or its nearest existing ancestor so policy checks survive canonicalization. */
+function canonicalizePath(targetPath) {
+  const resolved = path.resolve(targetPath);
+  let cur = resolved;
+  const tail = [];
+  for (;;) {
+    try {
+      const real = fs.realpathSync(cur);
+      return tail.length > 0 ? path.join(real, ...tail.reverse()) : real;
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) return resolved;
+      tail.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
 const POSIX_SENSITIVE_ROOTS = ['/etc', '/proc', '/sys', '/dev', '/root', '/bin', '/sbin', '/usr', '/lib', '/lib64', '/boot', '/run', '/var/run'];
+
+function checkPathPolicy(candidate, purpose, label) {
+  if (path.dirname(candidate) === candidate) {
+    throw new UserError(`${label} cannot be the filesystem root.`, 400);
+  }
+
+  const forbidden = [
+    EPUB_DIR,
+    COVER_CACHE_DIR,
+    path.join(ROOT_DIR, 'server'),
+    path.join(ROOT_DIR, 'dist'),
+    path.join(ROOT_DIR, 'src'),
+    path.join(ROOT_DIR, 'sw'),
+    path.join(ROOT_DIR, 'node_modules')
+  ].flatMap((dir) => [dir, canonicalizePath(dir)]);
+  if (forbidden.some((dir) => isSameOrInside(dir, candidate))) {
+    throw new UserError(`${label} cannot point inside Folio's own application or storage folders.`, 400);
+  }
+
+  const dataRoots = [DATA_DIR, canonicalizePath(DATA_DIR)];
+  const sameAsData = dataRoots.some((d) =>
+    process.platform === 'win32' ? candidate.toLowerCase() === d.toLowerCase() : candidate === d
+  );
+  if (sameAsData) {
+    throw new UserError(`${label} must be its own subfolder rather than Folio's main data folder.`, 400);
+  }
+
+  if (process.platform !== 'win32') {
+    if (POSIX_SENSITIVE_ROOTS.some((sys) => isSameOrInside(sys, candidate))) {
+      throw new UserError(`${label} cannot point to a system directory.`, 400);
+    }
+  } else {
+    const winRoot = process.env.SystemRoot || 'C:\\Windows';
+    const winBlocked = [winRoot, 'C:\\Program Files', 'C:\\Program Files (x86)'].filter(Boolean);
+    if (winBlocked.some((sys) => isSameOrInside(path.resolve(sys), candidate))) {
+      throw new UserError(`${label} cannot point to a system directory.`, 400);
+    }
+  }
+
+  const allowEnv = String(process.env.FOLIO_ALLOWED_PATHS || '').trim();
+  if (allowEnv) {
+    const allowedRoots = allowEnv
+      .split(path.delimiter)
+      .map((entry) => entry.trim())
+      .filter((entry) => entry && path.isAbsolute(entry))
+      .flatMap((entry) => [path.resolve(entry), canonicalizePath(entry)]);
+    allowedRoots.push(WATCH_DIR, canonicalizePath(WATCH_DIR), CWA_INGEST_DIR, canonicalizePath(CWA_INGEST_DIR));
+    if (!allowedRoots.some((root) => isSameOrInside(root, candidate))) {
+      throw new UserError(`${label} is outside the directories allowed by FOLIO_ALLOWED_PATHS.`, 400);
+    }
+  }
+}
 
 /**
  * Validates a server folder path supplied over the API (local_folder or cwaIngestDir).
- * Refuses filesystem roots, system directories, and Folio's own internal code/storage
- * folders, and enforces FOLIO_ALLOWED_PATHS when configured.
+ * Checks both lexical and canonical (realpath) paths against filesystem roots,
+ * system directories, Folio's internal code/storage folders, and FOLIO_ALLOWED_PATHS.
  */
 export function validateServerDirPath(rawPath, purpose = 'local_folder') {
   const value = String(rawPath ?? '').trim();
@@ -150,49 +220,9 @@ export function validateServerDirPath(rawPath, purpose = 'local_folder') {
     );
   }
   const resolved = path.resolve(value);
-  if (path.dirname(resolved) === resolved) {
-    throw new UserError(`${label} cannot be the filesystem root.`, 400);
-  }
-
-  const forbidden = [
-    EPUB_DIR,
-    COVER_CACHE_DIR,
-    path.join(ROOT_DIR, 'server'),
-    path.join(ROOT_DIR, 'dist'),
-    path.join(ROOT_DIR, 'src'),
-    path.join(ROOT_DIR, 'sw'),
-    path.join(ROOT_DIR, 'node_modules')
-  ];
-  if (forbidden.some((dir) => isSameOrInside(dir, resolved))) {
-    throw new UserError(`${label} cannot point inside Folio's own application or storage folders.`, 400);
-  }
-  if (purpose === 'cwa_ingest' && (process.platform === 'win32' ? resolved.toLowerCase() === DATA_DIR.toLowerCase() : resolved === DATA_DIR)) {
-    throw new UserError(`${label} must be its own subfolder rather than Folio's main data folder.`, 400);
-  }
-  if (process.platform !== 'win32') {
-    if (POSIX_SENSITIVE_ROOTS.some((sys) => isSameOrInside(sys, resolved))) {
-      throw new UserError(`${label} cannot point to a system directory.`, 400);
-    }
-  } else {
-    const winRoot = process.env.SystemRoot || 'C:\\Windows';
-    const winBlocked = [winRoot, 'C:\\Program Files', 'C:\\Program Files (x86)'].filter(Boolean);
-    if (winBlocked.some((sys) => isSameOrInside(path.resolve(sys), resolved))) {
-      throw new UserError(`${label} cannot point to a system directory.`, 400);
-    }
-  }
-
-  const allowEnv = String(process.env.FOLIO_ALLOWED_PATHS || '').trim();
-  if (allowEnv) {
-    const allowedRoots = allowEnv
-      .split(path.delimiter)
-      .map((entry) => entry.trim())
-      .filter((entry) => entry && path.isAbsolute(entry))
-      .map((entry) => path.resolve(entry));
-    allowedRoots.push(WATCH_DIR, CWA_INGEST_DIR);
-    if (!allowedRoots.some((root) => isSameOrInside(root, resolved))) {
-      throw new UserError(`${label} is outside the directories allowed by FOLIO_ALLOWED_PATHS.`, 400);
-    }
-  }
+  const canonical = canonicalizePath(resolved);
+  checkPathPolicy(resolved, purpose, label);
+  if (canonical !== resolved) checkPathPolicy(canonical, purpose, label);
   return resolved;
 }
 
@@ -606,15 +636,22 @@ function isInsideRoot(root, candidate) {
   return Boolean(inside) && inside !== '..' && !inside.startsWith(`..${path.sep}`) && !path.isAbsolute(inside);
 }
 
-const MAX_LOCAL_ENTRIES = 2000;
-const MAX_LOCAL_DIRS = 200;
+const MAX_LOCAL_ENTRIES = 25000;
+const MAX_LOCAL_DIRS = 2000;
+
+function isProtectedInternalPath(candidate) {
+  const protectedDirs = [EPUB_DIR, COVER_CACHE_DIR].flatMap((d) => [d, canonicalizePath(d)]);
+  return protectedDirs.some((d) => isSameOrInside(d, candidate));
+}
 
 function searchLocalFolder(dir, query) {
   const folder = dir.url;
   if (!folder || !fs.existsSync(folder)) return [];
   let realRoot;
   try {
+    if (!dir.built_in) validateServerDirPath(folder, 'local_folder');
     realRoot = fs.realpathSync(folder);
+    if (!dir.built_in) validateServerDirPath(realRoot, 'local_folder');
     if (!fs.statSync(realRoot).isDirectory()) return [];
   } catch {
     return [];
@@ -638,7 +675,7 @@ function searchLocalFolder(dir, query) {
       visitedEntries += 1;
       const full = path.join(current, ent.name);
       if (ent.isDirectory()) {
-        walk(full, depth + 1);
+        if (!isProtectedInternalPath(full)) walk(full, depth + 1);
         continue;
       }
       if (!BOOK_FILE.test(ent.name)) continue;
@@ -648,7 +685,7 @@ function searchLocalFolder(dir, query) {
       let stat;
       try {
         realFull = fs.realpathSync(full);
-        if (!isInsideRoot(realRoot, realFull) || !BOOK_FILE.test(realFull)) continue;
+        if (!isInsideRoot(realRoot, realFull) || isProtectedInternalPath(realFull) || !BOOK_FILE.test(realFull)) continue;
         stat = fs.statSync(realFull);
       } catch {
         continue; // unreadable file or dangling link
@@ -690,6 +727,7 @@ export function resolveLocalFile(localUrl) {
   const dir = db.prepare("SELECT * FROM directories WHERE id = ? AND kind = 'local_folder'").get(dirId);
   if (!dir || !dir.enabled) throw new UserError('That local folder is no longer an enabled directory.', 400);
 
+  if (!dir.built_in) validateServerDirPath(dir.url, 'local_folder');
   const root = path.resolve(dir.url);
   const target = path.resolve(root, relative);
   if (!isInsideRoot(root, target)) {
@@ -704,7 +742,8 @@ export function resolveLocalFile(localUrl) {
   } catch {
     throw new UserError('That file is no longer in the folder.', 404);
   }
-  if (!isInsideRoot(realRoot, realTarget)) {
+  if (!dir.built_in) validateServerDirPath(realRoot, 'local_folder');
+  if (!isInsideRoot(realRoot, realTarget) || isProtectedInternalPath(realTarget)) {
     throw new UserError('That file is outside the shared folder.', 400);
   }
   if (!BOOK_FILE.test(realTarget)) throw new UserError('Only .epub and .pdf files can be imported.', 400);
@@ -851,7 +890,10 @@ export async function testDirectoryConnection(dir) {
     if (dir.kind === 'local_folder') {
       let exists = false;
       try {
-        exists = Boolean(dir.url && fs.statSync(dir.url).isDirectory());
+        if (!dir.built_in) validateServerDirPath(dir.url, 'local_folder');
+        const real = fs.realpathSync(dir.url);
+        if (!dir.built_in) validateServerDirPath(real, 'local_folder');
+        exists = Boolean(dir.url && fs.statSync(real).isDirectory());
       } catch {
         exists = false;
       }

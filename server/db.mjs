@@ -606,19 +606,23 @@ export function runStartupMaintenance() {
   }
 
   // Mail settings left blank in the app pick up values provided through the
-  // environment, also when those were added after the first start.
+  // environment, also when those were added after the first start — but never
+  // restore SMTP_PASS onto a different SMTP host or after an explicit clear.
   const stored = (key) => db.prepare('SELECT value FROM settings WHERE key = ?').get(key)?.value ?? '';
   const fillBlank = db.prepare("UPDATE settings SET value = ? WHERE key = ? AND value = ''");
   const hostWasBlank = stored('smtpHost') === '';
-  const fromEnv = {
-    kindleEmail: process.env.KINDLE_EMAIL,
-    smtpHost: process.env.SMTP_HOST,
-    smtpUser: process.env.SMTP_USER,
-    smtpPass: process.env.SMTP_PASS,
-    smtpFrom: process.env.SMTP_FROM
-  };
-  for (const [key, value] of Object.entries(fromEnv)) {
-    if (value) fillBlank.run(String(value), key);
+  const envHost = String(process.env.SMTP_HOST || '').trim().toLowerCase();
+  if (process.env.KINDLE_EMAIL) fillBlank.run(String(process.env.KINDLE_EMAIL), 'kindleEmail');
+  if (process.env.SMTP_HOST) fillBlank.run(String(process.env.SMTP_HOST), 'smtpHost');
+  const effectiveHost = stored('smtpHost').trim().toLowerCase();
+  const sameEnvHost = Boolean(envHost) && effectiveHost === envHost;
+  const passExplicitlyCleared = stored('internal.smtpPassCleared') === '1';
+  if (hostWasBlank || sameEnvHost) {
+    if (process.env.SMTP_USER) fillBlank.run(String(process.env.SMTP_USER), 'smtpUser');
+    if (process.env.SMTP_FROM) fillBlank.run(String(process.env.SMTP_FROM), 'smtpFrom');
+    if (process.env.SMTP_PASS && (hostWasBlank || !passExplicitlyCleared)) {
+      fillBlank.run(String(process.env.SMTP_PASS), 'smtpPass');
+    }
   }
   if (hostWasBlank && process.env.SMTP_HOST && /^\d+$/.test(process.env.SMTP_PORT || '')) {
     db.prepare("UPDATE settings SET value = ? WHERE key = 'smtpPort'").run(process.env.SMTP_PORT);

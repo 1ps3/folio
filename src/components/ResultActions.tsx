@@ -35,6 +35,7 @@ export function liveVersion<T extends WantedBook>(versions: T[], { books, queue,
       if (job && isActiveJob(job)) return true;
       if (!hasRequested) return false;
       if (reqJobId === null) return true;
+      if (job?.status === 'failed') return true;
       const completed = Boolean(job && /^(ready|sent_to_kindle|cataloged)$/.test(job.status));
       return completed && Boolean(job?.book_id && books.some((b) => b.id === job.book_id));
     }) ?? versions[0]

@@ -250,7 +250,7 @@ export function isCrossSiteWrite(req, allowedOrigins = new Set(), options = {}) 
 const OUTBOUND_GET_PATH = /^\/api\/(?:search(?:\/|$)|isbn\/)/;
 
 function isCrossSiteOutboundGet(req, allowedOrigins) {
-  if (req.method !== 'GET') return false;
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false;
   const pathname = req.url.split('?')[0];
   if (!OUTBOUND_GET_PATH.test(pathname)) return false;
   const site = String(req.headers['sec-fetch-site'] || '').toLowerCase();
@@ -300,18 +300,14 @@ export function registerSecurity(app, options = {}) {
     return crypto.timingSafeEqual(Buffer.from(given), Buffer.from(sign(expires)));
   }
 
-  function hasValidBasic(req) {
-    const given = parseBasic(req.headers.authorization);
-    if (!given) return false;
-    const userOk = sameSecret(given.username, username);
-    const passOk = sameSecret(given.password, password);
-    return userOk && passOk;
-  }
-
-  /** True when auth is disabled or the request carries a valid session cookie or Basic credentials. */
-  function isAuthenticated(req) {
+  /**
+   * True when auth is disabled or the request carries a valid signed session cookie.
+   * Deliberately never validates Basic credentials so public routes (like /api/health)
+   * cannot act as an unthrottled password-guessing oracle bypassing lockout.
+   */
+  function hasSignedSession(req) {
     if (!authEnabled) return true;
-    return hasSession(req) || hasValidBasic(req);
+    return hasSession(req);
   }
 
   function startSession(req, reply) {
@@ -410,5 +406,5 @@ export function registerSecurity(app, options = {}) {
     return payload;
   });
 
-  return { authEnabled, isAuthenticated };
+  return { authEnabled, hasSignedSession };
 }

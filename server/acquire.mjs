@@ -50,6 +50,36 @@ export function sniffBookFile(filePath) {
   return 'unknown';
 }
 
+/** Linear-time extraction of `url=...` from a `<meta http-equiv="refresh" content="...">` attribute. */
+function extractRefreshUrl(content) {
+  const text = String(content || '');
+  const lower = text.toLowerCase();
+  let pos = 0;
+  while ((pos = lower.indexOf('url', pos)) >= 0) {
+    if (pos > 0 && /[a-z0-9_-]/.test(lower[pos - 1])) {
+      pos += 3;
+      continue;
+    }
+    let i = pos + 3;
+    while (i < text.length && /\s/.test(text[i])) i++;
+    if (text[i] !== '=') {
+      pos = i;
+      continue;
+    }
+    i++;
+    while (i < text.length && /\s/.test(text[i])) i++;
+    const quote = text[i] === '"' || text[i] === "'" ? text[i++] : '';
+    while (i < text.length && /\s/.test(text[i])) i++;
+    let end = i;
+    while (end < text.length && text[end] !== quote && text[end] !== '"' && text[end] !== "'" && !/\s/.test(text[end])) {
+      end++;
+    }
+    if (end > i) return text.slice(i, end);
+    pos = i;
+  }
+  return '';
+}
+
 /**
  * Some catalogs answer a download link with a small "your download has started"
  * page that forwards to the real file. Returns that same-site target, if any.
@@ -61,7 +91,7 @@ export function findInterstitialTarget(html, pageUrl) {
   for (const [tag] of snippet.matchAll(/<meta\b[^<>]*>/gi)) {
     if (!/\bhttp-equiv\s*=\s*(?:"refresh"|'refresh'|refresh(?=[\s/>]|$))/i.test(tag)) continue;
     const content = tag.match(/\bcontent\s*=\s*"([^"]*)"/i)?.[1] ?? tag.match(/\bcontent\s*=\s*'([^']*)'/i)?.[1];
-    target = content?.match(/url\s*=\s*['"]?\s*([^'"\s]+)/i)?.[1] || '';
+    target = extractRefreshUrl(content);
     if (target) break;
   }
   if (!target) return '';
@@ -268,8 +298,8 @@ export function fetchOptionsFor(item) {
 
 /**
  * Cover images may also come from Shelfmark or Readarr, which host previews
- * behind their API key — but only when the exact cover URL was offered by a
- * recent search of that directory, preventing authenticated blind SSRF.
+ * behind their API key — but only for the exact offered URL (re-checked on
+ * every redirect hop), preventing authenticated blind SSRF or redirect pivots.
  */
 export function coverFetchOptionsFor(item) {
   const dir = findDirectory(item.sourceId);
@@ -277,7 +307,13 @@ export function coverFetchOptionsFor(item) {
   if (dir.kind === 'opds') return directoryFetchOptions(dir);
   if (dir.kind === 'shelfmark' || dir.kind === 'readarr') {
     if (item.coverUrl && coverSource(item.coverUrl) === item.sourceId) {
-      return directoryFetchOptions(dir);
+      const dirOpts = directoryFetchOptions(dir);
+      const isApprovedHop = (url) => Boolean(url) && (url.href === item.coverUrl || coverSource(url.href) === item.sourceId);
+      return {
+        ...dirOpts,
+        allowPrivateHost: (hostname, url) => isApprovedHop(url) && dirOpts.allowPrivateHost(hostname, url),
+        authHeaders: (url) => (isApprovedHop(url) ? dirOpts.authHeaders(url) : {})
+      };
     }
     return { allowPrivateHost: () => false };
   }
