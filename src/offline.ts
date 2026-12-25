@@ -95,50 +95,48 @@ export function beginRequest(): RequestToken {
   };
 }
 
+function isWorkerObservedApi(pathname: string, method: string, keepalive: boolean): boolean {
+  if (keepalive) return false;
+  if (!pathname.startsWith('/api/') || pathname === '/api/health' || pathname === '/api/search/cover') return false;
+  if (/^\/api\/books\/(?:upload|import-csv|[^/]+\/(?:file|cover|download))$/.test(pathname)) return false;
+  return method === 'GET' || method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
+}
+
 /**
- * Called by the API client after every request. The worker leaves most API
- * requests alone, so it learns from here what they revealed. `status` is 0 when
- * there was no answer.
+ * Called by the API client after every request. The worker observes standard API
+ * routes directly; uploads and keepalive calls still report what they revealed here.
+ * `status` is 0 when there was no answer.
  */
 export function noticeAnswer(
   url: string,
   method: string | undefined,
   status: number,
   token?: RequestToken,
-  authedJson = status >= 200 && status < 300
+  authedJson = status >= 200 && status < 300,
+  keepalive = false
 ) {
   if (!supported) return;
   let pathname = url;
-  let hasSearch = false;
   try {
-    const parsed = new URL(url, window.location.origin);
-    pathname = parsed.pathname;
-    hasSearch = Boolean(parsed.search);
+    pathname = new URL(url, window.location.origin).pathname;
   } catch {
     const q = url.indexOf('?');
-    if (q >= 0) {
-      pathname = url.slice(0, q);
-      hasSearch = q < url.length - 1;
-    }
+    if (q >= 0) pathname = url.slice(0, q);
   }
   const upperMethod = (method || 'GET').toUpperCase();
   const reqId = token?.id ?? ++nextRequestId;
+  const handledByWorker = Boolean(token?.hadController) && isWorkerObservedApi(pathname, upperMethod, keepalive);
 
   if (status === 0) void probe();
   if (authedJson && pathname.startsWith('/api/') && pathname !== '/api/health') {
     if (reqId > authFloorId) authFloorId = reqId;
-    if (token) {
+    if (token && !handledByWorker) {
       navigator.serviceWorker.controller?.postMessage({ type: 'authed', startedAt: token.startedAt });
     }
   }
   if (status === 401) {
-    // Requests intercepted by the worker (/api/books and /api/shelves GETs) already
-    // passed through the worker's own start-ordered 401 check in ask().
-    const handledByWorker =
-      Boolean(token?.hadController) &&
-      upperMethod === 'GET' &&
-      !hasSearch &&
-      (pathname === '/api/books' || pathname === '/api/shelves');
+    // Requests intercepted by the worker already passed through the worker's
+    // synchronous start-ordered 401 check in ask().
     const staleOnPage = token ? token.id < authFloorId : false;
     if (!handledByWorker && !staleOnPage) {
       window.clearTimeout(refreshTimer);

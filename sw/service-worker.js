@@ -19,7 +19,9 @@ const SHELL_CACHE = `folio-shell-${BUILD.version}`;
 const ASSET_CACHE = 'folio-assets';
 const COVER_CACHE = 'folio-covers';
 const LIBRARY_CACHE = 'folio-library';
-const CURRENT_CACHES = [SHELL_CACHE, ASSET_CACHE, COVER_CACHE, LIBRARY_CACHE];
+const AUTH_META_CACHE = 'folio-auth';
+const AUTH_START_KEY = '/__folio-auth-start';
+const CURRENT_CACHES = [SHELL_CACHE, ASSET_CACHE, COVER_CACHE, LIBRARY_CACHE, AUTH_META_CACHE];
 
 // The only API answers that are ever kept. Settings and directories hold
 // addresses and user names, so they are not on this list.
@@ -53,6 +55,8 @@ let lastSignOutAt = 0;
 let signOutEpoch = 0;
 let lastStamp = 0;
 let authCheck = null;
+let restoredAuthedStart = false;
+let restorePromise = null;
 
 function nowStamp() {
   if (typeof performance !== 'undefined' && typeof performance.now === 'function' && typeof performance.timeOrigin === 'number') {
@@ -65,6 +69,49 @@ function nextStamp() {
   const now = nowStamp();
   lastStamp = now > lastStamp ? now : lastStamp + 0.001;
   return lastStamp;
+}
+
+/** Persists lastAuthedStart across idle worker restarts without ever moving it backward; cleared on sign-out. */
+async function persistAuthedStart(stamp, signOut) {
+  await restoreAuthedStart();
+  if (signOut !== signOutEpoch || stamp < lastSignOutAt || stamp < lastAuthedStart) return;
+  lastAuthedStart = stamp;
+  try {
+    const cache = await caches.open(AUTH_META_CACHE);
+    if (signOut !== signOutEpoch || stamp < lastAuthedStart) return;
+    await cache.put(AUTH_START_KEY, new Response(String(stamp), { headers: { 'content-type': 'text/plain' } }));
+  } catch {
+    // Storage is full or unavailable.
+  }
+}
+
+/** Restores persisted lastAuthedStart once after a worker restart without creating empty caches. */
+function restoreAuthedStart() {
+  if (restoredAuthedStart) return Promise.resolve();
+  if (!restorePromise) {
+    const signOut = signOutEpoch;
+    restorePromise = (async () => {
+      try {
+        const names = await caches.keys();
+        if (signOut === signOutEpoch && names.includes(AUTH_META_CACHE)) {
+          const cache = await caches.open(AUTH_META_CACHE);
+          const entry = await cache.match(AUTH_START_KEY);
+          if (entry && signOut === signOutEpoch) {
+            const parsed = Number(await entry.text());
+            if (Number.isFinite(parsed) && parsed > lastAuthedStart) {
+              lastAuthedStart = parsed;
+            }
+          }
+        }
+      } catch {
+        // Cache unavailable.
+      } finally {
+        restoredAuthedStart = true;
+        restorePromise = null;
+      }
+    })();
+  }
+  return restorePromise;
 }
 
 // Marks a navigation that the browser must handle by itself. See openPage().
@@ -120,11 +167,19 @@ self.addEventListener('message', (event) => {
   if (type === 'authed') {
     if (typeof startedAt === 'number' && startedAt >= lastSignOutAt && startedAt > lastAuthedStart) {
       lastAuthedStart = startedAt;
+      event.waitUntil(persistAuthedStart(startedAt, signOutEpoch));
     }
   }
   if (type === 'signed-out') {
-    if (typeof startedAt === 'number' && (startedAt < lastAuthedStart || startedAt < lastSignOutAt)) return;
-    event.waitUntil(forgetLibrary());
+    event.waitUntil(
+      (async () => {
+        if (typeof startedAt === 'number') {
+          await restoreAuthedStart();
+          if (startedAt < lastAuthedStart || startedAt < lastSignOutAt) return;
+        }
+        await forgetLibrary();
+      })()
+    );
   }
   if (type === 'take-over') event.waitUntil(takeOver(event.source, script));
 });
@@ -140,7 +195,12 @@ async function takeOver(page, script) {
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   const url = new URL(request.url);
-  if (request.method !== 'GET' || url.origin !== self.location.origin || request.headers.has('range')) return;
+  if (url.origin !== self.location.origin || request.headers.has('range')) return;
+
+  if (request.method !== 'GET') {
+    if (isObservedApi(request, url)) event.respondWith(observedApi(request));
+    return;
+  }
 
   if (request.mode === 'navigate') {
     // Downloads, feeds, favicon, and pictures opened on their own are files, not pages of the app.
@@ -154,7 +214,32 @@ self.addEventListener('fetch', (event) => {
   else if (cacheName === COVER_CACHE) event.respondWith(cover(event, url));
   else if (cacheName === ASSET_CACHE) event.respondWith(asset(event));
   else if (BUILD.extras.includes(url.pathname)) event.respondWith(extra(event));
+  else if (isObservedApi(request, url)) event.respondWith(observedApi(request));
 });
+
+/** Same-origin authenticated API calls observed for synchronous auth ordering without caching. */
+function isObservedApi(request, url) {
+  if (request.keepalive) return false;
+  const p = url.pathname;
+  if (!p.startsWith('/api/') || p === '/api/health' || p === '/api/search/cover') return false;
+  if (/^\/api\/books\/(?:upload|import-csv|[^/]+\/(?:file|cover|download))$/.test(p)) return false;
+  return (
+    request.method === 'GET' ||
+    request.method === 'POST' ||
+    request.method === 'PUT' ||
+    request.method === 'PATCH' ||
+    request.method === 'DELETE'
+  );
+}
+
+/** Network-only pass-through for non-cached API routes so auth ordering stays synchronous in the worker. */
+async function observedApi(request) {
+  const signOut = signOutEpoch;
+  // Pass URL strings for GETs to match the worker's standard fetch style without holding auth prompts.
+  const response = await ask(request.method === 'GET' ? request.url : request);
+  if (signOut !== signOutEpoch && response.status !== 401) return new Response(null, { status: 401 });
+  return response;
+}
 
 /** The cache a request belongs in, or null for everything that is never kept. */
 function cacheFor(url) {
@@ -307,8 +392,8 @@ async function ask(request, init) {
   }
   lastSilence = 0;
   if (response.status === 401) {
-    // Only invalidate if no sign-out has already superseded this request AND no
-    // newer request (from the worker or any page) has already proven a live session.
+    // Restore persisted auth ordering across worker restarts before deciding whether this 401 is stale.
+    await restoreAuthedStart();
     if (signOut === signOutEpoch && startedAt >= lastAuthedStart) await forgetLibrary();
   } else if (
     signOut === signOutEpoch &&
@@ -322,6 +407,7 @@ async function ask(request, init) {
     if (isApiAuth && contentTypeOf(response) === 'application/json') {
       if (startedAt > lastAuthedStart) lastAuthedStart = startedAt;
       lastAuthedAt = Date.now();
+      await persistAuthedStart(startedAt, signOut);
     }
   }
   return response;
@@ -355,7 +441,8 @@ function verifySession() {
         return { state: 'ok', response: null };
       }
       // Fail closed on 401, 403, 429 lockout, 5xx, auth-gateway redirects, or non-JSON responses.
-      if (startedAt >= lastAuthedStart) {
+      await restoreAuthedStart();
+      if (signOut === signOutEpoch && startedAt >= lastAuthedStart) {
         lastAuthedAt = 0;
         if (response.status === 401 || response.status === 403 || response.type === 'opaqueredirect' || response.redirected) {
           await forgetLibrary();
@@ -392,7 +479,8 @@ function forgetLibrary() {
   lastSignOutAt = nowStamp();
   lastAuthedAt = 0;
   lastAuthedStart = 0;
-  return Promise.all([caches.delete(LIBRARY_CACHE), caches.delete(COVER_CACHE)]);
+  restoredAuthedStart = true;
+  return Promise.all([caches.delete(LIBRARY_CACHE), caches.delete(COVER_CACHE), caches.delete(AUTH_META_CACHE)]);
 }
 
 async function saved(cacheName, request) {
