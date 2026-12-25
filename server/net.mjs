@@ -31,10 +31,32 @@ export const USER_AGENT = 'FolioLibrary/1.0 (Self-Hosted Personal Book Hub)';
 const NEVER = new net.BlockList();
 NEVER.addSubnet('0.0.0.0', 8, 'ipv4');
 NEVER.addSubnet('169.254.0.0', 16, 'ipv4');
+NEVER.addSubnet('192.0.0.0', 24, 'ipv4'); // IETF protocol assignments
+NEVER.addSubnet('192.0.2.0', 24, 'ipv4'); // TEST-NET-1 documentation
+NEVER.addSubnet('192.88.99.0', 24, 'ipv4'); // deprecated 6to4 relay anycast (RFC 7526)
+NEVER.addSubnet('198.18.0.0', 15, 'ipv4'); // benchmarking (RFC 2544)
+NEVER.addSubnet('198.51.100.0', 24, 'ipv4'); // TEST-NET-2 documentation
+NEVER.addSubnet('203.0.113.0', 24, 'ipv4'); // TEST-NET-3 documentation
 NEVER.addSubnet('224.0.0.0', 4, 'ipv4');
 NEVER.addSubnet('240.0.0.0', 4, 'ipv4');
 NEVER.addAddress('::', 'ipv6');
+NEVER.addRange('::2', '::ffff:ffff', 'ipv6'); // deprecated IPv4-compatible ::/96 (keeps ::1 private)
+NEVER.addSubnet('::ffff:0:0:0', 96, 'ipv6'); // RFC 2765 SIIT IPv4-translated
+NEVER.addSubnet('64:ff9b::', 96, 'ipv6'); // NAT64 well-known
+NEVER.addSubnet('64:ff9b:1::', 48, 'ipv6'); // NAT64 local-use
+NEVER.addSubnet('100::', 64, 'ipv6'); // discard-only
+NEVER.addSubnet('100:0:0:1::', 64, 'ipv6'); // dummy IPv6 prefix (RFC 9780)
+NEVER.addSubnet('2001::', 32, 'ipv6'); // Teredo tunneling (RFC 4380)
+NEVER.addSubnet('2001:2::', 48, 'ipv6'); // benchmarking (RFC 5180)
+NEVER.addSubnet('2001:10::', 28, 'ipv6'); // deprecated ORCHID (RFC 4843)
+NEVER.addSubnet('2001:20::', 28, 'ipv6'); // ORCHIDv2 (RFC 7343)
+NEVER.addSubnet('2001:30::', 28, 'ipv6'); // Drone Remote ID (RFC 9374)
+NEVER.addSubnet('2001:db8::', 32, 'ipv6'); // documentation
+NEVER.addSubnet('2002::', 16, 'ipv6'); // 6to4
+NEVER.addSubnet('3fff::', 20, 'ipv6'); // documentation (RFC 9637)
+NEVER.addSubnet('5f00::', 16, 'ipv6'); // SRv6 SIDs (RFC 9602)
 NEVER.addSubnet('fe80::', 10, 'ipv6');
+NEVER.addSubnet('fec0::', 10, 'ipv6'); // deprecated site-local
 NEVER.addSubnet('ff00::', 8, 'ipv6');
 
 const PRIVATE = new net.BlockList();
@@ -43,11 +65,6 @@ PRIVATE.addSubnet('172.16.0.0', 12, 'ipv4');
 PRIVATE.addSubnet('192.168.0.0', 16, 'ipv4');
 PRIVATE.addSubnet('100.64.0.0', 10, 'ipv4'); // carrier-grade NAT, also Tailscale
 PRIVATE.addSubnet('127.0.0.0', 8, 'ipv4');
-PRIVATE.addSubnet('192.0.0.0', 24, 'ipv4');
-PRIVATE.addSubnet('192.0.2.0', 24, 'ipv4');
-PRIVATE.addSubnet('198.18.0.0', 15, 'ipv4');
-PRIVATE.addSubnet('198.51.100.0', 24, 'ipv4');
-PRIVATE.addSubnet('203.0.113.0', 24, 'ipv4');
 PRIVATE.addAddress('::1', 'ipv6');
 PRIVATE.addSubnet('fc00::', 7, 'ipv6');
 
@@ -209,7 +226,7 @@ async function open(input, options = {}) {
 
   try {
     for (let hop = 0; ; hop++) {
-      const allowPrivate = Boolean(allowPrivateHost(bareHostname(url)));
+      const allowPrivate = Boolean(allowPrivateHost(bareHostname(url), url));
       if (isForbiddenLiteral(url, allowPrivate)) throw blockedError(bareHostname(url));
 
       const res = await requestOnce(url, {
@@ -230,7 +247,7 @@ async function open(input, options = {}) {
       }
 
       if (REDIRECT_CODES.has(res.statusCode) && res.headers.location) {
-        res.resume();
+        res.destroy();
         if (hop >= maxRedirects) throw new Error(`${originHost} redirected too many times`);
         url = parseHttpUrl(res.headers.location, url);
         continue;
@@ -295,7 +312,11 @@ export async function fetchBuffer(input, options = {}) {
         callback();
       }
     });
-    await pipeline(res, ...decodeStreams(res), byteLimit(maxBytes), sink);
+    const decoders = decodeStreams(res);
+    // Bound raw compressed wire bytes as well as decompressed output to stop zero-output gzip/br floods.
+    const limiters =
+      decoders.length > 0 ? [byteLimit(maxBytes + 64 * 1024), ...decoders, byteLimit(maxBytes)] : [byteLimit(maxBytes)];
+    await pipeline(res, ...limiters, sink);
     return { status: res.statusCode, headers: res.headers, url: url.href, body: Buffer.concat(chunks) };
   } catch (err) {
     res.destroy();
@@ -340,13 +361,14 @@ export async function downloadToFile(input, destPath, options = {}) {
       res.destroy();
       throw new Error(`Download failed with HTTP ${res.statusCode}`);
     }
+    const decoders = decodeStreams(res);
     const declared = Number(res.headers['content-length']);
-    if (Number.isFinite(declared) && declared > maxBytes && !res.headers['content-encoding']) {
+    if (Number.isFinite(declared) && declared > maxBytes && decoders.length === 0) {
       res.destroy();
       throw new UserError(`The file is larger than the ${formatBytes(maxBytes)} limit.`, 502);
     }
     let bytes = 0;
-    const total = declared > 0 && !res.headers['content-encoding'] ? declared : 0;
+    const total = declared > 0 && decoders.length === 0 ? declared : 0;
     const counter = new Transform({
       transform(chunk, _encoding, callback) {
         bytes += chunk.length;
@@ -354,7 +376,9 @@ export async function downloadToFile(input, destPath, options = {}) {
         callback(null, chunk);
       }
     });
-    await pipeline(res, ...decodeStreams(res), byteLimit(maxBytes), counter, fs.createWriteStream(destPath));
+    const limiters =
+      decoders.length > 0 ? [byteLimit(maxBytes + 64 * 1024), ...decoders, byteLimit(maxBytes)] : [byteLimit(maxBytes)];
+    await pipeline(res, ...limiters, counter, fs.createWriteStream(destPath));
     return { bytes, contentType: String(res.headers['content-type'] || ''), url: url.href };
   } catch (err) {
     res.destroy();

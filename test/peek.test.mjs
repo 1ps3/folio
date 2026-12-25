@@ -63,7 +63,8 @@ const peek = (file, extra = {}) =>
 before(async () => {
   catalog = await mockUpstream((req, res, url) => {
     const file = {
-      '/novel.epub': novel, '/whole/novel.epub': novel, '/heavy.epub': heavy, '/gutenberg.epub': gutenberg, '/scan.epub': scan,
+      '/novel.epub': novel, '/whole/novel.epub': novel, '/heavy.epub': heavy, '/capped/heavy.epub': heavy,
+      '/gutenberg.epub': gutenberg, '/scan.epub': scan,
       '/paper.pdf': tinyPdf(), '/junk.epub': Buffer.alloc(4000, 7), '/moved.epub': novel
     }[url.pathname];
     if (url.pathname === '/start.epub') {
@@ -73,6 +74,19 @@ before(async () => {
     if (url.pathname === '/signin.epub') {
       res.writeHead(200, { 'content-type': 'text/html' });
       return res.end('<!doctype html><html><body>Please sign in</body></html>');
+    }
+    if (url.pathname === '/tiny-range.epub') {
+      res.writeHead(206, { 'content-range': 'bytes 0-0/10000000', 'content-length': 1 });
+      return res.end(Buffer.from([0x50]));
+    }
+    if (url.pathname === '/bad-range.epub') {
+      res.writeHead(206, { 'content-range': 'bytes 0-100/10000000', 'content-length': 1 });
+      return res.end(Buffer.from([0x50]));
+    }
+    if (url.pathname === '/giant-range.epub') {
+      const chunk = Buffer.alloc(32 * 1024, 0x50);
+      res.writeHead(206, { 'content-range': `bytes 0-${chunk.length - 1}/999999999999`, 'content-length': chunk.length });
+      return res.end(chunk);
     }
     if (!file) {
       res.writeHead(404);
@@ -84,7 +98,9 @@ before(async () => {
       return res.end(file);
     }
     const start = Number(range[1]);
-    const part = file.subarray(start, Number(range[2]) + 1);
+    const requestedEnd = Number(range[2]) + 1;
+    const end = url.pathname.startsWith('/capped/') ? Math.min(requestedEnd, start + 64 * 1024) : requestedEnd;
+    const part = file.subarray(start, end);
     res.writeHead(206, { 'content-range': `bytes ${start}-${start + part.length - 1}/${file.length}`, 'content-length': part.length });
     return res.end(part);
   });
@@ -152,6 +168,12 @@ describe('looking inside a search result', () => {
     assert.equal(requestsFor('/whole/novel.epub').length, 1);
   });
 
+  test('a server that caps 206 range responses to 64 KB still peeks cleanly', async () => {
+    const res = await peek('/capped/heavy.epub');
+    assert.equal(res.statusCode, 200, res.body);
+    assert.match(res.json().blocks[1].text, /^It was heavy/);
+  });
+
   test('follows a "your download has started" page', async () => {
     const res = await peek('/start.epub');
     assert.equal(res.statusCode, 200, res.body);
@@ -188,11 +210,26 @@ describe('looking inside a search result', () => {
   });
 
   test('a private address that is nobody’s catalog is refused', async () => {
-    db.prepare('UPDATE directories SET enabled = 0 WHERE id = ?').run(dirId);
+    // Disabling a directory via API clears the peek cache too (even for previously cached URLs).
+    assert.equal((await peek('/novel.epub')).statusCode, 200);
+    const disable = await app.inject({
+      method: 'PATCH',
+      url: `/api/directories/${dirId}`,
+      payload: { enabled: 0 },
+      headers: { 'content-type': 'application/json' }
+    });
+    assert.equal(disable.statusCode, 200);
     const before = catalog.requests.length;
+    assert.equal((await peek('/novel.epub')).statusCode, 502);
     assert.equal((await peek('/moved.epub')).statusCode, 502);
     assert.equal(catalog.requests.length, before);
-    db.prepare('UPDATE directories SET enabled = 1 WHERE id = ?').run(dirId);
+    const enable = await app.inject({
+      method: 'PATCH',
+      url: `/api/directories/${dirId}`,
+      payload: { enabled: 1 },
+      headers: { 'content-type': 'application/json' }
+    });
+    assert.equal(enable.statusCode, 200);
   });
 
   test('a file in a local folder is read where it lies', async () => {
@@ -203,6 +240,21 @@ describe('looking inside a search result', () => {
     assert.equal(res.statusCode, 200, res.body);
     assert.equal(res.json().from, 'Chapter 1. The Visit');
     assert.ok(fs.existsSync(path.join(WATCH_DIR, 'evening.epub')));
+  });
+
+  test('rejects 1-byte 206 amplification, inconsistent Content-Range, and oversized declared files', async () => {
+    const tiny = await peek('/tiny-range.epub');
+    assert.equal(tiny.statusCode, 502);
+    assert.match(tiny.json().error, /too small/);
+    assert.equal(requestsFor('/tiny-range.epub').length, 1, 'aborts after the first tiny chunk');
+
+    const bad = await peek('/bad-range.epub');
+    assert.equal(bad.statusCode, 502);
+    assert.match(bad.json().error, /cannot place/);
+
+    const giant = await peek('/giant-range.epub');
+    assert.equal(giant.statusCode, 502);
+    assert.match(giant.json().error, /too large/);
   });
 
   test('only an OpenLibrary work can be described', async () => {

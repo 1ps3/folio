@@ -2,7 +2,7 @@
 // them. An entry keeps what the search result knew, so the book can be fetched
 // later. It leaves the list by itself once Folio holds a file for that book.
 
-import { cacheCover, fetchOptionsFor, parseRequest } from './acquire.mjs';
+import { cacheCover, coverFetchOptionsFor, parseRequest } from './acquire.mjs';
 import { db, getSettingsMap, newId } from './db.mjs';
 import { UserError } from './errors.mjs';
 import { dropUnusedCover, findOnTbr, removeFromTbr } from './library.mjs';
@@ -50,7 +50,7 @@ export async function addToTbr(raw) {
     item.sourceId, item.sourceName, item.spineColor, item.spineDark);
 
   // Kept here, because a catalog only hands out artwork for a recent search.
-  const cover = await cacheCover(item.coverUrl, id, fetchOptionsFor(item));
+  const cover = await cacheCover(item.coverUrl, id, coverFetchOptionsFor(item));
   if (cover && !db.prepare('UPDATE tbr SET cover_url = ? WHERE id = ?').run(cover, id).changes) {
     dropUnusedCover(cover); // taken off the list while the cover was arriving
   }

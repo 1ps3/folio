@@ -1,8 +1,11 @@
+import dns from 'node:dns';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import nodemailer from 'nodemailer';
-import { effectiveCwaIngestDir, getSettingsMap, resolveBookFile } from './db.mjs';
+import { CWA_INGEST_DIR, effectiveCwaIngestDir, getSettingsMap, resolveBookFile } from './db.mjs';
 import { UserError, errorMessage } from './errors.mjs';
+import { classifyAddress } from './net.mjs';
 
 /** Amazon rejects Send-to-Kindle email attachments above 50 MB. */
 const KINDLE_EMAIL_LIMIT_BYTES = 50 * 1024 * 1024;
@@ -13,9 +16,14 @@ export function safeFileBase(text) {
     .replace(/[^\p{L}\p{N}._ -]/gu, '')
     .replace(/\s+/g, ' ')
     .trim()
+    .replace(/^\.+/, '')
     .slice(0, 120)
     .replace(/[. ]+$/, '');
-  return clean || 'book';
+  if (!clean) return 'book';
+  if (/^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(?:\s*\.|$)/i.test(clean)) {
+    return `_${clean}`.slice(0, 120).replace(/[. ]+$/, '');
+  }
+  return clean;
 }
 
 export function copyToCwaIngest(filePath, baseName) {
@@ -23,7 +31,19 @@ export function copyToCwaIngest(filePath, baseName) {
     throw new UserError('There is no EPUB on file for this book yet. Fetch one from Dig Next or upload one first.', 409);
   }
   const targetDir = effectiveCwaIngestDir();
-  fs.mkdirSync(targetDir, { recursive: true });
+  if (targetDir === CWA_INGEST_DIR) {
+    fs.mkdirSync(targetDir, { recursive: true });
+  } else {
+    let isDir = false;
+    try {
+      isDir = fs.statSync(targetDir).isDirectory();
+    } catch {
+      isDir = false;
+    }
+    if (!isDir) {
+      throw new UserError(`Folio cannot write to the Calibre-Web-Automated folder ${targetDir}.`, 409);
+    }
+  }
   const ext = path.extname(filePath) || '.epub';
   const dest = path.join(targetDir, `${safeFileBase(baseName)}${ext}`);
   fs.copyFileSync(filePath, dest);
@@ -31,21 +51,71 @@ export function copyToCwaIngest(filePath, baseName) {
 }
 
 /** True when someone pointed Folio at Calibre-Web-Automated: docker-compose.yml does, or the setting under Directories. */
-function usesCwa(settings) {
+export function usesCwa(settings) {
   return Boolean(process.env.CWA_INGEST_DIR || (settings.cwaIngestDir || '').trim());
 }
 
-/** A mail server's refusal in words that say what to do about it. */
+/** True when an address refers strictly to this machine's loopback interface. */
+function isLoopbackAddress(address) {
+  const clean = String(address || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (clean === 'localhost' || clean === '::1') return true;
+  if (clean.startsWith('127.') && net.isIP(clean) === 4) return true;
+  if (clean.startsWith('::ffff:127.')) return true;
+  return false;
+}
+
+/** Resolves an SMTP host and rejects NEVER-reachable addresses (cloud metadata, link-local, etc.). */
+async function resolveSmtpTarget(rawHost) {
+  const host = String(rawHost || '').trim().replace(/^\[|\]$/g, '');
+  if (!host) throw new UserError('Add a mail server (SMTP host) under Directories.', 400);
+  if (net.isIP(host)) {
+    if (classifyAddress(host) === 'blocked') {
+      throw new UserError('Folio will not connect to that reserved address as a mail server.', 400);
+    }
+    return { connectHost: host, servername: undefined, loopback: isLoopbackAddress(host) };
+  }
+  let addresses;
+  try {
+    addresses = await dns.promises.lookup(host, { all: true });
+  } catch (err) {
+    throw new UserError(mailProblem({ code: 'EDNS', message: errorMessage(err) }), 502);
+  }
+  const allowed = addresses.filter((entry) => classifyAddress(entry.address) !== 'blocked');
+  if (allowed.length === 0) {
+    throw new UserError('Folio will not connect to that reserved address as a mail server.', 400);
+  }
+  return {
+    connectHost: allowed[0].address,
+    servername: host,
+    loopback: isLoopbackAddress(host) || allowed.every((entry) => isLoopbackAddress(entry.address))
+  };
+}
+
+/** A mail server's refusal in words that say what to do about it, without echoing arbitrary service banners. */
 function mailProblem(err) {
   const detail = errorMessage(err);
   if (err?.code === 'EAUTH') {
-    return `The mail server refused the user name or password. Gmail, Outlook and iCloud want an app password here, not your normal one. (${detail})`;
+    return 'The mail server refused the user name or password. Gmail, Outlook and iCloud want an app password here, not your normal one.';
   }
-  if (err?.code === 'EDNS' || /ENOTFOUND|EAI_AGAIN/.test(detail)) return `There is no mail server by that name. Check the SMTP host. (${detail})`;
-  if (err?.code === 'ECONNECTION' || err?.code === 'ETIMEDOUT' || err?.code === 'ESOCKET') {
-    return `Folio could not connect to the mail server. Check the SMTP host and port. (${detail})`;
+  if (err?.code === 'EDNS' || /ENOTFOUND|EAI_AGAIN/.test(detail)) {
+    return 'There is no mail server by that name. Check the SMTP host.';
   }
-  return `The mail server did not accept the delivery: ${detail}`;
+  if (err?.code === 'ETLS' || /STARTTLS|TLS|certificate|self-signed/i.test(detail)) {
+    return 'Folio could not establish a secure TLS connection to the mail server. Check the SMTP host and port.';
+  }
+  if (
+    err?.code === 'ECONNECTION' ||
+    err?.code === 'ETIMEDOUT' ||
+    err?.code === 'ESOCKET' ||
+    err?.code === 'EPROTOCOL' ||
+    /Invalid greeting|Greeting never received/i.test(detail)
+  ) {
+    return 'Folio could not connect to the mail server. Check the SMTP host and port.';
+  }
+  const code = typeof err?.responseCode === 'number' && err.responseCode >= 400 && err.responseCode < 600
+    ? ` (SMTP ${err.responseCode})`
+    : '';
+  return `The mail server did not accept the delivery${code}.`;
 }
 
 /** Emails one attachment to the Kindle address. */
@@ -55,10 +125,16 @@ async function mailToKindle(settings, { subject, text, attachment }) {
     throw new UserError('Add the approved sender email under Directories before emailing a Kindle.', 400);
   }
   const port = Number(settings.smtpPort) || 587;
+  const secure = port === 465;
+  const target = await resolveSmtpTarget(settings.smtpHost);
+  // Prevent STARTTLS downgrade when authenticating or using Submission port 587 to a non-loopback host.
+  const requireTLS = !secure && !target.loopback && (port === 587 || Boolean(settings.smtpUser || settings.smtpPass));
   const transporter = nodemailer.createTransport({
-    host: settings.smtpHost,
+    host: target.connectHost,
+    servername: target.servername,
     port,
-    secure: port === 465,
+    secure,
+    requireTLS,
     auth: settings.smtpUser ? { user: settings.smtpUser, pass: settings.smtpPass || '' } : undefined,
     connectionTimeout: 15000,
     greetingTimeout: 15000,
@@ -102,7 +178,7 @@ export async function sendKindleTest() {
 
   const dir = effectiveCwaIngestDir(settings);
   try {
-    fs.mkdirSync(dir, { recursive: true });
+    if (!fs.statSync(dir).isDirectory()) throw new Error('not a directory');
     fs.accessSync(dir, fs.constants.W_OK);
   } catch {
     throw new UserError(`Folio cannot write to the Calibre-Web-Automated folder ${dir}.`, 409);

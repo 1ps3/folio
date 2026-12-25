@@ -43,7 +43,7 @@ export const AddView: React.FC<AddViewProps> = ({
     }
   }, [initialMode]);
 
-  const effectiveImportShelf = importShelfId || shelves[0]?.id || '';
+  const effectiveImportShelf = shelves.some((s) => s.id === importShelfId) ? importShelfId : shelves[0]?.id || '';
 
   const handleImportCsv = async (file: File) => {
     if (importingCsv) return;
@@ -111,7 +111,7 @@ export const AddView: React.FC<AddViewProps> = ({
         >
           <Book3D
             title={draft.title}
-            coverUrl={started ? draft.coverUrl || STOCK_COVER : ''}
+            coverUrl={started ? (draft.coverUrl ? api.searchCoverSrc(draft.coverUrl) : STOCK_COVER) : ''}
             pages={draft.pages}
             size="md"
             pose="angled"

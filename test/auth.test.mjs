@@ -15,7 +15,7 @@ fs.writeFileSync(path.join(distDir, 'icon.svg'), '<svg xmlns="http://www.w3.org/
 
 const { buildApp } = await import('../server/app.mjs');
 const { closeDb } = await import('../server/db.mjs');
-const { isCrossSiteWrite, parseAllowedOrigins, parseTrustProxy } = await import('../server/auth.mjs');
+const { failureKey, isCrossSiteWrite, parseAllowedOrigins, parseTrustProxy } = await import('../server/auth.mjs');
 
 const basic = (user, pass) => `Basic ${Buffer.from(`${user}:${pass}`).toString('base64')}`;
 const cookieOf = (res) => String(res.headers['set-cookie'] || '').split(';')[0];
@@ -51,6 +51,31 @@ describe('writes started by another website', () => {
     assert.deepEqual([...allowed], ['https://books.example', 'http://nas.lan:8080']);
     assert.equal(isCrossSiteWrite(post({ host: 'folio:3000', origin: 'https://books.example', 'sec-fetch-site': 'cross-site' }), allowed), false);
     assert.equal(isCrossSiteWrite(post({ host: 'folio:3000', origin: 'https://other.example', 'sec-fetch-site': 'cross-site' }), allowed), true);
+  });
+
+  test('rejects non-HTTP schemes, cross-scheme origins, and cross-origin Referers', () => {
+    assert.equal(isCrossSiteWrite(post({ origin: 'ftp://192.168.1.20:3000' })), true);
+    assert.equal(isCrossSiteWrite(post({ origin: 'http://192.168.1.20:3000', 'x-forwarded-proto': 'https' })), true);
+    assert.equal(isCrossSiteWrite({ method: 'POST', protocol: 'https', headers: { host: 'books.example', origin: 'http://books.example' } }), true);
+    assert.equal(isCrossSiteWrite(post({ referer: 'https://evil.example/attack' })), true);
+    assert.equal(isCrossSiteWrite(post({ referer: 'http://192.168.1.20:3000/library' })), false);
+    assert.equal(
+      isCrossSiteWrite(
+        { method: 'POST', protocol: 'http', host: 'folio:3000', headers: { host: 'folio:3000', 'x-forwarded-host': 'evil.example', origin: 'http://evil.example' } },
+        new Set(),
+        { trustProxy: true }
+      ),
+      true,
+      'untrusted x-forwarded-host is ignored when trustProxy is active'
+    );
+  });
+
+  test('buckets IPv6 lockout keys by /64 while keeping IPv4-mapped addresses distinct', () => {
+    assert.equal(failureKey('2001:db8:abcd:0001::1'), failureKey('2001:db8:abcd:0001::beef'));
+    assert.notEqual(failureKey('2001:db8:abcd:0001::1'), failureKey('2001:db8:abcd:0002::1'));
+    assert.equal(failureKey('::ffff:10.8.8.1'), '10.8.8.1');
+    assert.notEqual(failureKey('::ffff:10.8.8.1'), failureKey('::ffff:10.8.8.2'));
+    assert.equal(failureKey('::1'), '::1');
   });
 
   test('scripts and reads are left alone', () => {
@@ -134,10 +159,13 @@ describe('with FOLIO_PASSWORD set', () => {
     }
   });
 
-  test('the health check and the home-screen files stay reachable', async () => {
+  test('the health check and the home-screen files stay reachable without leaking library counts', async () => {
     const health = await app.inject({ method: 'GET', url: '/api/health' });
     assert.equal(health.statusCode, 200);
-    assert.equal(health.json().ok, true);
+    assert.deepEqual(health.json(), { ok: true }, 'unauthenticated health omits library metadata');
+    const authedHealth = await app.inject({ method: 'GET', url: '/api/health', headers: good });
+    assert.equal(authedHealth.statusCode, 200);
+    assert.equal(typeof authedHealth.json().books, 'number');
     assert.equal((await app.inject({ method: 'GET', url: '/manifest.webmanifest' })).statusCode, 200);
     assert.equal((await app.inject({ method: 'GET', url: '/icon.svg' })).statusCode, 200);
     assert.equal((await app.inject({ method: 'GET', url: '/api/health?x=1' })).statusCode, 200);
@@ -259,6 +287,69 @@ describe('with FOLIO_PASSWORD set', () => {
     const settings = (await app.inject({ method: 'GET', url: '/api/settings', headers: good })).json();
     assert.equal(Object.keys(settings).some((k) => k.startsWith('internal')), false);
     assert.equal(JSON.stringify(settings).match(/[0-9a-f]{64}/), null);
+  });
+
+  test('sends defense-in-depth CSP, framing, and cache-control headers', async () => {
+    const res = await app.inject({ method: 'GET', url: '/', headers: good });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.headers['x-frame-options'], 'DENY');
+    const csp = String(res.headers['content-security-policy'] || '');
+    assert.match(csp, /frame-ancestors 'none'/);
+    assert.match(csp, /default-src 'self'/);
+    assert.match(csp, /object-src 'none'/);
+    assert.match(csp, /script-src 'self' 'wasm-unsafe-eval'/);
+
+    const opds = await app.inject({ method: 'GET', url: '/opds', headers: good });
+    assert.equal(opds.statusCode, 200);
+    assert.equal(opds.headers['cache-control'], 'no-store');
+
+    const crossSearch = await app.inject({
+      method: 'GET',
+      url: '/api/search?q=test',
+      headers: { ...good, 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'no-cors' }
+    });
+    assert.equal(crossSearch.statusCode, 403);
+  });
+
+  test('IPv6 lockout groups addresses by /64 prefix', async () => {
+    for (let i = 1; i <= 20; i++) {
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/books',
+        headers: { authorization: basic('folio', `bad-${i}`) },
+        remoteAddress: `2001:db8:1111:2222::${i.toString(16)}`
+      });
+      assert.equal(res.statusCode, 401);
+    }
+    const locked = await app.inject({
+      method: 'GET',
+      url: '/api/books',
+      headers: good,
+      remoteAddress: '2001:db8:1111:2222::ffff'
+    });
+    assert.equal(locked.statusCode, 429);
+    const otherSubnet = await app.inject({
+      method: 'GET',
+      url: '/api/books',
+      headers: good,
+      remoteAddress: '2001:db8:1111:3333::1'
+    });
+    assert.equal(otherSubnet.statusCode, 200);
+  });
+
+  test('session cookie Secure flag uses rightmost x-forwarded-proto when trustProxy is off', async () => {
+    const downgraded = await app.inject({
+      method: 'GET',
+      url: '/',
+      headers: { ...good, 'x-forwarded-proto': 'http, https' }
+    });
+    assert.match(String(downgraded.headers['set-cookie']), /; Secure$/);
+    const spoofed = await app.inject({
+      method: 'GET',
+      url: '/',
+      headers: { ...good, 'x-forwarded-proto': 'https, http' }
+    });
+    assert.doesNotMatch(String(spoofed.headers['set-cookie']), /; Secure$/);
   });
 
   test('without FOLIO_TRUST_PROXY nobody is believed about another address', async () => {

@@ -49,7 +49,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
   const [apiKey, setApiKey] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [testingId, setTestingId] = useState<string | null>(null);
+  const [testingIds, setTestingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; message: string }>>({});
 
   // Only what has been typed is kept here. Everything else shows the saved
@@ -121,7 +121,12 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
   };
 
   const handleTest = async (dir: DirectorySource) => {
-    setTestingId(dir.id);
+    if (testingIds.has(dir.id)) return;
+    setTestingIds((prev) => {
+      const next = new Set(prev);
+      next.add(dir.id);
+      return next;
+    });
     try {
       const res = await api.testDirectory(dir.id);
       setTestResults((prev) => ({
@@ -134,7 +139,11 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
         [dir.id]: { ok: false, message: err instanceof Error ? err.message : 'Connection failed' }
       }));
     } finally {
-      setTestingId(null);
+      setTestingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(dir.id);
+        return next;
+      });
     }
   };
 
@@ -237,11 +246,11 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                   <button
                     type="button"
                     onClick={() => handleTest(dir)}
-                    disabled={testingId === dir.id}
+                    disabled={testingIds.has(dir.id)}
                     className="inline-flex items-center gap-1.5 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/12 rounded-md px-2.5 py-1.5 font-mono-editorial text-[11px] text-[#c9c4ba] cursor-pointer"
                   >
                     <PlugsConnected size={12} />
-                    {testingId === dir.id ? 'Testing…' : 'Test'}
+                    {testingIds.has(dir.id) ? 'Testing…' : 'Test'}
                   </button>
 
                   <button

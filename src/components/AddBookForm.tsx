@@ -51,6 +51,7 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
   const [lookingUp, setLookingUp] = useState(false);
   const [scanning, setScanning] = useState(false);
   const scanButtonRef = useRef<HTMLButtonElement>(null);
+  const lookedUpIsbn = useRef('');
   const [title, setTitle] = useState('');
   const [author, setAuthor] = useState('');
   const [year, setYear] = useState('');
@@ -78,8 +79,18 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
   // The shelf picked earlier may have been removed since; fall back to the first one.
   const chosenShelfId = shelves.some((s) => s.id === shelfId) ? shelfId : shelves[0]?.id || '';
 
+  const clearLookupFields = () => {
+    setYear('');
+    setPages('320');
+    setCoverUrl('');
+    lookedUpIsbn.current = '';
+  };
+
   const lookUp = async (number: string) => {
     if (!number || lookingUp) return;
+    if (lookedUpIsbn.current && number !== lookedUpIsbn.current) {
+      clearLookupFields();
+    }
     // A number is on its way, typed or scanned, so the camera has nothing left to do.
     setScanning(false);
     setLookingUp(true);
@@ -90,6 +101,7 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
       setYear(info.year);
       setPages(String(info.pages));
       setCoverUrl(info.coverUrl);
+      lookedUpIsbn.current = number;
       onNotify(`Found “${info.title}” via OpenLibrary`);
     } catch (err) {
       onNotify(errorText(err, 'ISBN not found'));
@@ -112,6 +124,7 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
     setYear('');
     setPages('320');
     setCoverUrl('');
+    lookedUpIsbn.current = '';
     setMarginalia('');
     setFile(null);
   };
@@ -227,7 +240,13 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
             <input
               type="text"
               value={isbn}
-              onChange={(e) => setIsbn(e.target.value)}
+              onChange={(e) => {
+                const val = e.target.value;
+                setIsbn(val);
+                if (lookedUpIsbn.current && val.trim() !== lookedUpIsbn.current) {
+                  clearLookupFields();
+                }
+              }}
               onKeyDown={(e) => {
                 // Enter in this box looks the number up; it does not submit a half-filled form.
                 if (e.key === 'Enter') {
@@ -281,7 +300,11 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
             <input
               type="file"
               accept={BOOK_FILE_TYPES}
-              onChange={(e) => setFile(e.target.files?.[0] || null)}
+              onChange={(e) => {
+                const picked = e.target.files?.[0];
+                e.target.value = '';
+                if (picked) setFile(picked);
+              }}
               className="hidden"
             />
             <span className={`text-[#c9c4ba] break-all ${roomy ? 'text-[13px]' : 'font-mono-editorial text-[11px]'}`}>

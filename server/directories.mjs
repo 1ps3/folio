@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { XMLParser } from 'fast-xml-parser';
-import { db, pickSpineColors } from './db.mjs';
+import { COVER_CACHE_DIR, CWA_INGEST_DIR, DATA_DIR, EPUB_DIR, ROOT_DIR, WATCH_DIR, db, pickSpineColors } from './db.mjs';
 import { UserError, errorMessage } from './errors.mjs';
 import { fetchJson, fetchText, isForbiddenLiteral, parseHttpUrl } from './net.mjs';
 
@@ -20,6 +20,8 @@ const xmlParser = new XMLParser({
 export const USER_DIRECTORY_KINDS = ['opds', 'local_folder', 'shelfmark', 'readarr'];
 const BOOK_FILE = /\.(epub|pdf)$/i;
 const RESULTS_PER_SOURCE = 12;
+const SEARCH_TERMS = /\{searchTerms\??\}/;
+const SEARCH_TERMS_ALL = /\{searchTerms\??\}/g;
 
 function toArray(val) {
   if (val === undefined || val === null || val === '') return [];
@@ -41,15 +43,15 @@ function clip(text, max) {
 
 function hostnameOf(rawUrl) {
   try {
-    return new URL(String(rawUrl).replaceAll('{searchTerms}', 'x')).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    return new URL(String(rawUrl).replace(SEARCH_TERMS_ALL, 'x')).hostname.replace(/^\[|\]$/g, '').toLowerCase();
   } catch {
     return '';
   }
 }
 
-function originOf(rawUrl) {
+export function originOf(rawUrl) {
   try {
-    const origin = new URL(String(rawUrl).replaceAll('{searchTerms}', 'x')).origin;
+    const origin = new URL(String(rawUrl).replace(SEARCH_TERMS_ALL, 'x')).origin;
     return origin === 'null' ? '' : origin;
   } catch {
     return '';
@@ -69,10 +71,24 @@ export function allowedPrivateHosts() {
   return hosts;
 }
 
-/** Network policy for links that came from outside: private hosts only if the user added them. */
+/** Exact origins (scheme + host + port) of enabled user-added network directories. */
+export function allowedPrivateOrigins() {
+  const origins = new Set();
+  const rows = db
+    .prepare("SELECT url FROM directories WHERE enabled = 1 AND built_in = 0 AND kind IN ('opds', 'shelfmark', 'readarr')")
+    .all();
+  for (const row of rows) {
+    const origin = originOf(row.url);
+    if (origin) origins.add(origin);
+  }
+  return origins;
+}
+
+/** Network policy for links that came from outside: private addresses only on exact origins the user added. */
 export function privateHostPolicy() {
+  const origins = allowedPrivateOrigins();
   const hosts = allowedPrivateHosts();
-  return (hostname) => hosts.has(hostname);
+  return (hostname, url) => (url ? origins.has(url.origin) : hosts.has(hostname));
 }
 
 export function findDirectory(id) {
@@ -92,22 +108,92 @@ export function buildAuthHeaders(dir) {
 }
 
 /**
- * Request options for a fetch made on behalf of a directory. Its own host may
- * be on the home network. Its credentials go to the exact origin it was
- * configured with and nowhere else: not another port on that machine, and not
- * plain http when the directory is https. The check runs on every hop, so a
- * redirect that lands back on that origin is signed in.
+ * Request options for a fetch made on behalf of a directory. Its own exact
+ * origin (scheme, host and port) may live on the home network, and its
+ * credentials go to that exact origin and nowhere else. A directory cannot
+ * pivot into other directories' private origins or arbitrary ports on its host.
  */
 export function directoryFetchOptions(dir, extra = {}) {
   const ownHost = hostnameOf(dir.url);
   const ownOrigin = originOf(dir.url);
-  const others = allowedPrivateHosts();
   const credentials = dir.built_in ? {} : buildAuthHeaders(dir);
   return {
     ...extra,
-    allowPrivateHost: (hostname) => (Boolean(ownHost) && hostname === ownHost) || others.has(hostname),
+    allowPrivateHost: (hostname, url) => Boolean(ownOrigin) && (url ? url.origin === ownOrigin : hostname === ownHost),
     authHeaders: (url) => (ownOrigin && url.origin === ownOrigin ? credentials : {})
   };
+}
+
+function isSameOrInside(root, candidate) {
+  const normRoot = process.platform === 'win32' ? root.toLowerCase() : root;
+  const normCandidate = process.platform === 'win32' ? candidate.toLowerCase() : candidate;
+  if (normRoot === normCandidate) return true;
+  return isInsideRoot(normRoot, normCandidate);
+}
+
+const POSIX_SENSITIVE_ROOTS = ['/etc', '/proc', '/sys', '/dev', '/root', '/bin', '/sbin', '/usr', '/lib', '/lib64', '/boot', '/run', '/var/run'];
+
+/**
+ * Validates a server folder path supplied over the API (local_folder or cwaIngestDir).
+ * Refuses filesystem roots, system directories, and Folio's own internal code/storage
+ * folders, and enforces FOLIO_ALLOWED_PATHS when configured.
+ */
+export function validateServerDirPath(rawPath, purpose = 'local_folder') {
+  const value = String(rawPath ?? '').trim();
+  const label = purpose === 'cwa_ingest' ? 'The ingest folder' : 'The folder';
+  if (!value || value.length > 2000 || value.includes('\0') || !path.isAbsolute(value)) {
+    throw new UserError(
+      purpose === 'cwa_ingest'
+        ? 'The ingest folder must be a full path on the server.'
+        : 'Enter the full path of a folder on the server, for example /watch.',
+      400
+    );
+  }
+  const resolved = path.resolve(value);
+  if (path.dirname(resolved) === resolved) {
+    throw new UserError(`${label} cannot be the filesystem root.`, 400);
+  }
+
+  const forbidden = [
+    EPUB_DIR,
+    COVER_CACHE_DIR,
+    path.join(ROOT_DIR, 'server'),
+    path.join(ROOT_DIR, 'dist'),
+    path.join(ROOT_DIR, 'src'),
+    path.join(ROOT_DIR, 'sw'),
+    path.join(ROOT_DIR, 'node_modules')
+  ];
+  if (forbidden.some((dir) => isSameOrInside(dir, resolved))) {
+    throw new UserError(`${label} cannot point inside Folio's own application or storage folders.`, 400);
+  }
+  if (purpose === 'cwa_ingest' && (process.platform === 'win32' ? resolved.toLowerCase() === DATA_DIR.toLowerCase() : resolved === DATA_DIR)) {
+    throw new UserError(`${label} must be its own subfolder rather than Folio's main data folder.`, 400);
+  }
+  if (process.platform !== 'win32') {
+    if (POSIX_SENSITIVE_ROOTS.some((sys) => isSameOrInside(sys, resolved))) {
+      throw new UserError(`${label} cannot point to a system directory.`, 400);
+    }
+  } else {
+    const winRoot = process.env.SystemRoot || 'C:\\Windows';
+    const winBlocked = [winRoot, 'C:\\Program Files', 'C:\\Program Files (x86)'].filter(Boolean);
+    if (winBlocked.some((sys) => isSameOrInside(path.resolve(sys), resolved))) {
+      throw new UserError(`${label} cannot point to a system directory.`, 400);
+    }
+  }
+
+  const allowEnv = String(process.env.FOLIO_ALLOWED_PATHS || '').trim();
+  if (allowEnv) {
+    const allowedRoots = allowEnv
+      .split(path.delimiter)
+      .map((entry) => entry.trim())
+      .filter((entry) => entry && path.isAbsolute(entry))
+      .map((entry) => path.resolve(entry));
+    allowedRoots.push(WATCH_DIR, CWA_INGEST_DIR);
+    if (!allowedRoots.some((root) => isSameOrInside(root, resolved))) {
+      throw new UserError(`${label} is outside the directories allowed by FOLIO_ALLOWED_PATHS.`, 400);
+    }
+  }
+  return resolved;
 }
 
 /** Throws a UserError unless the URL (or folder path) suits the directory kind. */
@@ -117,17 +203,23 @@ export function validateDirectoryLocation(kind, rawUrl) {
   if (value.length > 2000) throw new UserError('That URL is too long.', 400);
 
   if (kind === 'local_folder') {
-    if (value.includes('\0') || !path.isAbsolute(value)) {
-      throw new UserError('Enter the full path of a folder on the server, for example /watch.', 400);
-    }
-    return path.resolve(value);
+    return validateServerDirPath(value, 'local_folder');
+  }
+
+  if (kind !== 'opds' && SEARCH_TERMS.test(value)) {
+    throw new UserError('Search placeholders are only supported for OPDS directories.', 400);
   }
 
   let typed;
+  let probe;
   try {
-    typed = new URL(value.replaceAll('{searchTerms}', 'folio'));
+    typed = new URL(value.replace(SEARCH_TERMS_ALL, 'folio-a'));
+    probe = new URL(value.replace(SEARCH_TERMS_ALL, 'folio-b'));
   } catch {
     throw new UserError('That is not a valid URL.', 400);
+  }
+  if (typed.protocol !== probe.protocol || typed.host !== probe.host) {
+    throw new UserError('Put {searchTerms} in the URL path or query string, not the host name.', 400);
   }
   if (typed.username || typed.password) {
     throw new UserError('Put the username and password in their own fields rather than in the URL.', 400);
@@ -214,8 +306,8 @@ async function searchStandardEbooks(dir, query) {
       const slug = aboutPath.replace(/^\/ebooks\//, '').replace(/\//g, '_');
       return result(dir, {
         key: aboutPath,
-        title: decodeHtmlEntities((titleMatch?.[1] || 'Untitled').replace(/<[^>]+>/g, '')),
-        author: decodeHtmlEntities((authorMatch?.[1] || 'Unknown Author').replace(/<[^>]+>/g, '')),
+        title: decodeHtmlEntities((titleMatch?.[1] || 'Untitled').replace(/<[^<>]+>/g, '')),
+        author: decodeHtmlEntities((authorMatch?.[1] || 'Unknown Author').replace(/<[^<>]+>/g, '')),
         coverUrl: imgMatch?.[1] ? resolveUrl('https://standardebooks.org', decodeHtmlEntities(imgMatch[1])) : '',
         // This address answers with a short "your download has started" page that
         // forwards to the file; the downloader follows that hop (see acquire.mjs).
@@ -305,6 +397,7 @@ export async function describeWork(work) {
   if (!descriptions.has(work)) {
     const { json } = await fetchJson(`https://openlibrary.org${work}.json`, { timeoutMs: 8000 });
     const text = textOf(json?.description?.value ?? json?.description)
+      .slice(0, 16000)
       // Sources and links to other editions follow a rule of dashes.
       .split(/\n\s*-{5,}/)[0]
       .replace(/\(\[source\]\[\d+\]\)|\[([^\]]+)\](?:\([^)]*\)|\[\d+\])/gi, '$1')
@@ -388,7 +481,7 @@ function bookEntries(feed, baseUrl, dir) {
         downloadUrl,
         format: acquisition.format,
         language: entry.language,
-        summary: textOf(entry.summary || entry.content).replace(/<[^>]+>/g, ' ')
+        summary: textOf(entry.summary || entry.content).slice(0, 16000).replace(/<[^<>]+>/g, ' ')
       })
     );
   });
@@ -397,7 +490,7 @@ function bookEntries(feed, baseUrl, dir) {
 
 function fillSearchTemplate(template, query) {
   return template
-    .replaceAll('{searchTerms}', encodeURIComponent(query))
+    .replace(SEARCH_TERMS_ALL, () => encodeURIComponent(query))
     .replace(/\{startPage\??\}/g, '1')
     .replace(/\{startIndex\??\}/g, '0')
     .replace(/\{count\??\}/g, String(RESULTS_PER_SOURCE))
@@ -422,7 +515,7 @@ function resolveTemplate(template, base) {
 async function discoverSearchTemplate(dir, feed, baseUrl) {
   const searchLinks = linksOf(feed).filter((l) => rel(l) === 'search' && href(l));
 
-  const atom = searchLinks.find((l) => type(l).includes('atom+xml') && href(l).includes('{searchTerms}'));
+  const atom = searchLinks.find((l) => type(l).includes('atom+xml') && SEARCH_TERMS.test(href(l)));
   if (atom) return resolveTemplate(href(atom), baseUrl);
 
   const description = searchLinks.find((l) => type(l).includes('opensearchdescription'));
@@ -437,7 +530,7 @@ async function discoverSearchTemplate(dir, feed, baseUrl) {
     return '';
   }
   const urls = toArray(parsed?.OpenSearchDescription?.Url).filter(
-    (u) => u && typeof u === 'object' && String(u['@_template'] || '').includes('{searchTerms}')
+    (u) => u && typeof u === 'object' && SEARCH_TERMS.test(String(u['@_template'] || ''))
   );
   const best = urls.find((u) => String(u['@_type'] || '').includes('atom+xml')) || urls[0];
   return best ? resolveTemplate(best['@_template'], osdUrl) : '';
@@ -470,7 +563,7 @@ async function searchCustomOpds(dir, query) {
   if (!configured) return [];
 
   // The directory URL is itself a search address.
-  if (configured.includes('{searchTerms}')) {
+  if (SEARCH_TERMS.test(configured)) {
     const { feed, url } = await fetchFeed(dir, fillSearchTemplate(configured, query || ''));
     return bookEntries(feed, url, dir);
   }
@@ -508,14 +601,32 @@ async function searchCustomOpds(dir, query) {
 
 // ── Local folders ──
 
+function isInsideRoot(root, candidate) {
+  const inside = path.relative(root, candidate);
+  return Boolean(inside) && inside !== '..' && !inside.startsWith(`..${path.sep}`) && !path.isAbsolute(inside);
+}
+
+const MAX_LOCAL_ENTRIES = 2000;
+const MAX_LOCAL_DIRS = 200;
+
 function searchLocalFolder(dir, query) {
   const folder = dir.url;
   if (!folder || !fs.existsSync(folder)) return [];
+  let realRoot;
+  try {
+    realRoot = fs.realpathSync(folder);
+    if (!fs.statSync(realRoot).isDirectory()) return [];
+  } catch {
+    return [];
+  }
   const q = (query || '').toLowerCase();
   const found = [];
+  let visitedEntries = 0;
+  let visitedDirs = 0;
 
   function walk(current, depth = 0) {
-    if (depth > 3 || found.length >= 24) return;
+    if (depth > 3 || found.length >= 24 || visitedDirs >= MAX_LOCAL_DIRS || visitedEntries >= MAX_LOCAL_ENTRIES) return;
+    visitedDirs += 1;
     let entries = [];
     try {
       entries = fs.readdirSync(current, { withFileTypes: true });
@@ -523,7 +634,8 @@ function searchLocalFolder(dir, query) {
       return;
     }
     for (const ent of entries) {
-      if (found.length >= 24) return;
+      if (found.length >= 24 || visitedEntries >= MAX_LOCAL_ENTRIES) return;
+      visitedEntries += 1;
       const full = path.join(current, ent.name);
       if (ent.isDirectory()) {
         walk(full, depth + 1);
@@ -532,9 +644,12 @@ function searchLocalFolder(dir, query) {
       if (!BOOK_FILE.test(ent.name)) continue;
       const clean = ent.name.replace(BOOK_FILE, '').replace(/[_-]+/g, ' ').trim();
       if (q && !clean.toLowerCase().includes(q)) continue;
+      let realFull;
       let stat;
       try {
-        stat = fs.statSync(full);
+        realFull = fs.realpathSync(full);
+        if (!isInsideRoot(realRoot, realFull) || !BOOK_FILE.test(realFull)) continue;
+        stat = fs.statSync(realFull);
       } catch {
         continue; // unreadable file or dangling link
       }
@@ -577,19 +692,30 @@ export function resolveLocalFile(localUrl) {
 
   const root = path.resolve(dir.url);
   const target = path.resolve(root, relative);
-  const inside = path.relative(root, target);
-  if (!inside || inside.startsWith('..') || path.isAbsolute(inside)) {
+  if (!isInsideRoot(root, target)) {
     throw new UserError('That file is outside the shared folder.', 400);
   }
   if (!BOOK_FILE.test(target)) throw new UserError('Only .epub and .pdf files can be imported.', 400);
+  let realRoot;
+  let realTarget;
+  try {
+    realRoot = fs.realpathSync(root);
+    realTarget = fs.realpathSync(target);
+  } catch {
+    throw new UserError('That file is no longer in the folder.', 404);
+  }
+  if (!isInsideRoot(realRoot, realTarget)) {
+    throw new UserError('That file is outside the shared folder.', 400);
+  }
+  if (!BOOK_FILE.test(realTarget)) throw new UserError('Only .epub and .pdf files can be imported.', 400);
   let stat;
   try {
-    stat = fs.statSync(target);
+    stat = fs.statSync(realTarget);
   } catch {
     throw new UserError('That file is no longer in the folder.', 404);
   }
   if (!stat.isFile()) throw new UserError('That file is no longer in the folder.', 404);
-  return target;
+  return realTarget;
 }
 
 // ── Shelfmark / Readarr (search only) ──
@@ -723,7 +849,12 @@ export async function testDirectoryConnection(dir) {
   const start = Date.now();
   try {
     if (dir.kind === 'local_folder') {
-      const exists = Boolean(dir.url && fs.existsSync(dir.url));
+      let exists = false;
+      try {
+        exists = Boolean(dir.url && fs.statSync(dir.url).isDirectory());
+      } catch {
+        exists = false;
+      }
       return { ok: exists, latencyMs: Date.now() - start, message: exists ? 'Folder accessible' : 'Folder path not found on server' };
     }
     const sample = dir.kind === 'readarr' || dir.kind === 'shelfmark' ? 'dune' : 'gatsby';
@@ -762,14 +893,20 @@ export async function lookupIsbn(rawIsbn) {
   const title = clip(book.title || 'Untitled', 300);
   const yearMatch = String(book.publish_date || '').match(/\d{4}/);
   const { spineColor, spineDark } = pickSpineColors(title);
+  const candidateCover = resolveUrl('https://openlibrary.org', book.cover?.large || book.cover?.medium || '');
+  // default=false makes OpenLibrary answer 404 instead of a blank placeholder image.
+  const coverUrl =
+    candidateCover && candidateCover.startsWith('https://')
+      ? candidateCover
+      : `https://covers.openlibrary.org/b/isbn/${isbn}-L.jpg?default=false`;
+  offerCovers([{ coverUrl, sourceId: 'openlibrary' }]);
   return {
     title,
     author: clip(toArray(book.authors).map((a) => a?.name).filter(Boolean).join(', ') || 'Unknown Author', 200),
     year: yearMatch ? yearMatch[0] : '',
     isbn,
     pages: Number(book.number_of_pages) || 300,
-    // default=false makes OpenLibrary answer 404 instead of a blank placeholder image.
-    coverUrl: book.cover?.large || book.cover?.medium || `https://covers.openlibrary.org/b/isbn/${isbn}-L.jpg?default=false`,
+    coverUrl,
     spineColor,
     spineDark
   };

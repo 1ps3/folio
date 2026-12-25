@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { after, before, describe, test } from 'node:test';
 import { mockUpstream } from './helpers.mjs';
 import { classifyAddress, downloadToFile, fetchBuffer, fetchJson, fetchText, isForbiddenLiteral, parseHttpUrl } from '../server/net.mjs';
@@ -18,7 +19,15 @@ describe('address classes', () => {
     for (const ip of ['127.0.0.1', '10.1.2.3', '172.16.0.9', '192.168.1.10', '100.100.1.1', '::1', 'fd12::1', '::ffff:127.0.0.1', '::ffff:10.0.0.1']) {
       assert.equal(classifyAddress(ip), 'private', ip);
     }
-    for (const ip of ['169.254.169.254', '0.0.0.0', '224.0.0.1', '255.255.255.255', '::', 'fe80::1', 'ff02::1', '::ffff:169.254.169.254', 'not-an-ip', '']) {
+    for (const ip of [
+      '169.254.169.254', '0.0.0.0', '224.0.0.1', '255.255.255.255', '::', 'fe80::1', 'ff02::1',
+      '::ffff:169.254.169.254', '64:ff9b::169.254.169.254', '64:ff9b:1::10.0.0.1',
+      '::ffff:0:127.0.0.1', '::127.0.0.1', '2002:7f00:1::', 'fec0::1', '100::1', '2001:db8::1',
+      '192.88.99.1', '192.0.2.1', '198.18.0.1', '203.0.113.1',
+      '2001::1', '2001:2::1', '2001:10::1', '2001:20::1', '2001:30::1',
+      '3fff::1', '5f00::1', '100:0:0:1::1',
+      'not-an-ip', ''
+    ]) {
       assert.equal(classifyAddress(ip), 'blocked', ip);
     }
   });
@@ -77,6 +86,11 @@ describe('fetching', () => {
         res.setHeader('location', '/json');
         return res.end();
       }
+      if (url.pathname === '/hop-stalled') {
+        res.writeHead(302, { location: '/json', 'content-type': 'text/plain' });
+        res.write('redirecting...');
+        return undefined; // intentionally never calls res.end()
+      }
       if (url.pathname === '/to-b') {
         res.statusCode = 302;
         res.setHeader('location', `${b.origin}/landing`);
@@ -95,6 +109,12 @@ describe('fetching', () => {
       if (url.pathname === '/file.epub') {
         res.setHeader('content-type', 'application/epub+zip');
         return res.end(Buffer.alloc(30000, 0x50));
+      }
+      if (url.pathname === '/gzip-flood') {
+        res.setHeader('content-encoding', 'gzip');
+        res.setHeader('content-type', 'text/plain');
+        const emptyMember = zlib.gzipSync(Buffer.alloc(0)); // 20 bytes -> 0 decompressed bytes
+        return res.end(Buffer.concat(Array(5000).fill(emptyMember))); // 100 KB wire, 0 bytes decoded
       }
       res.statusCode = 404;
       return res.end();
@@ -118,6 +138,9 @@ describe('fetching', () => {
     const hop = await fetchJson(`${a.origin}/hop`, loopbackOk);
     assert.equal(hop.url, `${a.origin}/json`);
     assert.equal(hop.json.ok, true);
+    const stalled = await fetchJson(`${a.origin}/hop-stalled`, loopbackOk);
+    assert.equal(stalled.url, `${a.origin}/json`);
+    assert.equal(stalled.json.ok, true);
     await assert.rejects(fetchText(`${a.origin}/to-metadata`, loopbackOk), { name: 'UserError', message: /169\.254\.169\.254/ });
     await assert.rejects(fetchText(`${a.origin}/loop`, loopbackOk), /redirected too many times/);
   });
@@ -143,6 +166,13 @@ describe('fetching', () => {
     await assert.rejects(fetchBuffer(`${a.origin}/big`, { ...loopbackOk, maxBytes: 1024 }), { name: 'UserError', message: /larger than/ });
     await assert.rejects(fetchText(`${a.origin}/slow`, { ...loopbackOk, timeoutMs: 300 }), /did not respond/);
     await assert.rejects(fetchText('http://127.0.0.1:1/', loopbackOk), /refused the connection|closed the connection|did not respond/);
+  });
+
+  test('bounds compressed wire bytes even when decompression emits zero bytes', async () => {
+    await assert.rejects(
+      fetchBuffer(`${a.origin}/gzip-flood`, { ...loopbackOk, maxBytes: 1024 }),
+      { name: 'UserError', message: /larger than/ }
+    );
   });
 
   test('downloads are written to disk and capped', async () => {

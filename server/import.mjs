@@ -1,11 +1,14 @@
 // Goodreads & StoryGraph CSV import (RFC-4180 parser + column mapper).
 // Shelving happens in one transaction, skipping books already in the library.
 
-import { firstShelfId, getBook, insertBook, listBooks, transaction } from './db.mjs';
+import { firstShelfId, getBook, insertBook, listBooks, maxCatalogNo, nextSlotIndex, transaction } from './db.mjs';
 import { UserError } from './errors.mjs';
-import { isbn13, sameAuthor, sameTitle } from './library.mjs';
+import { compileAuthor, isbn13, sameCompiledAuthor, titleKeys } from './library.mjs';
 
 const MAX_CSV_ROWS = 5000;
+const MAX_CSV_COLS = 200;
+const MAX_CELL_CHARS = 65536;
+const MAX_FUZZY_PER_TITLE = 64;
 const DEFAULT_IMPORT_COVER = '/covers/gatsby.jpg';
 
 /** RFC-4180 CSV parser handling quoted fields, doubled quotes, embedded newlines, and UTF-8 BOM. */
@@ -15,38 +18,43 @@ export function parseCsv(source) {
   let row = [];
   let field = '';
   let inQuotes = false;
+  let skipCol = false;
 
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (inQuotes) {
       if (ch === '"') {
         if (text[i + 1] === '"') {
-          field += '"';
+          if (!skipCol && field.length < MAX_CELL_CHARS) field += '"';
           i++;
         } else {
           inQuotes = false;
         }
-      } else {
+      } else if (!skipCol && field.length < MAX_CELL_CHARS) {
         field += ch;
       }
-    } else if (ch === '"') {
+    } else if (ch === '"' && field === '' && !skipCol) {
       inQuotes = true;
     } else if (ch === ',') {
-      row.push(field);
+      if (!skipCol) {
+        row.push(field);
+        if (row.length >= MAX_CSV_COLS) skipCol = true;
+      }
       field = '';
     } else if (ch === '\r' || ch === '\n') {
       if (ch === '\r' && text[i + 1] === '\n') i++;
-      row.push(field);
+      if (!skipCol) row.push(field);
       field = '';
+      skipCol = false;
       if (row.some((cell) => cell.trim() !== '')) rows.push(row);
       row = [];
       if (rows.length > MAX_CSV_ROWS + 1) break;
-    } else {
+    } else if (!skipCol && field.length < MAX_CELL_CHARS) {
       field += ch;
     }
   }
   if (field !== '' || row.length > 0) {
-    row.push(field);
+    if (!skipCol) row.push(field);
     if (row.some((cell) => cell.trim() !== '')) rows.push(row);
   }
   return rows;
@@ -93,9 +101,13 @@ function mapReadingStatus(raw) {
 
 function cleanReview(raw) {
   return String(raw || '')
+    .slice(0, 64000)
+    .replace(/\r\n?/g, '\n')
     .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/\s+/g, ' ')
+    .replace(/<[^<>]+>/g, '')
+    .replace(/[ \t\f\v]+/g, ' ')
+    .replace(/ ?\n ?/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
     .trim()
     .slice(0, 4000);
 }
@@ -103,7 +115,7 @@ function cleanReview(raw) {
 function cleanTagList(raw) {
   const seen = new Set();
   const out = [];
-  for (const part of String(raw || '').split(/[,;]/)) {
+  for (const part of String(raw || '').slice(0, 4000).split(/[,;]/)) {
     const tag = part.trim().replace(/\s+/g, ' ');
     const low = tag.toLowerCase();
     if (!tag || low === 'read' || low === 'to-read' || low === 'currently-reading' || seen.has(low)) continue;
@@ -115,14 +127,19 @@ function cleanTagList(raw) {
 }
 
 function parseTitleSeries(rawTitle) {
-  const full = String(rawTitle || '').trim();
-  // Goodreads often formats titles as "Dune (Dune, #1)"
-  const match = full.match(/^(.*?)\s*\(([^()]+?),\s*#?(\d+(?:\.\d+)?)\)\s*$/);
-  if (!match || !match[1].trim()) return { title: full.slice(0, 300), series: '', seriesNo: '' };
+  const full = String(rawTitle || '').trim().slice(0, 600);
+  // Goodreads often formats titles as "Dune (Dune, #1)". Parse linearly from the last '('.
+  if (!full.endsWith(')')) return { title: full.slice(0, 300), series: '', seriesNo: '' };
+  const open = full.lastIndexOf('(');
+  if (open <= 0) return { title: full.slice(0, 300), series: '', seriesNo: '' };
+  const inside = full.slice(open + 1, -1);
+  const match = /^([^()]+?),\s*#?(\d+(?:\.\d+)?)$/.exec(inside);
+  const title = full.slice(0, open).trim();
+  if (!match || !title) return { title: full.slice(0, 300), series: '', seriesNo: '' };
   return {
-    title: match[1].trim().slice(0, 300),
-    series: match[2].trim().slice(0, 120),
-    seriesNo: match[3].trim().slice(0, 10)
+    title: title.slice(0, 300),
+    series: match[1].trim().slice(0, 120),
+    seriesNo: match[2].trim().slice(0, 10)
   };
 }
 
@@ -171,23 +188,53 @@ export function importBooksCsv(csvText, { shelfId } = {}) {
   const createdIds = [];
   let skipped = 0;
 
-  const isDuplicate = (candidate) => {
-    const candIsbn = isbn13(candidate.isbn);
-    return existing.some((book) => {
-      if (candIsbn && book.isbn && candIsbn === isbn13(book.isbn)) return true;
-      return sameTitle(candidate.title, book.title) && sameAuthor(candidate.author, book.author);
-    });
+  const isbnSet = new Set();
+  const byTitleKey = new Map();
+  const indexBook = ({ title, author, isbn }, compiled = compileAuthor(author)) => {
+    const normIsbn = isbn13(isbn);
+    if (normIsbn) isbnSet.add(normIsbn);
+    for (const key of titleKeys(title)) {
+      if (!key) continue;
+      let bucket = byTitleKey.get(key);
+      if (!bucket) {
+        bucket = { exact: new Set(), fuzzy: [] };
+        byTitleKey.set(key, bucket);
+      }
+      if (compiled.exact) bucket.exact.add(compiled.exact);
+      if (compiled.words.length > 0 && bucket.fuzzy.length < MAX_FUZZY_PER_TITLE) {
+        bucket.fuzzy.push(compiled);
+      }
+    }
+  };
+  for (const book of existing) indexBook(book);
+
+  const isDuplicate = ({ title, isbn }, compiled) => {
+    const candIsbn = isbn13(isbn);
+    if (candIsbn && isbnSet.has(candIsbn)) return true;
+    for (const key of titleKeys(title)) {
+      if (!key) continue;
+      const bucket = byTitleKey.get(key);
+      if (!bucket) continue;
+      if (compiled.exact && bucket.exact.has(compiled.exact)) return true;
+      if (compiled.words.length > 0 && bucket.fuzzy.some((existingAuthor) => sameCompiledAuthor(compiled, existingAuthor))) {
+        return true;
+      }
+    }
+    return false;
   };
 
   transaction(() => {
+    let slot = nextSlotIndex(targetShelf);
+    let catalogNo = maxCatalogNo();
     for (const row of rows.slice(1, MAX_CSV_ROWS + 1)) {
       const rawTitle = (row[titleCol] || '').trim();
       if (!rawTitle) continue;
       const { title, series, seriesNo } = parseTitleSeries(rawTitle);
       const author = ((authorCol >= 0 ? row[authorCol] : '') || '').trim().slice(0, 200) || 'Unknown Author';
       const isbn = cleanIsbn(isbn13Col >= 0 ? row[isbn13Col] : '') || cleanIsbn(isbnCol >= 0 ? row[isbnCol] : '');
+      const compiledAuthor = compileAuthor(author);
 
-      if (isDuplicate({ title, author, isbn })) {
+      if (isDuplicate({ title, isbn }, compiledAuthor)) {
         skipped++;
         continue;
       }
@@ -209,6 +256,8 @@ export function importBooksCsv(csvText, { shelfId } = {}) {
         isbn,
         pages,
         shelf_id: targetShelf,
+        slot_index: slot++,
+        catalog_no: `No. ${String(++catalogNo).padStart(4, '0')}`,
         cover_url: DEFAULT_IMPORT_COVER,
         source_name: `${format} Import`,
         marginalia,
@@ -221,7 +270,7 @@ export function importBooksCsv(csvText, { shelfId } = {}) {
         reading_progress: reading_status === 'finished' ? 100 : 0
       });
       createdIds.push(id);
-      existing.push({ id, title, author, isbn });
+      indexBook({ title, author, isbn }, compiledAuthor);
     }
   });
 

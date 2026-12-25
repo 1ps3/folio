@@ -149,7 +149,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
   const stageRef = useRef<HTMLDivElement>(null);
   const articleRef = useRef<HTMLElement>(null);
   const activeTocRef = useRef<HTMLButtonElement>(null);
-  const pendingEnd = useRef(false);
+  const pendingEnd = useRef<number | null>(null);
   const wheelLock = useRef(0);
   const touchStart = useRef<{ x: number; y: number } | null>(null);
   // Answers come back in any order; only the one asked for last is shown.
@@ -239,8 +239,8 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
       const blocks = article.querySelectorAll<HTMLElement>('[data-block]');
       let found = 0;
       for (const el of blocks) {
-        const relLeft = el.getBoundingClientRect().left - originX;
-        if (relLeft >= pageLeft) {
+        const rect = el.getBoundingClientRect();
+        if (rect.left - originX >= pageLeft || rect.right - originX > p * stride + 4) {
           found = Number(el.dataset.block ?? 0);
           break;
         }
@@ -266,9 +266,10 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
     setPageCount(total);
 
     let targetPage = 0;
-    if (pendingEnd.current) {
+    const wasPendingEnd = pendingEnd.current === chapter.index;
+    if (wasPendingEnd) {
       targetPage = total - 1;
-      pendingEnd.current = false;
+      pendingEnd.current = null;
     } else if (place.current.block > 0) {
       const targetEl = article.querySelector<HTMLElement>(`[data-block="${place.current.block}"]`);
       if (targetEl) {
@@ -279,7 +280,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
 
     setAnimateTurn(false);
     setPageIdx(targetPage);
-    if (pendingEnd.current === false) {
+    if (wasPendingEnd) {
       syncBlockForPage(targetPage, chapter.index);
     }
   }, [
@@ -347,7 +348,6 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
     setProblem('');
     setTocOpen(false);
     setPrefsOpen(false);
-    pendingEnd.current = startAtEnd;
     try {
       let loaded = await api.getPreviewChapter(book.id, target);
       while (
@@ -361,12 +361,16 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
       }
       if (ticket !== asked.current) return;
       place.current = { chapter: loaded.index, block };
+      pendingEnd.current = startAtEnd ? loaded.index : null;
       setChapter(loaded);
       setIndex(loaded.index);
       if (!startAtEnd) saveNow();
     } catch (err) {
       if (ticket !== asked.current) return;
-      pendingEnd.current = false;
+      pendingEnd.current = null;
+      setAnimateTurn(false);
+      setPageIdx(0);
+      setPageCount(1);
       setChapter(null);
       setProblem(errorText(err, 'Could not open this chapter'));
     }
@@ -383,8 +387,12 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
         setInfo(details);
         const left = details.place ?? { chapter: 0, block: 0 };
         savedPlace.current = JSON.stringify(left);
-        if (left.chapter > 0 && left.chapter < details.chapters.length) return open(left.chapter, { block: left.block });
-        if (details.chapters.length > 0) return open(0, { skipEmptyPages: left.block === 0, block: left.block });
+        const validChapter = left.chapter >= 0 && left.chapter < details.chapters.length;
+        const startChapter = validChapter ? left.chapter : 0;
+        const startBlock = validChapter ? left.block : 0;
+        if (details.chapters.length > 0) {
+          return open(startChapter, { skipEmptyPages: startChapter === 0 && startBlock === 0, block: startBlock });
+        }
         setProblem('This book has no text to read.');
       } catch (err) {
         if (closed) return;
@@ -408,11 +416,11 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
 
   /** Turns one page in Pages mode (crossing cleanly into adjacent chapters), or steps chapter in Scroll mode. */
   const turnPage = (by: -1 | 1) => {
-    if (loading || !chapter) return;
-    if (!isPages) {
+    if (loading) return;
+    if (!isPages || !chapter) {
       if (canStepChapter(index + by)) {
         playPageTurn();
-        stepChapter(by);
+        stepChapter(by, isPages && by === -1);
       }
       return;
     }
@@ -431,10 +439,10 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
     }
   };
 
-  const canGoPrev = isPages ? !loading && (pageIdx > 0 || index > 0) : canStepChapter(index - 1);
-  const canGoNext = isPages ? !loading && (pageIdx + 1 < pageCount || index + 1 < count) : canStepChapter(index + 1);
+  const canGoPrev = isPages && chapter ? !loading && (pageIdx > 0 || index > 0) : canStepChapter(index - 1);
+  const canGoNext = isPages && chapter ? !loading && (pageIdx + 1 < pageCount || index + 1 < count) : canStepChapter(index + 1);
 
-  const chapterProgress = isPages ? (pageCount <= 1 ? 1 : (pageIdx + 1) / pageCount) : scrollRatio;
+  const chapterProgress = !chapter ? 0 : isPages ? (pageCount <= 1 ? 1 : (pageIdx + 1) / pageCount) : scrollRatio;
   const chapterWords = useMemo(() => (chapter ? countWords(chapter.blocks) : 0), [chapter]);
   const minutesLeft = useMemo(() => {
     if (!chapterWords) return 0;
@@ -444,9 +452,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
   }, [chapterWords, isPages, pageCount, pageIdx, scrollRatio]);
 
   const bookPercent =
-    count > 0
-      ? Math.min(100, Math.round(((index + (isPages ? (pageIdx + 0.5) / Math.max(1, pageCount) : scrollRatio)) / count) * 100))
-      : 0;
+    count > 0 ? Math.min(100, Math.round(((index + chapterProgress) / count) * 100)) : 0;
 
   const currentTitle = chapters[index]?.title || chapter?.title || (count > 0 ? `Section ${index + 1}` : '');
   const prevChapter = index > 0 ? chapters[index - 1] : null;
@@ -475,7 +481,23 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
         else keys.current.onClose();
         return;
       }
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.altKey || e.ctrlKey || e.metaKey) return;
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement ||
+        (e.target instanceof HTMLElement && e.target.isContentEditable) ||
+        e.altKey ||
+        e.ctrlKey ||
+        e.metaKey
+      ) {
+        return;
+      }
+      if (e.key === 't' || e.key === 'T') {
+        setPrefsOpen(false);
+        setTocOpen((v) => !v);
+        return;
+      }
+      if (keys.current.tocOpen || keys.current.prefsOpen) return;
       if (e.key === 'ArrowLeft') {
         if (e.shiftKey) keys.current.stepChapter(-1);
         else keys.current.turnPage(-1);
@@ -483,11 +505,11 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
         if (e.shiftKey) keys.current.stepChapter(1);
         else keys.current.turnPage(1);
       } else if (keys.current.look.flow === 'pages' && (e.key === ' ' || e.key === 'PageDown' || e.key === 'PageUp')) {
+        if (e.key === ' ' && e.target instanceof Element && e.target.closest('button, a, [role="button"], summary')) {
+          return;
+        }
         e.preventDefault();
         keys.current.turnPage(e.key === 'PageUp' || (e.key === ' ' && e.shiftKey) ? -1 : 1);
-      } else if (e.key === 't' || e.key === 'T') {
-        setPrefsOpen(false);
-        setTocOpen((v) => !v);
       } else if (e.key === 'f' || e.key === 'F') {
         keys.current.changeLook({ wide: !keys.current.look.wide });
       } else if (e.key === '[') {
@@ -1056,7 +1078,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
                       columnFill: 'auto',
                       fontSize: TEXT_SIZES[look.size],
                       lineHeight,
-                      transform: `translateX(-${pageIdx * stride}px)`,
+                      transform: chapter ? `translateX(-${pageIdx * stride}px)` : 'none',
                       transition: animateTurn ? 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)' : 'none'
                     }}
                     className={`text-[var(--r-text)] break-words ${
@@ -1107,7 +1129,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
                   }}
                   className="bg-transparent border-0 px-1.5 py-1 rounded-md hover:bg-[var(--r-chip)] text-[var(--r-text)] cursor-pointer font-mono-editorial text-[10.5px] truncate"
                 >
-                  {isPages
+                  {isPages && chapter
                     ? `Page ${pageIdx + 1} of ${pageCount} · Ch ${index + 1}/${count}`
                     : `Ch ${index + 1} of ${count}`}
                 </button>

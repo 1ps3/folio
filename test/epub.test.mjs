@@ -962,3 +962,71 @@ describe('copy protection', () => {
     }
   });
 });
+
+describe('parser regressions', () => {
+  test('fallback chunker skips large <head><style>, keeps tail past 2.24 MB, and splits non-Latin prose', async () => {
+    const bigCss = `.c { color: red; margin: 1em; }\n`.repeat(1200); // ~38 KB
+    const para = '<div>The quiet library held rows of leather bindings and handwritten notes from long ago.</div>\n';
+    const longBody = para.repeat(26000) + '<div>FINAL SENTINEL ENDING</div>'; // ~2.45 MB
+    const html = `<html><head><style>${bigCss}</style></head><body>${longBody}</body></html>`;
+    const bytes = book({ pages: { 'one.xhtml': html } });
+    const info = await withFile(bytes, readEpubInfo);
+    assert.ok(info.chapters.length > 2, 'split into multiple chapters');
+    const first = await withFile(bytes, (f) => readEpubChapter(f, 0));
+    assert.ok(!first.blocks.some((b) => b.text.includes('color: red')), 'CSS never leaks into chapter text');
+    const last = await withFile(bytes, (f) => readEpubChapter(f, info.chapters.length - 1));
+    assert.ok(last.blocks.some((b) => b.text.includes('FINAL SENTINEL ENDING')), 'tail beyond 2.24 MB is preserved');
+
+    // Non-Latin (Japanese) headingless prose > 450,000 chars also splits cleanly
+    const jpLine = '<p>静かな図書館の棚には古い本がずらりと並んでいた。春の風が窓から吹き込む。</p>\n';
+    const jpBytes = book({ pages: { 'one.xhtml': `<html><body>${jpLine.repeat(12000)}</body></html>` } });
+    const jpInfo = await withFile(jpBytes, readEpubInfo);
+    assert.ok(jpInfo.chapters.length >= 2, 'Japanese prose is split into multiple chapters');
+  });
+
+  test('openingHeading finds titles after a large <head><style> block', async () => {
+    const bigCss = `.rule { font-size: 1em; line-height: 1.5; }\n`.repeat(200); // ~8.6 KB
+    const bytes = book({
+      pages: {
+        'one.xhtml': `<html><head><style>${bigCss}</style></head><body><h1>Chapter One</h1><p>Opening words.</p></body></html>`
+      }
+    });
+    const info = await withFile(bytes, readEpubInfo);
+    assert.equal(info.chapters[0].title, 'Chapter One');
+  });
+
+  test('readCover falls back past an SVG cover to a raster candidate without re-inflating duplicates', async () => {
+    const manifest = `<item id="svgcov" href="cover.svg" media-type="image/svg+xml" properties="cover-image"/>
+      <item id="jpgcov" href="cover.jpg" media-type="image/jpeg"/>`;
+    const metadata = '<meta name="cover" content="jpgcov"/>';
+    const extra = [
+      { name: 'OEBPS/cover.svg', data: '<svg xmlns="http://www.w3.org/2000/svg"/>' },
+      { name: 'OEBPS/cover.jpg', data: JPEG }
+    ];
+    assert.deepEqual(await coverOf({ metadata, manifest, extra }), { ext: '.jpg', data: JPEG });
+  });
+
+  test('duplicate spine idref referencing a large page is memoized and fast', async () => {
+    const bigPage = `<html><body>${'<p>Repeated chapter body paragraph for memoization test.</p>'.repeat(4000)}</body></html>`;
+    const parts = {
+      pages: { 'big.xhtml': bigPage },
+      spine: `<spine>${'<itemref idref="p0"/>'.repeat(200)}</spine>`
+    };
+    const start = Date.now();
+    const info = await infoOf(parts);
+    assert.equal(info.chapters.length, 200);
+    assert.ok(Date.now() - start < 1500, 'memoized duplicate spine refs stay fast');
+  });
+
+  test('hidden <template> elements do not leak into paragraph-chapter splitting', async () => {
+    const filler = '<p>Visible story paragraph with enough prose to pass size threshold.</p>'.repeat(300);
+    const html = `<html><body><template><p>Chapter 1</p><p>SECRET_ONE</p>${filler}<p>Chapter 2</p><p>SECRET_TWO</p></template><p>Real visible story.</p></body></html>`;
+    const bytes = book({ pages: { 'one.xhtml': html } });
+    const info = await withFile(bytes, readEpubInfo);
+    assert.equal(info.chapters.length, 1);
+    const ch = await withFile(bytes, (f) => readEpubChapter(f, 0));
+    const allText = ch.blocks.map((b) => b.text).join(' ');
+    assert.ok(!allText.includes('SECRET_ONE') && !allText.includes('SECRET_TWO'));
+    assert.ok(allText.includes('Real visible story.'));
+  });
+});

@@ -33,28 +33,68 @@ function drawRoundedRect(
   r: number
 ) {
   ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
+  if (w <= 0 || h <= 0) return;
+  const rad = Math.max(0, Math.min(r, w / 2, h / 2));
+  ctx.moveTo(x + rad, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rad);
+  ctx.arcTo(x + w, y + h, x, y + h, rad);
+  ctx.arcTo(x, y + h, x, y, rad);
+  ctx.arcTo(x, y, x + w, y, rad);
   ctx.closePath();
 }
 
+function fitEllipsis(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string {
+  const ellipsis = '…';
+  let trimmed = text.trimEnd();
+  while (trimmed.length > 0 && ctx.measureText(trimmed + ellipsis).width > maxWidth) {
+    trimmed = trimmed.slice(0, -1).trimEnd();
+  }
+  return trimmed ? trimmed + ellipsis : ellipsis;
+}
+
 function wrapText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number, maxLines = 2): string[] {
+  if (maxLines <= 0 || maxWidth <= 0) return [];
   const words = text.split(/\s+/).filter(Boolean);
   const lines: string[] = [];
   let line = '';
-  for (const word of words) {
+
+  for (const rawWord of words) {
+    let word = rawWord;
     const test = line ? `${line} ${word}` : word;
     if (ctx.measureText(test).width <= maxWidth) {
       line = test;
-    } else {
-      if (line) lines.push(line);
-      line = word;
-      if (lines.length === maxLines - 1) break;
+      continue;
     }
+
+    if (line) {
+      if (lines.length === maxLines - 1) {
+        lines.push(fitEllipsis(ctx, line, maxWidth));
+        return lines;
+      }
+      lines.push(line);
+      line = '';
+    }
+
+    if (ctx.measureText(word).width <= maxWidth) {
+      line = word;
+      continue;
+    }
+
+    while (word.length > 0 && ctx.measureText(word).width > maxWidth) {
+      if (lines.length === maxLines - 1) {
+        lines.push(fitEllipsis(ctx, word, maxWidth));
+        return lines;
+      }
+      let cut = Math.max(1, word.length - 1);
+      while (cut > 1 && ctx.measureText(word.slice(0, cut)).width > maxWidth) {
+        cut--;
+      }
+      lines.push(word.slice(0, cut));
+      word = word.slice(cut);
+    }
+    line = word;
   }
+
   if (line && lines.length < maxLines) lines.push(line);
   return lines;
 }
@@ -185,19 +225,29 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ books, onOpenBook, onNot
         ctx.fillText('SPINES FINISHED THIS YEAR', pad, y);
         y += 14;
         const barH = 44;
+        const gap = finishedYear.length > 60 ? 1 : finishedYear.length > 35 ? 2 : 3;
+        const totalGap = Math.max(0, finishedYear.length - 1) * gap;
+        const availW = Math.max(0, contentW - totalGap);
+        const minSegW = Math.min(12, Math.max(2, availW / finishedYear.length));
+        const flexW = Math.max(0, availW - minSegW * finishedYear.length);
         const totalBookPages = finishedYear.reduce((s, b) => s + Math.max(80, b.pages || 260), 0);
         let sx = pad;
-        finishedYear.forEach((b) => {
+        for (const b of finishedYear) {
+          if (sx >= width - pad) break;
           const share = Math.max(80, b.pages || 260) / totalBookPages;
-          const segW = Math.max(12, share * contentW - 3);
+          const segW = minSegW + share * flexW;
+          const drawW = Math.min(segW, width - pad - sx);
+          if (drawW <= 0) break;
           ctx.fillStyle = b.spine_color || '#7d1d1c';
-          drawRoundedRect(ctx, sx, y, Math.min(segW, width - pad - sx), barH, 3);
+          drawRoundedRect(ctx, sx, y, drawW, barH, 3);
           ctx.fill();
-          ctx.fillStyle = 'rgba(232, 217, 190, 0.45)';
-          ctx.fillRect(sx + 3, y + 7, Math.max(0, Math.min(segW, width - pad - sx) - 6), 1.5);
-          ctx.fillRect(sx + 3, y + barH - 8, Math.max(0, Math.min(segW, width - pad - sx) - 6), 1.5);
-          sx += segW + 3;
-        });
+          if (drawW >= 8) {
+            ctx.fillStyle = 'rgba(232, 217, 190, 0.45)';
+            ctx.fillRect(sx + 3, y + 7, drawW - 6, 1.5);
+            ctx.fillRect(sx + 3, y + barH - 8, drawW - 6, 1.5);
+          }
+          sx += drawW + gap;
+        }
         y += barH + 34;
       }
 
@@ -381,7 +431,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ books, onOpenBook, onNot
               <div className="font-mono-editorial text-[9.5px] tracking-[0.12em] uppercase text-[#5c564e] mb-2">
                 Spines Completed in {effectiveYear}
               </div>
-              <div className="flex gap-1 h-11 w-full">
+              <div className="flex gap-1 w-full overflow-x-auto no-scrollbar pt-1.5 -mt-1.5">
                 {finishedYear.map((b) => (
                   <button
                     key={b.id}
@@ -392,7 +442,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ books, onOpenBook, onNot
                       flexGrow: Math.max(80, b.pages || 260),
                       background: `linear-gradient(180deg, rgba(255,255,255,0.22), rgba(0,0,0,0.08) 55%, rgba(0,0,0,0.35)), ${b.spine_color || '#7d1d1c'}`
                     }}
-                    className="h-full min-w-[14px] rounded-[3px] border-0 cursor-pointer relative hover:-translate-y-1 transition-transform"
+                    className="h-11 min-w-[6px] rounded-[3px] border-0 cursor-pointer relative hover:-translate-y-1 transition-transform"
                   />
                 ))}
               </div>

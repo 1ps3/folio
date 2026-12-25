@@ -287,18 +287,23 @@ export const ShelfDragLayer: React.FC<ShelfDragLayerProps> = ({
     setLanding(null);
   };
 
-  const finish = (settles: boolean) => {
+  const finish = useCallback((settles: boolean) => {
+    stopFollowing.current?.();
+    stopFollowing.current = undefined;
     setSettle(settles && !window.matchMedia('(prefers-reduced-motion: reduce)').matches);
     setLifted(null);
     setLanding(null);
-  };
+  }, []);
 
   /** A book put back glides home, unless home has scrolled away: dnd-kit would jump the page there. */
-  const putBack = useCallback((id: string) => {
-    const spine = layerRef.current?.querySelector(`[data-book-id="${CSS.escape(id)}"]`);
-    const r = spine?.getBoundingClientRect();
-    finish(Boolean(r && r.bottom > 0 && r.top < window.innerHeight));
-  }, []);
+  const putBack = useCallback(
+    (id: string) => {
+      const spine = layerRef.current?.querySelector(`[data-book-id="${CSS.escape(id)}"]`);
+      const r = spine?.getBoundingClientRect();
+      finish(Boolean(r && r.bottom > 0 && r.top < window.innerHeight));
+    },
+    [finish]
+  );
 
   return (
     <DndContext

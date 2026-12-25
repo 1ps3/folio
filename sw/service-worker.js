@@ -40,6 +40,12 @@ const SILENCE_LASTS_MS = 30000;
 let lastSilence = 0;
 const wasSilent = () => Date.now() - lastSilence < SILENCE_LASTS_MS;
 
+// Recently confirmed sign-in, shared across cached /data/covers/* requests so
+// a shelf load triggers at most one coalesced HEAD check instead of N fetches.
+const AUTH_FRESH_MS = 10_000;
+let lastAuthedAt = 0;
+let authCheck = null;
+
 // Marks a navigation that the browser must handle by itself. See openPage().
 // src/offline.ts removes it from the address bar.
 const SIGN_IN_MARK = 'folio-sign-in';
@@ -55,6 +61,10 @@ async function saveShell() {
   const save = async (path) => {
     const response = await fetch(path, { cache: 'no-cache' });
     if (!isKeepable(response)) throw new Error(`${path} answered ${response.status}`);
+    const ct = contentTypeOf(response);
+    if (path === '/' ? ct !== 'text/html' : !isAssetType(path, ct)) {
+      throw new Error(`${path} answered unexpected content-type ${ct || '(none)'}`);
+    }
     await cache.put(path, response);
   };
   // A shell with a part missing is worse than none, so this fails as a whole. The
@@ -91,7 +101,7 @@ self.addEventListener('message', (event) => {
 });
 
 async function takeOver(page, script) {
-  if (!BUILD.shell.includes(script)) return;
+  if (!page?.id || typeof script !== 'string' || !BUILD.shell.includes(script)) return;
   const open = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
   if (open.every((client) => client.id === page.id)) await self.skipWaiting();
 }
@@ -104,15 +114,15 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET' || url.origin !== self.location.origin || request.headers.has('range')) return;
 
   if (request.mode === 'navigate') {
-    // Downloads and pictures opened on their own are files, not pages of the app.
-    const isPage = !/^\/(api|data|covers|assets)\//.test(url.pathname);
+    // Downloads, feeds, favicon, and pictures opened on their own are files, not pages of the app.
+    const isPage = !/^\/(?:(?:api|data|covers|assets)\/|opds(?:\/|$)|favicon\.ico$)/.test(url.pathname);
     if (isPage && !url.searchParams.has(SIGN_IN_MARK)) event.respondWith(openPage(event, url));
     return;
   }
 
   const cacheName = cacheFor(url);
   if (cacheName === LIBRARY_CACHE) event.respondWith(libraryAnswer(event));
-  else if (cacheName === COVER_CACHE) event.respondWith(cover(event));
+  else if (cacheName === COVER_CACHE) event.respondWith(cover(event, url));
   else if (cacheName === ASSET_CACHE) event.respondWith(asset(event));
   else if (BUILD.extras.includes(url.pathname)) event.respondWith(extra(event));
 });
@@ -155,8 +165,8 @@ async function libraryAnswer(event) {
   return copy;
 }
 
-/** Covers: the saved picture at once, and a fresh one for next time. */
-async function cover(event) {
+/** Covers: the saved picture at once; private covers re-check sign-in first when stale. */
+async function cover(event, url = new URL(event.request.url)) {
   const refresh = async () => {
     const response = await ask(event.request.url);
     await keep(COVER_CACHE, event.request.url, response);
@@ -164,6 +174,13 @@ async function cover(event) {
   };
   const copy = await saved(COVER_CACHE, event.request);
   if (!copy) return refresh();
+  if (url.pathname.startsWith('/data/covers/')) {
+    if (!wasSilent() && Date.now() - lastAuthedAt >= AUTH_FRESH_MS) {
+      const auth = await verifySession();
+      if (auth.state === 'unauthed') return auth.response.clone();
+    }
+    return copy;
+  }
   if (!wasSilent()) event.waitUntil(refresh().catch(() => {}));
   return copy;
 }
@@ -185,6 +202,40 @@ async function extra(event) {
 
 // ── Helpers ──
 
+function contentTypeOf(response) {
+  return (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+}
+
+const isHtmlType = (ct) => ct === 'text/html' || ct === 'application/xhtml+xml';
+
+/** True when a shell or /assets/ response carries a safe, expected Content-Type for its path. */
+function isAssetType(pathOrUrl, ct) {
+  if (!ct || isHtmlType(ct) || ct === 'text/plain' || ct === 'text/xml' || ct === 'application/xml') return false;
+  const pathname = pathnameOf(pathOrUrl).toLowerCase();
+  if (pathname.endsWith('.js') || pathname.endsWith('.mjs')) {
+    return ct === 'application/javascript' || ct === 'text/javascript';
+  }
+  if (pathname.endsWith('.css')) return ct === 'text/css';
+  if (pathname.endsWith('.wasm')) return ct === 'application/wasm';
+  if (pathname.endsWith('.json') || pathname.endsWith('.webmanifest')) {
+    return ct === 'application/json' || ct === 'application/manifest+json';
+  }
+  if (pathname.endsWith('.svg')) return ct === 'image/svg+xml';
+  if (/\.(?:png|jpe?g|webp|gif|ico)$/.test(pathname)) return ct.startsWith('image/') && ct !== 'image/svg+xml';
+  if (/\.(?:woff2?|ttf|otf)$/.test(pathname)) {
+    return ct.startsWith('font/') || ct.startsWith('application/font') || ct === 'application/octet-stream';
+  }
+  return ct !== 'image/svg+xml';
+}
+
+function pathnameOf(request) {
+  try {
+    return new URL(typeof request === 'string' ? request : request.url, self.location.origin).pathname;
+  } catch {
+    return '';
+  }
+}
+
 /**
  * Asks the server. A 401 means this browser is not signed in any more.
  *
@@ -193,17 +244,61 @@ async function extra(event) {
  * would hold the answer back until someone has filled in its sign-in prompt. The
  * silence would look like an unreachable server, and bring out the saved copy.
  */
-async function ask(request) {
+async function ask(request, init) {
   let response;
   try {
-    response = await fetch(request);
+    response = init ? await fetch(request, init) : await fetch(request);
   } catch (err) {
-    lastSilence = Date.now();
+    if (err?.name !== 'AbortError') lastSilence = Date.now();
     throw err;
   }
   lastSilence = 0;
-  if (response.status === 401) await forgetLibrary();
+  if (response.status === 401) {
+    lastAuthedAt = 0;
+    await forgetLibrary();
+  } else if (response.status >= 200 && response.status < 300 && !response.redirected && response.type === 'basic') {
+    const pathname = pathnameOf(request);
+    const ct = contentTypeOf(response);
+    const validApi = !pathname.startsWith('/api/') || !isHtmlType(ct);
+    if (validApi && pathname !== '/api/health' && pathname !== '/favicon.ico' && !BUILD.extras.includes(pathname)) {
+      lastAuthedAt = Date.now();
+    }
+  }
   return response;
+}
+
+/** Coalesced, abortable sign-in check shared by concurrent cached private cover requests. */
+function verifySession() {
+  if (authCheck) return authCheck;
+  const controller = new AbortController();
+  const network = ask('/api/shelves', { method: 'HEAD', cache: 'no-store', redirect: 'manual', signal: controller.signal });
+  network.catch(() => {});
+  authCheck = answerOf(network)
+    .then(async (response) => {
+      if (!response) {
+        controller.abort();
+        return { state: 'offline', response: null };
+      }
+      if (
+        response.status === 200 &&
+        !response.redirected &&
+        response.type === 'basic' &&
+        contentTypeOf(response) === 'application/json'
+      ) {
+        return { state: 'ok', response: null };
+      }
+      // Fail closed on 401, 403, 429 lockout, 5xx, auth-gateway redirects, or non-JSON responses.
+      lastAuthedAt = 0;
+      if (response.status === 401 || response.status === 403 || response.type === 'opaqueredirect' || response.redirected) {
+        await forgetLibrary();
+      }
+      const denied = response.status >= 400 && response.status < 600 ? response : new Response(null, { status: 401 });
+      return { state: 'unauthed', response: denied };
+    })
+    .finally(() => {
+      authCheck = null;
+    });
+  return authCheck;
 }
 
 /** What the server said, or null when the request failed or stayed unanswered too long. */
@@ -223,6 +318,7 @@ function answerOf(network) {
  * the shelves, and the covers, which show what stands on them.
  */
 function forgetLibrary() {
+  lastAuthedAt = 0;
   return Promise.all([caches.delete(LIBRARY_CACHE), caches.delete(COVER_CACHE)]);
 }
 
@@ -238,9 +334,11 @@ function isKeepable(response) {
 
 async function keep(cacheName, url, response) {
   if (!isKeepable(response)) return;
-  // A gateway's own web page is not a list of books.
-  const isJson = (response.headers.get('content-type') || '').includes('application/json');
-  if (cacheName === LIBRARY_CACHE && !isJson) return;
+  const ct = contentTypeOf(response);
+  // A gateway's own web page (or SVG wrapper) must never poison these caches.
+  if (cacheName === LIBRARY_CACHE && ct !== 'application/json') return;
+  if (cacheName === COVER_CACHE && (!ct.startsWith('image/') || ct === 'image/svg+xml')) return;
+  if (cacheName === ASSET_CACHE && !isAssetType(url, ct)) return;
   const copy = response.clone();
   try {
     const cache = await caches.open(cacheName);
@@ -256,8 +354,10 @@ async function keep(cacheName, url, response) {
 
 /** Fetches again what a page loaded before this worker was looking after it. */
 async function keepLoaded(urls) {
+  if (!Array.isArray(urls)) return;
+  const safeUrls = urls.filter((href) => typeof href === 'string' && href.length > 0 && href.length <= 2000).slice(0, 200);
   await Promise.allSettled(
-    urls.map(async (href) => {
+    safeUrls.map(async (href) => {
       const url = new URL(href, self.location.origin);
       const cacheName = url.origin === self.location.origin ? cacheFor(url) : null;
       if (!cacheName) return;

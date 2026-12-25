@@ -4,9 +4,20 @@ services:
     build: .
     container_name: folio
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+      - DAC_OVERRIDE
     ports:
       - "${FOLIO_PORT:-3000}:3000"
     environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
       - PORT=3000
       - DATA_DIR=/data
       - WATCH_DIR=/watch
@@ -34,7 +45,7 @@ services:
     volumes:
       - ./data:/data
       - ./data/cwa-ingest:/cwa-ingest
-      - ./data/watch:/watch
+      - ./data/watch:/watch:ro
 
   # ── Default Companion: Calibre-Web-Automated (EPUB Fixer + Kindle Delivery + OPDS) ──
   calibre-web-automated:

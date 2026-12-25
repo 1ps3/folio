@@ -19,14 +19,16 @@ ENV PORT=3000
 ENV HOST=0.0.0.0
 ENV DATA_DIR=/data
 ENV WATCH_DIR=/watch
-ENV CWA_INGEST_DIR=/cwa-ingest
+RUN apk add --no-cache su-exec
 COPY package*.json ./
 RUN npm ci --omit=dev
 COPY --from=builder /app/dist ./dist
 COPY server ./server
-RUN mkdir -p /data /watch /cwa-ingest
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh && mkdir -p /data /watch /cwa-ingest
 EXPOSE 3000
 # /api/health needs no sign-in, so this also works when FOLIO_PASSWORD is set.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 3000) + '/api/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["node", "server/index.mjs"]

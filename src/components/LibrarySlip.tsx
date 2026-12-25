@@ -136,6 +136,8 @@ export const LibrarySlip: React.FC<LibrarySlipProps> = ({ rows, open, onOpen, on
   const [tearing, setTearing] = useState(false);
   const [pile, setPile] = useState<PileRun | null>(null);
   const list = useRef<HTMLUListElement>(null);
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
   const pileSeq = useRef(0);
   const timers = useRef<number[]>([]);
 
@@ -167,10 +169,10 @@ export const LibrarySlip: React.FC<LibrarySlipProps> = ({ rows, open, onOpen, on
   const unsent = files.filter((book) => !isOnKindle(book));
   const bytes = files.reduce((sum, book) => sum + (book.file_size_bytes || 0), 0);
 
-  const tearOff = (reason: 'done' | 'kindle' = 'done') => {
-    if (tearing || rows.length === 0) return;
-    const torn = rows;
-    const acquired = torn.filter((row) => Boolean(row.book) || (row.job && row.job.status !== 'failed'));
+  const tearOff = (reason: 'done' | 'kindle' = 'done', targetRows: ReceiptRow[] = rowsRef.current) => {
+    if (tearing || targetRows.length === 0) return;
+    const torn = targetRows;
+    const acquired = torn.filter((row) => Boolean(row.book));
     const reduced = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     if (reduced) {
@@ -210,8 +212,13 @@ export const LibrarySlip: React.FC<LibrarySlipProps> = ({ rows, open, onOpen, on
       setSending(unsent.length > 1 ? `Sending ${at} of ${unsent.length}…` : 'Sending…')
     );
     setSending('');
-    if (failed.length === 0 && running === 0 && failures === 0) {
-      tearOff('kindle');
+    const latestRows = rowsRef.current;
+    const sentIds = new Set(unsent.map((b) => b.id).filter((id) => !failed.includes(id)));
+    const hasRunning = latestRows.some((r) => r.job && isActiveJob(r.job));
+    const hasFailures = latestRows.some((r) => !r.book && r.job?.status === 'failed');
+    const hasMoreUnsent = latestRows.some((r) => r.book?.epub_path && !isOnKindle(r.book) && !sentIds.has(r.book.id));
+    if (failed.length === 0 && !hasRunning && !hasFailures && !hasMoreUnsent) {
+      tearOff('kindle', latestRows);
     }
   };
 

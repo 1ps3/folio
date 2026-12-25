@@ -6,9 +6,10 @@ import path from 'node:path';
 import { EPUB_DIR, db, getBookRow, getSettingsMap, insertBook, newId, shelfExists } from './db.mjs';
 import { coverSource, directoryFetchOptions, findDirectory, privateHostPolicy, resolveLocalFile } from './directories.mjs';
 import { UserError, errorMessage } from './errors.mjs';
-import { copyToCwaIngest, deliverBookToKindle } from './kindle.mjs';
+import { copyToCwaIngest, deliverBookToKindle, usesCwa } from './kindle.mjs';
 import {
   DEFAULT_COVER,
+  LOCAL_COVER,
   MAX_COVER_BYTES,
   dropFromTbr,
   dropUnusedCover,
@@ -16,6 +17,7 @@ import {
   epubDetails,
   findFilelessTwin,
   imageExtension,
+  removeQuietly,
   storeBookFile,
   storeCoverImage
 } from './library.mjs';
@@ -27,7 +29,6 @@ const IMAGE_TYPES = { '.jpg': 'image/jpeg', '.png': 'image/png', '.webp': 'image
 const MAX_INTERSTITIAL_BYTES = 512 * 1024;
 const MAX_CONCURRENT_JOBS = 2;
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
-const LOCAL_COVER = /^\/(covers|data\/covers)\/[A-Za-z0-9._-]+$/;
 
 // ── File checks ──
 
@@ -54,9 +55,15 @@ export function sniffBookFile(filePath) {
  * page that forwards to the real file. Returns that same-site target, if any.
  */
 export function findInterstitialTarget(html, pageUrl) {
-  const tag = html.match(/<meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>/i)?.[0];
-  const content = tag?.match(/\bcontent\s*=\s*"([^"]*)"/i)?.[1] ?? tag?.match(/\bcontent\s*=\s*'([^']*)'/i)?.[1];
-  const target = content?.match(/url\s*=\s*['"]?\s*([^'"\s]+)/i)?.[1];
+  const snippet = String(html || '').slice(0, MAX_INTERSTITIAL_BYTES);
+  let target = '';
+  // Scan <meta ...> tags without crossing '<' so malformed input stays strictly O(N).
+  for (const [tag] of snippet.matchAll(/<meta\b[^<>]*>/gi)) {
+    if (!/\bhttp-equiv\s*=\s*(?:"refresh"|'refresh'|refresh(?=[\s/>]|$))/i.test(tag)) continue;
+    const content = tag.match(/\bcontent\s*=\s*"([^"]*)"/i)?.[1] ?? tag.match(/\bcontent\s*=\s*'([^']*)'/i)?.[1];
+    target = content?.match(/url\s*=\s*['"]?\s*([^'"\s]+)/i)?.[1] || '';
+    if (target) break;
+  }
   if (!target) return '';
   try {
     const page = new URL(pageUrl);
@@ -132,7 +139,7 @@ export async function fetchOfferedCover(coverUrl) {
   let body;
   try {
     ({ body } = await fetchBuffer(coverUrl, {
-      ...fetchOptionsFor({ sourceId }),
+      ...coverFetchOptionsFor({ sourceId, coverUrl }),
       headers: { Accept: 'image/*' },
       maxBytes: MAX_SEARCH_COVER_BYTES,
       timeoutMs: 8000
@@ -245,15 +252,6 @@ function pump() {
   }
 }
 
-/** Deletes a file if it is there. A file another program still holds open (antivirus, indexer) is left for the next start. */
-function removeQuietly(filePath) {
-  try {
-    fs.rmSync(filePath, { force: true });
-  } catch {
-    // Not worth failing a job over.
-  }
-}
-
 /** Resolves once every queued job has finished. Used on shutdown and by the tests. */
 export async function whenQueueIdle() {
   while (running > 0 || waiting.length > 0) {
@@ -268,12 +266,31 @@ export function fetchOptionsFor(item) {
   return { allowPrivateHost: privateHostPolicy() };
 }
 
+/**
+ * Cover images may also come from Shelfmark or Readarr, which host previews
+ * behind their API key — but only when the exact cover URL was offered by a
+ * recent search of that directory, preventing authenticated blind SSRF.
+ */
+export function coverFetchOptionsFor(item) {
+  const dir = findDirectory(item.sourceId);
+  if (!dir || !dir.enabled || dir.built_in) return { allowPrivateHost: privateHostPolicy() };
+  if (dir.kind === 'opds') return directoryFetchOptions(dir);
+  if (dir.kind === 'shelfmark' || dir.kind === 'readarr') {
+    if (item.coverUrl && coverSource(item.coverUrl) === item.sourceId) {
+      return directoryFetchOptions(dir);
+    }
+    return { allowPrivateHost: () => false };
+  }
+  return { allowPrivateHost: privateHostPolicy() };
+}
+
 async function runJob({ jobId, bookId, item }) {
   const partPath = path.join(EPUB_DIR, `${bookId}.part`);
   let filePath = '';
   let kind = '';
   let cover = '';
   let ownCover = null;
+  let fallbackCover = null;
   let shelved = false;
   try {
     setJob(jobId, 'downloading', DOWNLOAD_STARTS);
@@ -302,9 +319,19 @@ async function runJob({ jobId, bookId, item }) {
       }
     } else if (item.scheme === 'http') {
       kind = await fetchBookFile(item.downloadUrl, partPath, fetchOptionsFor(item), progressReporter(jobId));
-      // Catalogs seldom say which series a book belongs to; the book itself may.
+      // Catalogs seldom say which series a book belongs to, and may omit the
+      // year, ISBN or cover; the book itself may fill those in.
       const inside = kind === 'epub' ? await epubDetails(partPath) : null;
-      if (inside) item = { ...item, series: inside.series, seriesNo: inside.seriesNo };
+      if (inside) {
+        item = {
+          ...item,
+          year: item.year || inside.year,
+          isbn: item.isbn || inside.isbn,
+          series: inside.series,
+          seriesNo: inside.seriesNo
+        };
+        fallbackCover = inside.cover;
+      }
     }
     if (kind) {
       filePath = path.join(EPUB_DIR, `${bookId}.${kind}`);
@@ -312,7 +339,10 @@ async function runJob({ jobId, bookId, item }) {
     }
 
     setJob(jobId, 'processing', 76);
-    cover = ownCover ? storeCoverImage(bookId, ownCover) : await cacheCover(item.coverUrl, bookId, fetchOptionsFor(item));
+    cover = ownCover
+      ? storeCoverImage(bookId, ownCover)
+      : (await cacheCover(item.coverUrl, bookId, coverFetchOptionsFor(item))) ||
+        (fallbackCover ? storeCoverImage(bookId, fallbackCover) : '');
 
     // Nothing waits between here and the shelving, so two downloads of one
     // title cannot both fill in the same shelved book.
@@ -374,10 +404,12 @@ async function runJob({ jobId, bookId, item }) {
       return;
     }
 
-    try {
-      copyToCwaIngest(filePath, `${item.title} - ${item.author}`);
-    } catch {
-      // The ingest copy is a convenience; the book is already saved.
+    if (usesCwa(getSettingsMap())) {
+      try {
+        copyToCwaIngest(filePath, `${item.title} - ${item.author}`);
+      } catch {
+        // The ingest copy is a convenience; the book is already saved.
+      }
     }
     setJob(jobId, 'ready', 100);
   } catch (err) {

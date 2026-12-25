@@ -233,6 +233,36 @@ export const App: React.FC = () => {
   const closeEdit = useCallback(() => setEditingId(null), []);
   const closePreview = useCallback(() => setPreviewId(null), []);
 
+  /** What was asked for since the page was opened, mapped to its job id (null while the POST is in flight). */
+  const [requested, setRequested] = useState<ReadonlyMap<string, string | null>>(() => new Map());
+  const queueRef = useRef(queue);
+  queueRef.current = queue;
+  const markRequested = (item: WantedBook, jobId: string | null | undefined) =>
+    setRequested((prev) => {
+      const next = new Map(prev);
+      if (jobId === undefined) next.delete(requestKey(item));
+      else next.set(requestKey(item), jobId);
+      return next;
+    });
+  const pruneRequestedForBooks = (bookIds: ReadonlySet<string>) => {
+    if (bookIds.size === 0) return;
+    const staleJobIds = new Set(
+      queueRef.current.filter((job) => job.book_id && bookIds.has(job.book_id)).map((job) => job.id)
+    );
+    if (staleJobIds.size === 0) return;
+    setRequested((prev) => {
+      let changed = false;
+      const next = new Map(prev);
+      for (const [key, jobId] of prev) {
+        if (jobId && staleJobIds.has(jobId)) {
+          next.delete(key);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  };
+
   const handleSendKindle = async (book: Book) => {
     setSendingId(book.id);
     try {
@@ -308,6 +338,7 @@ export const App: React.FC = () => {
     const { failed, reason } = await forEachBook(list, onStep, async (book) => {
       await api.deleteBook(book.id);
       commitBooks((prev) => prev.filter((b) => b.id !== book.id));
+      pruneRequestedForBooks(new Set([book.id]));
     });
     await api.getBooks().then(commitBooks, () => {});
     notify(
@@ -381,7 +412,7 @@ export const App: React.FC = () => {
 
   // A dropped book stays where it was put while the server hears about it. Drops
   // are sent one at a time, in order, and the last one takes the server's list.
-  const placing = useRef({ last: Promise.resolve(), pending: 0, failed: false, before: books });
+  const placing = useRef({ last: Promise.resolve(), pending: 0, failed: false, before: books, changes: 0 });
   const handlePlaceBook = (book: Book, target: DropTarget) => {
     const placement = placeBeside(books, book.id, target);
     if (!placement) return;
@@ -394,6 +425,7 @@ export const App: React.FC = () => {
     drops.pending += 1;
     local.current.unanswered += 1;
     commitBooks(placement.books);
+    drops.changes = local.current.changes;
     drops.last = drops.last.then(async () => {
       try {
         if (placement.changesShelf) {
@@ -409,11 +441,20 @@ export const App: React.FC = () => {
       drops.pending -= 1;
       if (drops.pending === 0) {
         try {
-          const latest = await api.getBooks();
-          if (drops.pending === 0) commitBooks(latest);
+          for (let tries = 0; tries < 3 && drops.pending === 0; tries++) {
+            const seen = local.current.changes;
+            const latest = await api.getBooks();
+            if (drops.pending !== 0) break;
+            if (local.current.changes === seen) {
+              commitBooks(latest);
+              break;
+            }
+          }
         } catch {
           // The server is out of reach. After a failed move, at least put the books back.
-          if (drops.failed && drops.pending === 0) commitBooks(drops.before);
+          if (drops.failed && drops.pending === 0 && local.current.changes === drops.changes) {
+            commitBooks(drops.before);
+          }
         }
       }
       local.current.unanswered -= 1;
@@ -428,6 +469,7 @@ export const App: React.FC = () => {
       notify(errorText(err, 'Could not remove that book'));
       return false;
     }
+    pruneRequestedForBooks(new Set([book.id]));
     notify(`Removed “${book.title}” from your shelves`);
     try {
       commitBooks(await api.getBooks());
@@ -474,16 +516,6 @@ export const App: React.FC = () => {
     }
   };
 
-  /** What was asked for since the page was opened, so that its button can say so. */
-  const [requested, setRequested] = useState<ReadonlySet<string>>(new Set());
-  const markRequested = (item: WantedBook, asked: boolean) =>
-    setRequested((prev) => {
-      const next = new Set(prev);
-      if (asked) next.add(requestKey(item));
-      else next.delete(requestKey(item));
-      return next;
-    });
-
   /** Adds a line to the receipt. A new receipt comes up open; one that was folded away stays folded. */
   const addToReceipt = (entry: ReceiptEntry) => {
     if (receiptRows(receipt, queue, books).length === 0) setReceiptOpen(true);
@@ -504,9 +536,10 @@ export const App: React.FC = () => {
 
   /** Resolves to true once the request is in the queue. */
   const handleAcquire = async (item: WantedBook) => {
-    markRequested(item, true);
+    markRequested(item, null);
     try {
       const job = await api.acquire(item);
+      markRequested(item, job.id);
       // Asking twice for a download that is still running returns the same job.
       requests.current += 1;
       setQueue((prev) => [job, ...prev.filter((j) => j.id !== job.id)]);
@@ -517,7 +550,7 @@ export const App: React.FC = () => {
       }
       return true;
     } catch (err) {
-      markRequested(item, false);
+      markRequested(item, undefined);
       notify(errorText(err, 'Could not start that request'));
       return false;
     }

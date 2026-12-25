@@ -17,8 +17,15 @@ export const CWA_INGEST_DIR = process.env.CWA_INGEST_DIR
 /** Set FOLIO_SEED_DEMO=false to start with one empty shelf instead of the three sample shelves and eight sample classics. */
 const SEED_DEMO = !/^(0|false|no|off)$/i.test(process.env.FOLIO_SEED_DEMO ?? '');
 
-for (const dir of [DATA_DIR, EPUB_DIR, COVER_CACHE_DIR, WATCH_DIR, CWA_INGEST_DIR]) {
+for (const dir of [DATA_DIR, EPUB_DIR, COVER_CACHE_DIR]) {
   fs.mkdirSync(dir, { recursive: true });
+}
+for (const optionalDir of [WATCH_DIR, CWA_INGEST_DIR]) {
+  try {
+    if (!fs.existsSync(optionalDir)) fs.mkdirSync(optionalDir, { recursive: true });
+  } catch {
+    // Watch or ingest folders may be host-managed or mounted read-only.
+  }
 }
 
 const DB_PATH = path.join(DATA_DIR, 'folio.db');
@@ -142,16 +149,33 @@ const LATER_BOOK_COLUMNS = {
   }
 }
 
-/** Runs fn inside a transaction; rolls back if it throws. */
+let txDepth = 0;
+
+/** Runs fn inside a transaction (or nested savepoint); rolls back if it throws. */
 export function transaction(fn) {
-  db.exec('BEGIN');
+  const depth = txDepth;
+  if (depth === 0) db.exec('BEGIN IMMEDIATE');
+  else db.exec(`SAVEPOINT sp_${depth}`);
+  txDepth += 1;
   try {
     const result = fn();
-    db.exec('COMMIT');
+    if (depth === 0) db.exec('COMMIT');
+    else db.exec(`RELEASE SAVEPOINT sp_${depth}`);
     return result;
   } catch (err) {
-    db.exec('ROLLBACK');
+    try {
+      const active = typeof db.isTransaction === 'boolean' ? db.isTransaction : true;
+      if (active) {
+        if (depth === 0) db.exec('ROLLBACK');
+        else db.exec(`ROLLBACK TO SAVEPOINT sp_${depth}; RELEASE SAVEPOINT sp_${depth}`);
+      }
+    } catch {
+      // Never mask the original error if SQLite already aborted the transaction.
+    }
     throw err;
+  } finally {
+    if (typeof db.isTransaction === 'boolean' && !db.isTransaction) txDepth = 0;
+    else txDepth = Math.max(0, txDepth - 1);
   }
 }
 
@@ -458,25 +482,35 @@ export function moveBookToPosition(bookId, position) {
   });
 }
 
-/** Catalog numbers only ever count up, so deleting a book never frees one for reuse. */
-export function nextCatalogNo() {
-  const max = db
+export function maxCatalogNo() {
+  return db
     .prepare("SELECT COALESCE(MAX(CAST(SUBSTR(catalog_no, 5) AS INTEGER)), 0) AS m FROM books WHERE catalog_no LIKE 'No. %'")
     .get().m;
-  return `No. ${String(max + 1).padStart(4, '0')}`;
+}
+
+/** Catalog numbers only ever count up, so deleting a book never frees one for reuse. */
+export function nextCatalogNo() {
+  return `No. ${String(maxCatalogNo() + 1).padStart(4, '0')}`;
 }
 
 /**
  * The stored epub_path may be absolute and written on another machine. Only its
- * file name is trusted, and the file is always looked up inside EPUB_DIR.
+ * file name is trusted, and the file is always looked up as a real book file
+ * directly inside EPUB_DIR (never via symlinks).
  */
 export function resolveBookFile(book) {
   if (!book?.epub_path) return null;
   const name = path.win32.basename(String(book.epub_path));
-  if (!name || name === '.' || name === '..') return null;
+  if (!name || name === '.' || name === '..' || !/\.(epub|pdf)$/i.test(name)) return null;
   const candidate = path.join(EPUB_DIR, name);
   try {
-    return fs.statSync(candidate).isFile() ? candidate : null;
+    const lstat = fs.lstatSync(candidate);
+    if (lstat.isSymbolicLink() || !lstat.isFile()) return null;
+    const realDir = fs.realpathSync(EPUB_DIR);
+    const realCandidate = fs.realpathSync(candidate);
+    const rel = path.relative(realDir, realCandidate);
+    if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return null;
+    return realCandidate;
   } catch {
     return null;
   }
@@ -530,7 +564,7 @@ export function insertBook(fields) {
     fields.isbn || '',
     fields.pages || 300,
     shelfId,
-    nextSlotIndex(shelfId),
+    fields.slot_index ?? nextSlotIndex(shelfId),
     fields.cover_url || '/covers/gatsby.jpg',
     fields.spine_color || spineColor,
     fields.spine_dark || spineDark,
@@ -541,7 +575,7 @@ export function insertBook(fields) {
     fields.kindle_status || 'none',
     fields.reading_progress || 0,
     fields.edition_label || 'Hardcover',
-    nextCatalogNo(),
+    fields.catalog_no || nextCatalogNo(),
     fields.series || '',
     fields.series_no || '',
     fields.tags || '',

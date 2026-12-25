@@ -4,7 +4,7 @@ import { api } from '../api';
 import { CLOTHS, STOCK_COVER, clothFrom, clothFromPicture } from '../cover';
 import { useDialogFocus } from '../dialog';
 import type { Cloth } from '../cover';
-import { BOOK_FILE_TYPES, MAX_UPLOAD_BYTES, errorText, fileKind, fileSizeLabel } from '../format';
+import { BOOK_FILE_TYPES, MAX_UPLOAD_BYTES, errorText, fileKind, fileSizeLabel, todayIso } from '../format';
 import { facetsOf, sameWords, tagsOf } from '../libraryList';
 import type { Book, ReadingStatus, Shelf } from '../types';
 import { Book3D } from './Book3D';
@@ -494,7 +494,7 @@ export const EditBookSheet: React.FC<EditBookSheetProps> = ({
                   value={draft.reading_status}
                   onChange={(e) => {
                     const next = e.target.value as ReadingStatus;
-                    const today = new Date().toISOString().slice(0, 10);
+                    const today = todayIso();
                     set({
                       reading_status: next,
                       finished_at: next === 'finished' ? draft.finished_at || today : ''
@@ -524,7 +524,7 @@ export const EditBookSheet: React.FC<EditBookSheetProps> = ({
                   value={draft.lent_to}
                   onChange={(e) => {
                     const who = e.target.value;
-                    const today = new Date().toISOString().slice(0, 10);
+                    const today = todayIso();
                     set({
                       lent_to: who,
                       lent_at: who.trim() ? draft.lent_at || today : ''
