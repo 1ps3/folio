@@ -1666,7 +1666,9 @@ describe('Live SSE stream', () => {
       assert.equal(pollPromotedEvt.data.poll_id, poll.id);
       assert.equal(pollPromotedEvt.data.my_vote_option_id, null);
       await waitFor(() => charlieSse.events.find((e) => e.event === 'club_updated'), 5000, 'club_updated');
-      assert.equal(charlieSse.events.find((e) => e.event === 'pick_updated').data.current_book_title, 'Frankenstein');
+      const pickUpdate = charlieSse.events.find((e) => e.event === 'pick_updated').data;
+      assert.equal(pickUpdate.current_book_title, 'Frankenstein');
+      assert.deepEqual(pickUpdate.current_pick, promoted.json().club.current_pick);
       for (const { event, data } of charlieSse.events) {
         assert.equal(data.type, event);
         assert.equal(data.club_id, club.id);
@@ -1790,8 +1792,14 @@ describe('Polls, voting and promotion', () => {
     const charlie = await createLocalUser(app, 'Charlie Voter');
 
     const club = (
-      await app.inject({ method: 'POST', url: '/api/clubs', headers: alice.headers, payload: { name: 'Poll Club' } })
+      await app.inject({
+        method: 'POST',
+        url: '/api/clubs',
+        headers: alice.headers,
+        payload: { name: 'Poll Club', pace_label: '3 chapters / week' }
+      })
     ).json();
+    assert.equal(club.current_pick, null);
     for (const member of [bob, charlie]) {
       await app.inject({
         method: 'POST',
@@ -1955,9 +1963,20 @@ describe('Polls, voting and promotion', () => {
     const updatedClub = result.club;
     assert.equal(updatedClub.id, club.id);
     assert.equal(db.prepare('SELECT promoted_option_id FROM club_polls WHERE id = ?').get(poll.id).promoted_option_id, opt2.id);
-    assert.equal(updatedClub.current_book_title, 'Rebecca');
-    assert.equal(updatedClub.current_book_author, 'Daphne du Maurier');
-    assert.equal(updatedClub.current_book_isbn, '9780380730407');
+    const detail = await app.inject({ method: 'GET', url: `/api/clubs/${club.id}`, headers: bob.headers });
+    assert.equal(detail.statusCode, 200);
+    for (const responseClub of [updatedClub, detail.json()]) {
+      assert.equal(responseClub.current_book_title, book.title);
+      assert.equal(responseClub.current_book_author, book.author);
+      assert.equal(responseClub.current_book_cover_url, book.cover_url);
+      assert.equal(responseClub.current_book_isbn, '9780380730407');
+      assert.deepEqual(responseClub.current_pick, {
+        id: `pick-${club.id}`,
+        ...book,
+        isbn: '9780380730407',
+        checkpoint_label: '3 chapters / week'
+      });
+    }
 
     const clubsAfter = (await app.inject({ method: 'GET', url: '/api/clubs', headers: alice.headers })).json();
     assert.equal(clubsAfter.find((c) => c.id === club.id).current_book_title, 'Rebecca');

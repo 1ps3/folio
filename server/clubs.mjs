@@ -330,6 +330,18 @@ function hydrateMember(clubId, profileId) {
     .get(clubId, profileId);
 }
 
+function buildCurrentPick(club) {
+  if (!club.current_book_title) return null;
+  return {
+    id: `pick-${club.id}`,
+    title: club.current_book_title,
+    author: club.current_book_author || '',
+    cover_url: club.current_book_cover_url || '',
+    isbn: club.current_book_isbn || '',
+    checkpoint_label: club.pace_label || ''
+  };
+}
+
 function hydrateClubRow(club, profileId) {
   const members = listClubMembers(club.id);
   const me = members.find((m) => m.profile_id === profileId);
@@ -343,6 +355,7 @@ function hydrateClubRow(club, profileId) {
     current_book_cover_url: club.current_book_cover_url,
     current_book_isbn: club.current_book_isbn,
     pace_label: club.pace_label,
+    current_pick: buildCurrentPick(club),
     created_by: club.created_by,
     created_at: club.created_at,
     updated_at: club.updated_at,
@@ -371,6 +384,7 @@ function broadcastClubPayload(club) {
     current_book_cover_url: club.current_book_cover_url,
     current_book_isbn: club.current_book_isbn,
     pace_label: club.pace_label,
+    current_pick: buildCurrentPick(club),
     created_by: club.created_by,
     created_at: club.created_at,
     updated_at: club.updated_at,
