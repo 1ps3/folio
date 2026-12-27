@@ -22,7 +22,7 @@ test('the verifier checks the 12 bundled covers and contracts from any working d
   assert.match(result.stdout, /12 covers/);
 });
 
-test('the verifier rejects same-size cover drift, truncation and invalid fixture references', t => {
+function verifierSandbox(t) {
   const dir = temp(t);
   for (const path of ['spec', 'public/covers']) cpSync(join(root, path), join(dir, path), { recursive: true });
   const verify = pattern => {
@@ -30,6 +30,11 @@ test('the verifier rejects same-size cover drift, truncation and invalid fixture
     assert.equal(result.status, 1);
     assert.match(result.stderr, pattern);
   };
+  return { dir, verify };
+}
+
+test('the verifier rejects same-size cover drift, truncation and invalid fixture references', t => {
+  const { dir, verify } = verifierSandbox(t);
   const file = join(dir, 'public/covers/dracula.jpg');
   const original = readFileSync(file);
   const edited = Buffer.from(original);
@@ -61,6 +66,30 @@ test('reading actions respect availability first, then progress and finished sta
   }
 });
 
+test('POST options returns the full open poll with the new book and existing votes intact', () => {
+  const { polls, options } = fixture('api/clubs-poll-contract.json');
+  assert.equal(polls.path, '/api/clubs/:id/polls');
+  const created = polls.POST.responses[201];
+  const [listed] = polls.GET.responses[200];
+  assert.equal(listed.id, created.id);
+  assert.equal(listed.club_id, created.club_id);
+  assert.equal(listed.options[0].id, created.options[0].id);
+  assert.equal(created.options[0].vote_count, 0);
+
+  assert.equal(options.path, '/api/clubs/:id/polls/:pollId/options');
+  assert.match(options.POST.responses[409].error, /closed|no longer open/i);
+  const updated = options.POST.responses[201];
+  assert.equal(updated.status, 'open');
+  assert.equal(updated.is_closed, false);
+  const added = updated.options.at(-1);
+  assert.deepEqual(updated, { ...listed, options: [...listed.options, added] });
+  const { title, author, cover_url } = added;
+  assert.deepEqual({ title, author, cover_url }, options.POST.body);
+  assert.equal(added.vote_count, 0);
+  assert.deepEqual(added.voter_ids, []);
+  assert.equal(added.voted_by_me, false);
+});
+
 test('DELETE clears only my vote, is safe to repeat and shares the closed-poll conflict with POST', () => {
   const { vote, viewer_id } = fixture('api/clubs-poll-contract.json');
   assert.equal(vote.path, '/api/clubs/:id/polls/:pollId/vote');
@@ -82,6 +111,41 @@ test('DELETE clears only my vote, is safe to repeat and shares the closed-poll c
   const toggle = vote.POST.cases.find(c => c.before === voted.my_vote_option_id && c.body.option_id === c.before);
   assert.equal(toggle?.after, null);
   assert.equal(vote.POST.cases.find(c => c.body.option_id === null)?.after, null);
+});
+
+test('close preserves votes and promote returns the closed poll and its updated club', () => {
+  const { vote, close, promote } = fixture('api/clubs-poll-contract.json');
+  assert.equal(close.path, '/api/clubs/:id/polls/:pollId/close');
+  const closed = close.POST.responses[200];
+  assert.deepEqual(closed, { ...vote.POST.responses[200], status: 'closed', is_closed: true });
+
+  assert.equal(promote.path, '/api/clubs/:id/polls/:pollId/promote');
+  const { poll, club } = promote.POST.responses[200];
+  assert.deepEqual(poll, closed);
+  assert.equal(club.id, poll.club_id);
+  assert.match(club.name, /\S/);
+  const winner = poll.options.find(option => option.id === promote.POST.body.option_id);
+  assert.equal(club.current_book_title, winner.title);
+  assert.equal(club.current_book_author, winner.author);
+  assert.equal(club.current_book_cover_url, winner.cover_url);
+});
+
+test('the verifier rejects partial nominations, invalid poll states and mismatched promotions', t => {
+  const { dir, verify } = verifierSandbox(t);
+  const rejects = (mutate, pattern) => {
+    const contract = fixture('api/clubs-poll-contract.json');
+    mutate(contract.options.POST.responses, contract.promote.POST.responses[200]);
+    writeFileSync(join(dir, 'spec/api/clubs-poll-contract.json'), JSON.stringify(contract));
+    verify(pattern);
+  };
+  rejects(res => { res[201] = res[201].options.at(-1); }, /Missing poll identity/);
+  rejects(res => { res[201].status = 'closed'; }, /expected open poll/);
+  rejects(res => { delete res[409]; }, /Missing closed poll error/);
+  rejects((_, res) => { delete res.poll; }, /Missing poll identity/);
+  rejects((_, res) => { res.poll.status = 'open'; }, /expected closed poll/);
+  rejects((_, res) => { res.poll.is_closed = false; }, /inconsistent is_closed/);
+  rejects((_, res) => { res.club.id = 'other-club'; }, /Promotion club mismatch/);
+  rejects((_, res) => { res.club.current_book_title = 'Other book'; }, /Promotion book mismatch/);
 });
 
 test('SSE names match the JSON envelope and keep spoilers out of notifications', () => {

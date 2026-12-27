@@ -70,10 +70,10 @@ function checkFixtures(covers) {
   return scenarios.length;
 }
 
-function checkPoll(poll, viewer) {
-  assert([poll.id, poll.club_id, poll.title].every(text), 'Missing poll identity');
-  assert.equal(poll.status, 'open');
-  assert.equal(poll.is_closed, false);
+function checkPoll(poll, viewer, status) {
+  assert(poll && [poll.id, poll.club_id, poll.title].every(text), 'Missing poll identity');
+  assert.equal(poll.status, status, `${poll.id}: expected ${status} poll`);
+  assert.equal(poll.is_closed, status === 'closed', `${poll.id}: inconsistent is_closed`);
   assert(text(poll.created_at) && Number.isFinite(Date.parse(poll.created_at)), 'Invalid created_at');
   assert(poll.closes_at === null || (text(poll.closes_at) && Date.parse(poll.closes_at) > Date.parse(poll.created_at)), 'Invalid closes_at');
   const ids = uniqueIds(poll.options, 'poll option');
@@ -94,21 +94,44 @@ function checkPoll(poll, viewer) {
 }
 
 function checkClubs() {
-  const { viewer_id, poll_status, vote, sse } = load('api/clubs-poll-contract.json');
+  const { viewer_id, poll_status, polls, options, vote, close, promote, sse } = load('api/clubs-poll-contract.json');
   assert(text(viewer_id), 'Missing viewer_id');
   assert.deepEqual(poll_status, ['open', 'closed']);
+  assert.equal(polls.path, '/api/clubs/:id/polls');
+  assert.equal(options.path, '/api/clubs/:id/polls/:pollId/options');
   assert.equal(vote.path, '/api/clubs/:id/polls/:pollId/vote');
+  assert.equal(close.path, '/api/clubs/:id/polls/:pollId/close');
+  assert.equal(promote.path, '/api/clubs/:id/polls/:pollId/promote');
   assert.equal(vote.DELETE.idempotent, true);
   assert.equal(vote.POST.idempotent, false);
-  for (const method of [vote.DELETE, vote.POST]) {
-    assert(text(method.responses[409].error), 'Missing closed poll error');
+  for (const method of [options.POST, vote.DELETE, vote.POST, close.POST]) {
+    assert(text(method.responses[409]?.error), 'Missing closed poll error');
   }
+
+  const created = polls.POST.responses[201];
+  const initialIds = checkPoll(created, viewer_id, 'open');
+  assert.equal(created.title, polls.POST.body.title);
+  const listed = polls.GET.responses[200];
+  assert(uniqueIds(listed, 'listed poll').has(created.id), 'Created poll missing from list');
+  for (const poll of listed) {
+    assert(poll_status.includes(poll.status), 'Unknown poll status');
+    checkPoll(poll, viewer_id, poll.status);
+    assert.equal(poll.club_id, created.club_id);
+  }
+
+  const nominated = options.POST.responses[201];
+  const nominatedIds = checkPoll(nominated, viewer_id, 'open');
+  assert(initialIds.isSubsetOf(nominatedIds), 'Nomination dropped an existing option');
+  const added = nominated.options.filter(option => !initialIds.has(option.id));
+  assert.equal(added.length, 1, 'Expected one nomination');
+  assert.equal(added[0].title, options.POST.body.title, 'Nomination title mismatch');
+  assert.equal(added[0].vote_count, 0, 'New nomination already has votes');
+
   const voted = vote.POST.responses[200];
   const cleared = vote.DELETE.responses[200];
-  const ids = checkPoll(voted, viewer_id);
-  checkPoll(cleared, viewer_id);
-  assert.equal(cleared.club_id, voted.club_id, 'DELETE changed the club');
-  assert.equal(cleared.id, voted.id, 'DELETE changed the poll');
+  const ids = checkPoll(voted, viewer_id, 'open');
+  checkPoll(cleared, viewer_id, 'open');
+  assert.deepEqual(nominatedIds, ids, 'Vote changed the nominated options');
   assert(ids.has(voted.my_vote_option_id), 'POST example must select an option');
   assert.equal(cleared.my_vote_option_id, null, 'DELETE must clear the vote');
   const effects = new Set();
@@ -118,6 +141,20 @@ function checkClubs() {
     effects.add(option_id === null ? 'clear' : before === option_id ? 'toggle' : before === null ? 'vote' : 'switch');
   }
   assert.deepEqual(effects, new Set(['vote', 'switch', 'toggle', 'clear']));
+
+  const closed = close.POST.responses[200];
+  const { poll, club } = promote.POST.responses[200];
+  checkPoll(closed, viewer_id, 'closed');
+  checkPoll(poll, viewer_id, 'closed');
+  assert.equal(club?.id, poll.club_id, 'Promotion club mismatch');
+  assert(text(club.name), 'Missing promoted club name');
+  const winner = poll.options.find(option => option.id === promote.POST.body.option_id);
+  assert(winner, 'Unknown promoted option');
+  assert.equal(club.current_book_title, winner.title, 'Promotion book mismatch');
+  for (const updated of [nominated, voted, cleared, closed, poll]) {
+    assert.equal(updated.club_id, created.club_id, 'Changed club ID');
+    assert.equal(updated.id, created.id, 'Changed poll ID');
+  }
 
   assert.equal(sse.path, '/api/clubs/:id/events');
   const events = ['poll_updated', 'message_created', 'thread_created', 'pick_updated', 'member_updated', 'copy_updated', 'club_updated'];
