@@ -9,12 +9,15 @@ import { downloadShare, isActiveJob } from './DownloadBar';
 interface LibrarySlipProps {
   rows: ReceiptRow[];
   open: boolean;
+  offline?: boolean;
   onOpen: (open: boolean) => void;
   /** Resolves to the ids of the books that did not go. */
   onSend: (books: Book[], onStep: (at: number) => void) => Promise<string[]>;
   onRetry: (row: ReceiptRow) => void;
   /** Takes these lines off the receipt; the books stay where they are. */
   onDone: (rows: ReceiptRow[]) => void;
+  /** Jumps to a completed book on the receipt. */
+  onOpenBook?: (bookId: string) => void;
 }
 
 /** How long tearing the receipt off takes (receipt-tear in index.css). */
@@ -131,7 +134,16 @@ function statusOf({ job, book }: ReceiptRow) {
 }
 
 /** The checkout slip: every book fetched or uploaded adds a line, until it is sent to the Kindle or torn off. */
-export const LibrarySlip: React.FC<LibrarySlipProps> = ({ rows, open, onOpen, onSend, onRetry, onDone }) => {
+export const LibrarySlip: React.FC<LibrarySlipProps> = ({
+  rows,
+  open,
+  offline = false,
+  onOpen,
+  onSend,
+  onRetry,
+  onDone,
+  onOpenBook
+}) => {
   const [sending, setSending] = useState('');
   const [tearing, setTearing] = useState(false);
   const [pile, setPile] = useState<PileRun | null>(null);
@@ -280,8 +292,8 @@ export const LibrarySlip: React.FC<LibrarySlipProps> = ({ rows, open, onOpen, on
             } as React.CSSProperties
           }
         >
-          <div className="font-bold tracking-[0.08em] uppercase text-[#a8385f]">{pile.stamp}</div>
-          <div className="text-[#6f6a62]">
+          <div className="font-semibold tracking-[0.08em] uppercase text-[#a8385f]">{pile.stamp}</div>
+          <div className="text-[#6f6a62] tabular-nums">
             {pile.totalCount} {pile.totalCount === 1 ? 'vol' : 'vols'}
           </div>
         </div>
@@ -302,11 +314,11 @@ export const LibrarySlip: React.FC<LibrarySlipProps> = ({ rows, open, onOpen, on
           onClick={() => onOpen(true)}
           aria-expanded={false}
           style={shadow}
-          className={`${place} inline-flex items-center gap-2 h-11 px-3.5 bg-[#f3efe8] text-[#171614] border-0 rounded-[3px] font-mono-editorial text-[11px] whitespace-nowrap cursor-pointer`}
+          className={`${place} inline-flex items-center gap-2 h-11 px-3.5 bg-[#f3efe8] text-[#171614] border-0 rounded-[3px] font-mono-editorial text-[11px] tabular-nums whitespace-nowrap cursor-pointer`}
         >
           <Receipt size={16} className="text-[#a8385f]" />
           {count}
-          {running > 0 && <span className="text-[#6f6a62]">· {running} downloading</span>}
+          {running > 0 && <span className="text-[#6f6a62] tabular-nums">· {running} downloading</span>}
         </button>
       </>
     );
@@ -318,13 +330,13 @@ export const LibrarySlip: React.FC<LibrarySlipProps> = ({ rows, open, onOpen, on
       <section
         aria-label="Your receipt"
         style={shadow}
-        className={`${place} receipt-paper ${tearing ? 'receipt-tearing' : ''} w-[236px] md:w-[264px]`}
+        className={`${place} receipt-paper ${tearing ? 'receipt-tearing' : ''} w-[260px] max-w-[calc(100vw-24px)] md:w-[264px]`}
       >
-      <div className="bg-[#f3efe8] text-[#171614] px-3 md:px-4 pt-1 md:pt-2 pb-2 md:pb-3 rounded-t-[2px] font-mono-editorial text-[11px]">
+      <div className="bg-[#f3efe8] text-[#171614] px-3 md:px-4 pt-1 md:pt-2 pb-2 md:pb-3 rounded-t-[2px] font-mono-editorial text-[11px] tabular-nums">
         <div className="flex justify-between items-center text-[#6f6a62] border-b border-dashed border-[#171614]/20">
           <span>folio</span>
           {/* A phone has no room for the total's own row. */}
-          <span className="md:hidden ml-auto mr-1 font-semibold text-[#171614]">
+          <span className="md:hidden ml-auto mr-1 font-semibold text-[#171614] tabular-nums">
             {count}
             {bytes > 0 && ` · ${sizeLabel(bytes)}`}
           </span>
@@ -350,24 +362,43 @@ export const LibrarySlip: React.FC<LibrarySlipProps> = ({ rows, open, onOpen, on
             const { entry, job, book } = row;
             const failed = !book && job?.status === 'failed';
             const status = statusOf(row);
+            const titleText = book?.title || job?.title || entry.title;
+            const authorText = book?.author || job?.author || entry.author;
+            const canOpen = Boolean(book && onOpenBook);
             return (
               <li key={entry.id} className="receipt-line">
                 <div className="min-h-0 overflow-hidden">
                   <div className="flex items-start justify-between gap-3 pt-1.5 md:pt-2.5">
-                    <div className="min-w-0">
-                      <div className="font-sans font-bold text-[12.5px] leading-[1.2] tracking-[-0.01em] uppercase line-clamp-1 md:line-clamp-2">
-                        {book?.title || job?.title || entry.title}
+                    {canOpen && book ? (
+                      <button
+                        type="button"
+                        onClick={() => onOpenBook?.(book.id)}
+                        aria-label={`Open ${titleText}`}
+                        className="group min-w-0 flex-1 text-left bg-transparent border-0 p-0 cursor-pointer text-[#171614]"
+                      >
+                        <div className="font-sans font-bold text-[12.5px] leading-[1.2] tracking-[-0.01em] uppercase line-clamp-1 md:line-clamp-2 group-hover:text-[#a8385f] transition-colors">
+                          {titleText}
+                        </div>
+                        <div className="font-sans max-md:hidden text-[11px] text-[#6f6a62] truncate">
+                          {authorText}
+                        </div>
+                      </button>
+                    ) : (
+                      <div className="min-w-0">
+                        <div className="font-sans font-bold text-[12.5px] leading-[1.2] tracking-[-0.01em] uppercase line-clamp-1 md:line-clamp-2">
+                          {titleText}
+                        </div>
+                        <div className="font-sans max-md:hidden text-[11px] text-[#6f6a62] truncate">
+                          {authorText}
+                        </div>
                       </div>
-                      <div className="font-sans max-md:hidden text-[11px] text-[#6f6a62] truncate">
-                        {book?.author || job?.author || entry.author}
-                      </div>
-                    </div>
+                    )}
                     {status === 'On Kindle ✓' ? (
                       <span className="whitespace-nowrap shrink-0 bg-[#a8385f] text-[#f4f1ea] text-[10px] font-semibold px-2 py-0.5 rounded-full">
                         {status}
                       </span>
                     ) : (
-                      <span className={`whitespace-nowrap shrink-0 ${failed ? 'text-[#a8385f]' : ''}`}>{status}</span>
+                      <span className={`whitespace-nowrap shrink-0 tabular-nums ${failed ? 'text-[#a8385f]' : ''}`}>{status}</span>
                     )}
                   </div>
                   {failed && (
@@ -376,8 +407,10 @@ export const LibrarySlip: React.FC<LibrarySlipProps> = ({ rows, open, onOpen, on
                       {entry.item && (
                         <button
                           type="button"
+                          disabled={offline}
+                          title={offline ? 'Connect to the server to retry' : undefined}
                           onClick={() => onRetry(row)}
-                          className="bg-transparent border-0 p-0 font-semibold text-[#171614] underline underline-offset-2 cursor-pointer whitespace-nowrap"
+                          className="bg-transparent border-0 p-0 font-semibold text-[#171614] underline underline-offset-2 cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-default"
                         >
                           Try again
                         </button>
@@ -390,7 +423,7 @@ export const LibrarySlip: React.FC<LibrarySlipProps> = ({ rows, open, onOpen, on
           })}
         </ul>
 
-        <div className="max-md:hidden flex justify-between mt-2.5 pt-2.5 border-t border-dashed border-[#171614]/20 font-semibold">
+        <div className="max-md:hidden flex justify-between mt-2.5 pt-2.5 border-t border-dashed border-[#171614]/20 font-semibold tabular-nums">
           <span>{count}</span>
           {bytes > 0 && <span>{sizeLabel(bytes)}</span>}
         </div>
@@ -402,10 +435,11 @@ export const LibrarySlip: React.FC<LibrarySlipProps> = ({ rows, open, onOpen, on
             <button
               type="button"
               onClick={send}
-              disabled={unsent.length === 0 || sending !== ''}
-              className="flex-1 h-9 md:h-10 whitespace-nowrap bg-[#a8385f] hover:bg-[#be436e] disabled:opacity-45 disabled:cursor-default text-[#f4f1ea] font-sans text-[12.5px] font-medium rounded-full border-0 cursor-pointer transition-colors"
+              disabled={unsent.length === 0 || sending !== '' || offline}
+              title={offline ? 'Connect to the server to send to Kindle' : undefined}
+              className="flex-1 h-9 md:h-10 px-3 whitespace-nowrap bg-[#a8385f] hover:bg-[#b63b66] disabled:opacity-45 disabled:cursor-default text-[#f4f1ea] font-sans text-[12.5px] font-medium rounded-full border-0 cursor-pointer transition-colors"
             >
-              {sending || (unsent.length > 1 ? `Send ${unsent.length} to Kindle` : 'Send to Kindle')}
+              {sending || (offline ? 'Offline' : unsent.length > 1 ? `Send ${unsent.length} to Kindle` : 'Send to Kindle')}
             </button>
           )}
           <button

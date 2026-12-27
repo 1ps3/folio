@@ -12,6 +12,7 @@ import {
 import type { DragStartEvent, Modifier, PointerSensorOptions } from '@dnd-kit/core';
 import { getEventCoordinates } from '@dnd-kit/utilities';
 import { Book3D } from './Book3D';
+import { prefersReducedMotion } from '../motion';
 import { isRealMove } from '../shelfOrder';
 import type { DropTarget } from '../shelfOrder';
 import type { Book } from '../types';
@@ -89,13 +90,24 @@ function nearest<T>(items: T[], distance: (item: T) => number): T | undefined {
   return best;
 }
 
+const X_FORGIVENESS = 24;
+
 /**
  * The gap a point falls in: nearest tier, nearest spine in it, then the half of
  * that spine. Everything is measured on the spot, so it holds while the page scrolls.
+ * A horizontal forgiveness margin keeps edge drops steady when aiming at the first or last book.
  */
 function findLanding(layer: HTMLElement, bookcase: HTMLElement, point: Point): Landing | null {
   const frame = bookcase.getBoundingClientRect();
-  if (point.x < frame.left || point.x > frame.right || point.y < frame.top || point.y > frame.bottom) return null;
+  if (
+    point.x < frame.left - X_FORGIVENESS ||
+    point.x > frame.right + X_FORGIVENESS ||
+    point.y < frame.top ||
+    point.y > frame.bottom
+  ) {
+    return null;
+  }
+  const clampedX = Math.min(frame.right, Math.max(frame.left, point.x));
 
   const tier = nearest(Array.from(layer.querySelectorAll<HTMLElement>('[data-shelf-tier]')), (el) => {
     const r = el.getBoundingClientRect();
@@ -107,10 +119,10 @@ function findLanding(layer: HTMLElement, bookcase: HTMLElement, point: Point): L
     id: el.dataset.bookId ?? '',
     rect: el.getBoundingClientRect()
   }));
-  const spine = nearest(spines, (s) => distanceTo(point.x, s.rect.left, s.rect.right));
+  const spine = nearest(spines, (s) => distanceTo(clampedX, s.rect.left, s.rect.right));
   if (!spine) return null;
 
-  const side = point.x < spine.rect.left + spine.rect.width / 2 ? 'before' : 'after';
+  const side = clampedX < spine.rect.left + spine.rect.width / 2 ? 'before' : 'after';
   const index = spines.indexOf(spine);
   const left = spines[side === 'before' ? index - 1 : index];
   const right = spines[side === 'before' ? index : index + 1];
@@ -208,7 +220,10 @@ export const ShelfSpine: React.FC<ShelfSpineProps> = ({
       slotStyle={{
         ...SPINE_STYLE,
         ...(marginLeft > 0 ? { marginLeft: pulled ? Math.max(marginLeft, 2) : marginLeft } : {}),
-        opacity: isDragging ? 0.35 : undefined,
+        opacity: isDragging ? 0.25 : undefined,
+        outline: isDragging ? '1.5px dashed rgba(226, 114, 155, 0.45)' : undefined,
+        outlineOffset: isDragging ? '-1px' : undefined,
+        borderRadius: isDragging ? '3px' : undefined,
         // Spines the pointer passes over must not rise as if hovered.
         pointerEvents: active ? 'none' : undefined
       }}
@@ -290,7 +305,7 @@ export const ShelfDragLayer: React.FC<ShelfDragLayerProps> = ({
   const finish = useCallback((settles: boolean) => {
     stopFollowing.current?.();
     stopFollowing.current = undefined;
-    setSettle(settles && !window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    setSettle(settles && !prefersReducedMotion());
     setLifted(null);
     setLanding(null);
   }, []);
@@ -356,20 +371,25 @@ export const ShelfDragLayer: React.FC<ShelfDragLayerProps> = ({
       </div>
 
       {createPortal(
-        <DragOverlay
-          dropAnimation={settle ? SETTLE : null}
-          modifiers={LIFT}
-          zIndex={LIFTED_Z}
-          style={{ filter: 'drop-shadow(0 12px 14px rgba(0, 0, 0, 0.5))' }}
-        >
+        <DragOverlay dropAnimation={settle ? SETTLE : null} modifiers={LIFT} zIndex={LIFTED_Z}>
           {lifted && (
-            <SpineBook
-              book={lifted}
-              pulled={lifted.id === pulledId}
-              onClick={() => undefined}
-              slotProps={{ 'aria-hidden': true, tabIndex: -1 }}
-              slotStyle={{ ...SPINE_STYLE, margin: 0, cursor: 'grabbing' }}
-            />
+            <div
+              style={{
+                transform: prefersReducedMotion() ? undefined : 'scale(1.045) rotate(-1.5deg)',
+                transformOrigin: 'center bottom',
+                transition: prefersReducedMotion() ? 'none' : 'transform 140ms cubic-bezier(0.22, 1, 0.36, 1)',
+                filter:
+                  'drop-shadow(0 18px 24px rgba(0, 0, 0, 0.62)) drop-shadow(0 0 12px rgba(226, 114, 155, 0.28))'
+              }}
+            >
+              <SpineBook
+                book={lifted}
+                pulled={lifted.id === pulledId}
+                onClick={() => undefined}
+                slotProps={{ 'aria-hidden': true, tabIndex: -1 }}
+                slotStyle={{ ...SPINE_STYLE, margin: 0, cursor: 'grabbing' }}
+              />
+            </div>
           )}
         </DragOverlay>,
         document.body

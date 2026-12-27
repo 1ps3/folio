@@ -2,11 +2,13 @@ import React, { useState } from 'react';
 import { Broadcast, Check, CheckCircle, Copy, PaperPlaneTilt, PlugsConnected, Plus, Trash } from '@phosphor-icons/react';
 import { api } from '../api';
 import { errorText } from '../format';
+import { useArmedConfirmKey } from '../motion';
 import type { AppSettings, DirectoryKind, DirectorySource } from '../types';
 
 interface DirectoriesViewProps {
   directories: DirectorySource[];
   settings: AppSettings;
+  offline?: boolean;
   onRefreshDirectories: () => Promise<void>;
   onSaveSettings: (patch: Partial<AppSettings>) => Promise<void>;
   onNotify: (msg: string) => void;
@@ -39,6 +41,7 @@ const OPDS_PRESETS: Array<{ name: string; kind: DirectoryKind; url: string; desc
 export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
   directories,
   settings,
+  offline = false,
   onRefreshDirectories,
   onSaveSettings,
   onNotify
@@ -51,6 +54,12 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
   const [password, setPassword] = useState('');
   const [testingIds, setTestingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; message: string }>>({});
+  const {
+    arm: armDeleteDir,
+    disarm: disarmDeleteDir,
+    isArmed: isDeleteDirArmed,
+    containerRef: deleteBtnRef
+  } = useArmedConfirmKey<string, HTMLButtonElement>(4500);
 
   // Only what has been typed is kept here. Everything else shows the saved
   // settings, also when those arrive after this view has opened.
@@ -62,6 +71,9 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
   const [testingKindle, setTestingKindle] = useState(false);
   const [kindleTest, setKindleTest] = useState<{ ok: boolean; message: string } | null>(null);
   const [copiedOpds, setCopiedOpds] = useState(false);
+  const [smtpFromToggled, setSmtpFromToggled] = useState<boolean | null>(null);
+  const hasCustomFrom = Boolean(formSettings.smtpFrom && formSettings.smtpFrom !== formSettings.smtpUser);
+  const smtpFromOpen = smtpFromToggled ?? hasCustomFrom;
 
   const opdsUrl = `${window.location.origin}/opds`;
   const handleCopyOpds = async () => {
@@ -77,7 +89,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
 
   const handleAddDirectory = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !url.trim() || addingDirectory) return;
+    if (!name.trim() || !url.trim() || addingDirectory || offline) return;
     const usesKey = kind === 'readarr' || kind === 'shelfmark';
     setAddingDirectory(true);
     try {
@@ -112,6 +124,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
   };
 
   const handleToggle = async (dir: DirectorySource) => {
+    if (offline) return;
     try {
       await api.updateDirectory(dir.id, { enabled: dir.enabled ? 0 : 1 });
       await onRefreshDirectories();
@@ -121,7 +134,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
   };
 
   const handleTest = async (dir: DirectorySource) => {
-    if (testingIds.has(dir.id)) return;
+    if (testingIds.has(dir.id) || offline) return;
     setTestingIds((prev) => {
       const next = new Set(prev);
       next.add(dir.id);
@@ -148,6 +161,12 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
   };
 
   const handleDelete = async (dir: DirectorySource) => {
+    if (offline) return;
+    if (!isDeleteDirArmed(dir.id)) {
+      armDeleteDir(dir.id);
+      return;
+    }
+    disarmDeleteDir();
     try {
       await api.deleteDirectory(dir.id);
       onNotify(`Removed ${dir.name}`);
@@ -170,7 +189,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
 
   const handleSaveDelivery = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (savingSettings) return;
+    if (savingSettings || offline) return;
     setSavingSettings(true);
     try {
       await onSaveSettings(changedSettings);
@@ -185,7 +204,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
 
   /** The test uses what is saved, so anything typed is saved first. */
   const handleTestKindle = async () => {
-    if (testingKindle || savingSettings) return;
+    if (testingKindle || savingSettings || offline) return;
     setTestingKindle(true);
     setKindleTest(null);
     try {
@@ -210,11 +229,11 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
           <div className="font-mono-editorial text-[10px] tracking-[0.14em] text-[#e2729b] uppercase mb-0.5">
             MULTI-SOURCE SEARCH ENGINE
           </div>
-          <h2 className="text-[28px] sm:text-[34px] font-bold tracking-[-0.04em] leading-none m-0">
+          <h1 className="text-[28px] sm:text-[34px] font-bold tracking-[-0.04em] leading-none m-0">
             Search{' '}
             <em className="font-serif-editorial italic font-normal text-[#e2729b]">directories.</em>
-          </h2>
-          <p className="text-[13px] text-[#8f887d] mt-2 max-w-[600px]">
+          </h1>
+          <p className="text-[13px] text-[#968f84] mt-2 max-w-[600px]">
             Add any OPDS catalog, local mounted folder, Shelfmark instance, or Readarr server. Enabled sources appear immediately in Dig Next—no Docker restart required.
           </p>
         </div>
@@ -222,6 +241,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
         <div className="flex flex-col divide-y divide-[#f4f1ea]/10 border-y border-[#f4f1ea]/10 mb-6">
           {directories.map((dir) => {
             const tr = testResults[dir.id];
+            const armed = isDeleteDirArmed(dir.id);
             return (
               <div
                 key={dir.id}
@@ -234,7 +254,12 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                       {dir.kind.replace('_', ' ')}
                     </span>
                   </div>
-                  <div className="font-mono-editorial text-[11px] text-[#6f6a62] truncate mt-0.5">
+                  {dir.description && (
+                    <div className="text-[12px] text-[#968f84] leading-snug mt-0.5">
+                      {dir.description}
+                    </div>
+                  )}
+                  <div className="font-mono-editorial text-[11px] text-[#8c8579] truncate mt-0.5">
                     {dir.url || 'Built-in endpoint'}
                   </div>
                   {tr && (
@@ -249,25 +274,28 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                   )}
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
                   <button
                     type="button"
                     onClick={() => handleTest(dir)}
-                    disabled={testingIds.has(dir.id)}
-                    className="inline-flex items-center gap-1.5 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/12 rounded-md px-2.5 py-1.5 font-mono-editorial text-[11px] text-[#c9c4ba] cursor-pointer"
+                    disabled={testingIds.has(dir.id) || offline}
+                    title={offline ? 'Connect to the server to test directories' : undefined}
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[34px] bg-[#1e1d1b] hover:bg-[#262421] disabled:opacity-45 disabled:cursor-default border border-[#f4f1ea]/12 rounded-md px-3 sm:px-2.5 py-1.5 font-mono-editorial text-[11px] text-[#c9c4ba] cursor-pointer"
                   >
-                    <PlugsConnected size={12} />
+                    <PlugsConnected size={13} />
                     {testingIds.has(dir.id) ? 'Testing…' : 'Test'}
                   </button>
 
                   <button
                     type="button"
                     onClick={() => handleToggle(dir)}
+                    disabled={offline}
+                    title={offline ? 'Connect to the server to change directories' : undefined}
                     aria-pressed={Boolean(dir.enabled)}
-                    className={`font-mono-editorial text-[11px] px-2.5 py-1.5 rounded-md border cursor-pointer ${
+                    className={`min-h-[44px] sm:min-h-[34px] font-mono-editorial text-[11px] px-3 sm:px-2.5 py-1.5 rounded-md border cursor-pointer disabled:opacity-45 disabled:cursor-default ${
                       dir.enabled
                         ? 'bg-[#e2729b]/15 border-[#e2729b] text-[#f4f1ea]'
-                        : 'bg-transparent border-[#f4f1ea]/15 text-[#6f6a62]'
+                        : 'bg-transparent border-[#f4f1ea]/15 text-[#8c8579]'
                     }`}
                   >
                     {dir.enabled ? 'Enabled' : 'Paused'}
@@ -275,13 +303,20 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
 
                   {!dir.built_in && (
                     <button
+                      ref={armed ? deleteBtnRef : undefined}
                       type="button"
                       onClick={() => handleDelete(dir)}
-                      title="Remove directory"
-                      aria-label={`Remove ${dir.name}`}
-                      className="p-1.5 rounded-md bg-transparent border border-[#f4f1ea]/10 hover:border-[#f87171] text-[#8f887d] hover:text-[#f87171] cursor-pointer"
+                      disabled={offline}
+                      title={offline ? 'Connect to the server to remove directories' : armed ? 'Tap again to remove this directory' : 'Remove directory'}
+                      aria-label={armed ? `Confirm removing ${dir.name}` : `Remove ${dir.name}`}
+                      className={`inline-flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] sm:min-w-[34px] sm:min-h-[34px] px-2.5 sm:px-2 rounded-md bg-transparent border font-mono-editorial text-[11px] cursor-pointer disabled:opacity-45 disabled:cursor-default transition-colors ${
+                        armed
+                          ? 'border-[#f87171] text-[#f87171]'
+                          : 'border-[#f4f1ea]/10 hover:border-[#f87171] text-[#968f84] hover:text-[#f87171]'
+                      }`}
                     >
-                      <Trash size={13} />
+                      <Trash size={14} />
+                      {armed && <span>Remove?</span>}
                     </button>
                   )}
                 </div>
@@ -292,19 +327,21 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
 
         {/* Add Custom Directory Form */}
         <div className="bg-[#12110f] border border-[#f4f1ea]/10 rounded-xl p-4 sm:p-5">
-          <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
-            <span className="font-mono-editorial text-[11px] tracking-[0.12em] uppercase text-[#e2729b]">
+          <div className="mb-3">
+            <span className="block font-mono-editorial text-[11px] tracking-[0.12em] uppercase text-[#e2729b] mb-2.5">
               + Add Another Directory
             </span>
-            <div className="flex gap-1.5 flex-wrap">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               {OPDS_PRESETS.map((p) => (
                 <button
                   key={p.name}
                   type="button"
+                  disabled={offline}
                   onClick={() => applyPreset(p)}
-                  className="bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/10 rounded-full px-2.5 py-0.5 font-mono-editorial text-[10px] text-[#c9c4ba] cursor-pointer"
+                  className="text-left bg-[#1e1d1b] hover:bg-[#262421] disabled:opacity-45 disabled:cursor-default border border-[#f4f1ea]/10 hover:border-[#e2729b]/50 rounded-lg px-3 py-2 cursor-pointer transition-colors"
                 >
-                  {p.name}
+                  <div className="font-mono-editorial text-[10.5px] text-[#f4f1ea]">{p.name}</div>
+                  <div className="text-[11px] text-[#968f84] mt-0.5 leading-snug">{p.description}</div>
                 </button>
               ))}
             </div>
@@ -326,7 +363,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
               value={kind}
               onChange={(e) => setKind(e.target.value as DirectoryKind)}
               aria-label="Directory kind"
-              className="bg-[#171614] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 text-[12.5px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
+              className="bg-[#171614] border border-[#f4f1ea]/15 rounded-lg pl-3 pr-8 py-2 text-[12.5px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
             >
               <option value="opds">Custom OPDS / Atom Feed URL</option>
               <option value="local_folder">Local Server Folder Path</option>
@@ -390,10 +427,11 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
             <div className="sm:col-span-2 flex justify-end">
               <button
                 type="submit"
-                disabled={addingDirectory}
-                className="inline-flex items-center gap-1.5 bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12.5px] font-medium px-4 py-2 rounded-lg border-0 cursor-pointer"
+                disabled={addingDirectory || offline}
+                title={offline ? 'Connect to the server to add directories' : undefined}
+                className="inline-flex items-center gap-1.5 bg-[#a8385f] hover:bg-[#b63b66] disabled:opacity-45 disabled:cursor-default text-[#f4f1ea] text-[12.5px] font-medium px-4 py-2 rounded-lg border-0 cursor-pointer transition-colors"
               >
-                <Plus size={14} /> Add Directory
+                <Plus size={14} /> {offline ? 'Unavailable offline' : 'Add Directory'}
               </button>
             </div>
           </form>
@@ -413,7 +451,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
 
         <form onSubmit={handleSaveDelivery} className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
           <div>
-            <label htmlFor="settings-kindleEmail" className="block font-mono-editorial text-[10.5px] uppercase tracking-[0.08em] text-[#8f887d] mb-1">
+            <label htmlFor="settings-kindleEmail" className="block font-mono-editorial text-[10.5px] uppercase tracking-[0.08em] text-[#968f84] mb-1">
               Kindle Email (@kindle.com)
             </label>
             <input
@@ -427,7 +465,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
           </div>
 
           <div>
-            <label htmlFor="settings-cwaIngestDir" className="block font-mono-editorial text-[10.5px] uppercase tracking-[0.08em] text-[#8f887d] mb-1">
+            <label htmlFor="settings-cwaIngestDir" className="block font-mono-editorial text-[10.5px] uppercase tracking-[0.08em] text-[#968f84] mb-1">
               Calibre-Web-Automated Ingest Folder
             </label>
             <input
@@ -441,7 +479,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
           </div>
 
           <div>
-            <label htmlFor="settings-smtpHost" className="block font-mono-editorial text-[10.5px] uppercase tracking-[0.08em] text-[#8f887d] mb-1">
+            <label htmlFor="settings-smtpHost" className="block font-mono-editorial text-[10.5px] uppercase tracking-[0.08em] text-[#968f84] mb-1">
               SMTP Host (Direct Send-to-Kindle)
             </label>
             <input
@@ -455,7 +493,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
           </div>
 
           <div>
-            <label htmlFor="settings-smtpPort" className="block font-mono-editorial text-[10.5px] uppercase tracking-[0.08em] text-[#8f887d] mb-1">
+            <label htmlFor="settings-smtpPort" className="block font-mono-editorial text-[10.5px] uppercase tracking-[0.08em] text-[#968f84] mb-1">
               SMTP Port
             </label>
             <input
@@ -470,7 +508,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
           </div>
 
           <div>
-            <label htmlFor="settings-smtpUser" className="block font-mono-editorial text-[10.5px] uppercase tracking-[0.08em] text-[#8f887d] mb-1">
+            <label htmlFor="settings-smtpUser" className="block font-mono-editorial text-[10.5px] uppercase tracking-[0.08em] text-[#968f84] mb-1">
               SMTP Username / Approved Sender Email
             </label>
             <input
@@ -490,7 +528,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
           </div>
 
           <div>
-            <label htmlFor="settings-smtpPass" className="block font-mono-editorial text-[10.5px] uppercase tracking-[0.08em] text-[#8f887d] mb-1">
+            <label htmlFor="settings-smtpPass" className="block font-mono-editorial text-[10.5px] uppercase tracking-[0.08em] text-[#968f84] mb-1">
               SMTP App Password
             </label>
             <input
@@ -502,6 +540,35 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
               placeholder="App password"
               className="w-full bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 text-[12.5px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
             />
+          </div>
+
+          <div className="sm:col-span-2">
+            <button
+              type="button"
+              onClick={() => setSmtpFromToggled(!smtpFromOpen)}
+              aria-expanded={smtpFromOpen}
+              className="bg-transparent border-0 p-0 py-1 font-mono-editorial text-[10.5px] uppercase tracking-[0.08em] text-[#968f84] hover:text-[#f4f1ea] cursor-pointer transition-colors"
+            >
+              {smtpFromOpen ? '▾ Hide separate sender address (From)' : '▸ Use a separate approved sender address (From)'}
+            </button>
+            {smtpFromOpen && (
+              <div className="mt-2 sm:max-w-[calc(50%-0.4375rem)]">
+                <label htmlFor="settings-smtpFrom" className="block font-mono-editorial text-[10.5px] uppercase tracking-[0.08em] text-[#968f84] mb-1">
+                  SMTP From Address (Optional)
+                </label>
+                <input
+                  id="settings-smtpFrom"
+                  type="email"
+                  value={formSettings.smtpFrom}
+                  onChange={(e) => editSettings({ smtpFrom: e.target.value })}
+                  placeholder={formSettings.smtpUser || 'approved-sender@example.com'}
+                  className="w-full bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 text-[12.5px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
+                />
+                <p className="m-0 mt-1 text-[11.5px] text-[#8c8579]">
+                  Only needed if your SMTP username differs from the sender approved in your Amazon Kindle settings.
+                </p>
+              </div>
+            )}
           </div>
 
           <div className="sm:col-span-2 flex items-center justify-between pt-2 flex-wrap gap-3">
@@ -519,19 +586,21 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
               <button
                 type="button"
                 onClick={handleTestKindle}
-                disabled={testingKindle || savingSettings}
-                className="inline-flex items-center gap-1.5 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/15 text-[#f4f1ea] text-[12.5px] font-medium px-4 py-2 rounded-lg cursor-pointer disabled:opacity-60"
+                disabled={testingKindle || savingSettings || offline}
+                title={offline ? 'Connect to the server to send a test email' : undefined}
+                className="inline-flex items-center gap-1.5 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/15 text-[#f4f1ea] text-[12.5px] font-medium px-4 py-2 rounded-lg cursor-pointer disabled:opacity-45 disabled:cursor-default"
               >
                 <PaperPlaneTilt size={15} />
                 {testingKindle ? 'Sending…' : hasUnsaved ? 'Save & send a test' : 'Send a test to my Kindle'}
               </button>
               <button
                 type="submit"
-                disabled={savingSettings || testingKindle}
-                className="inline-flex items-center gap-1.5 bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12.5px] font-medium px-4 py-2 rounded-lg border-0 cursor-pointer"
+                disabled={savingSettings || testingKindle || offline}
+                title={offline ? 'Connect to the server to save settings' : undefined}
+                className="inline-flex items-center gap-1.5 bg-[#a8385f] hover:bg-[#b63b66] disabled:opacity-45 disabled:cursor-default text-[#f4f1ea] text-[12.5px] font-medium px-4 py-2 rounded-lg border-0 cursor-pointer transition-colors"
               >
                 <CheckCircle size={15} />
-                {savingSettings ? 'Saving…' : 'Save Delivery Settings'}
+                {savingSettings ? 'Saving…' : offline ? 'Offline' : 'Save Delivery Settings'}
               </button>
             </div>
           </div>
@@ -559,7 +628,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
           <h3 className="font-serif-editorial italic font-normal text-[24px] text-[#f4f1ea] m-0">
             Folio OPDS Server
           </h3>
-          <p className="text-[13px] text-[#8f887d] mt-1.5 max-w-[600px] mb-0">
+          <p className="text-[13px] text-[#968f84] mt-1.5 max-w-[600px] mb-0">
             Browse and download your stored EPUBs &amp; PDFs directly from KOReader, Kobo, Boox, PocketBook, or Moon+ Reader.
           </p>
         </div>
@@ -570,7 +639,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
               <Broadcast size={14} />
               OPDS 1.2 Catalog Live
             </div>
-            <span className="font-mono-editorial text-[10.5px] text-[#6f6a62]">
+            <span className="font-mono-editorial text-[10.5px] text-[#8c8579]">
               Uses your Folio login (HTTP Basic Auth) when FOLIO_PASSWORD is set
             </span>
           </div>
@@ -589,7 +658,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
             </button>
           </div>
 
-          <div className="font-mono-editorial text-[10.5px] text-[#6f6a62] flex flex-wrap gap-x-4 gap-y-1">
+          <div className="font-mono-editorial text-[10.5px] text-[#8c8579] flex flex-wrap gap-x-4 gap-y-1">
             <span>All books: /opds/all</span>
             <span>Recent: /opds/recent</span>
             <span>By shelf: /opds/shelves</span>

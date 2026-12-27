@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Barcode, UploadSimple } from '@phosphor-icons/react';
+import { Barcode, UploadSimple, X } from '@phosphor-icons/react';
 import { ApiError, api } from '../api';
 import { STOCK_COVER } from '../cover';
 import { findOwnedCopy } from '../duplicates';
@@ -21,6 +21,7 @@ interface AddBookFormProps {
   roomy?: boolean;
   /** Start on either the ISBN scanner/manual form or the EPUB/PDF file upload tab. */
   initialTab?: 'isbn' | 'upload';
+  offline?: boolean;
   books: Book[];
   shelves: Shelf[];
   onDraft?: (draft: BookDraft) => void;
@@ -38,6 +39,7 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
   active = true,
   roomy = false,
   initialTab = 'isbn',
+  offline = false,
   books,
   shelves,
   onDraft,
@@ -57,7 +59,7 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
   const [title, setTitle] = useState('');
   const [author, setAuthor] = useState('');
   const [year, setYear] = useState('');
-  const [pages, setPages] = useState('320');
+  const [pages, setPages] = useState('');
   const [coverUrl, setCoverUrl] = useState('');
   const [shelfId, setShelfId] = useState('');
   const [marginalia, setMarginalia] = useState('');
@@ -101,13 +103,13 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
       autoFilled.current = null;
     }
     setYear('');
-    setPages('320');
+    setPages('');
     setCoverUrl('');
     lookedUpIsbn.current = '';
   };
 
   const lookUp = async (number: string) => {
-    if (!number) return;
+    if (!number || offline) return;
     if (lookedUpIsbn.current && number !== lookedUpIsbn.current) {
       clearLookupFields();
     }
@@ -153,7 +155,7 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
     setTitle('');
     setAuthor('');
     setYear('');
-    setPages('320');
+    setPages('');
     setCoverUrl('');
     lookedUpIsbn.current = '';
     setMarginalia('');
@@ -166,7 +168,7 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
   };
 
   const save = async (secondCopy: boolean) => {
-    if (saving) return;
+    if (saving || offline) return;
     if (tab === 'upload') {
       if (!file) {
         onNotify('Choose an .epub or .pdf file first');
@@ -197,12 +199,13 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
         fd.append('file', file);
         created = await api.uploadBook(fd);
       } else {
+        const parsedPages = Math.round(Number(pages));
         created = await api.createBook({
           title,
           author,
-          year,
+          year: year.trim(),
           isbn,
-          pages: Number(pages) || 320,
+          pages: parsedPages > 0 ? Math.min(20000, parsedPages) : 320,
           cover_url: coverUrl || STOCK_COVER,
           shelf_id: chosenShelfId || null,
           marginalia,
@@ -233,7 +236,7 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
           className={`flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-lg font-mono-editorial text-[11px] uppercase border cursor-pointer ${
             tab === 'isbn'
               ? 'bg-[#e2729b]/15 border-[#e2729b] text-[#f4f1ea]'
-              : 'bg-[#12110f] border-[#f4f1ea]/10 text-[#8f887d]'
+              : 'bg-[#12110f] border-[#f4f1ea]/10 text-[#968f84]'
           }`}
         >
           <Barcode size={14} /> Scan / ISBN
@@ -249,7 +252,7 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
           className={`flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-lg font-mono-editorial text-[11px] uppercase border cursor-pointer ${
             tab === 'upload'
               ? 'bg-[#e2729b]/15 border-[#e2729b] text-[#f4f1ea]'
-              : 'bg-[#12110f] border-[#f4f1ea]/10 text-[#8f887d]'
+              : 'bg-[#12110f] border-[#f4f1ea]/10 text-[#968f84]'
           }`}
         >
           <UploadSimple size={14} /> Upload a file
@@ -262,8 +265,9 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
             ref={scanButtonRef}
             type="button"
             onClick={() => setScanning(true)}
-            disabled={lookingUp}
-            className={`${dropArea} flex flex-col items-center gap-2 py-7 text-[13px] text-[#c9c4ba]`}
+            disabled={lookingUp || offline}
+            title={offline ? 'Connect to the server to look up barcodes' : undefined}
+            className={`${dropArea} flex flex-col items-center gap-2 py-7 text-[13px] text-[#c9c4ba] disabled:opacity-45 disabled:cursor-default`}
           >
             <Barcode size={30} weight="light" className="text-[#e2729b]" />
             {lookingUp ? 'Looking it up…' : 'Scan the barcode on the back'}
@@ -303,10 +307,11 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
                 ref={scanButtonRef}
                 type="button"
                 onClick={() => setScanning(!scanning)}
-                disabled={lookingUp}
+                disabled={lookingUp || offline}
                 aria-expanded={scanning}
                 aria-label="Scan the barcode"
-                className={`min-h-10 inline-flex items-center gap-1.5 font-mono-editorial text-[11px] px-3 rounded-lg border cursor-pointer ${
+                title={offline ? 'Connect to the server to look up barcodes' : undefined}
+                className={`min-h-10 inline-flex items-center gap-1.5 font-mono-editorial text-[11px] px-3 rounded-lg border cursor-pointer disabled:opacity-45 disabled:cursor-default ${
                   scanning
                     ? 'bg-[#e2729b]/15 border-[#e2729b] text-[#f4f1ea]'
                     : 'bg-[#262421] hover:bg-[#312e2a] border-[#f4f1ea]/10 text-[#f4f1ea]'
@@ -318,37 +323,60 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
             <button
               type="button"
               onClick={handleLookupIsbn}
-              disabled={lookingUp}
-              className="bg-[#262421] hover:bg-[#312e2a] text-[#f4f1ea] font-mono-editorial text-[11px] px-3 rounded-lg border border-[#f4f1ea]/10 cursor-pointer"
+              disabled={lookingUp || offline}
+              title={offline ? 'Connect to the server to look up ISBNs' : undefined}
+              className="bg-[#262421] hover:bg-[#312e2a] disabled:opacity-45 disabled:cursor-default text-[#f4f1ea] font-mono-editorial text-[11px] px-3 rounded-lg border border-[#f4f1ea]/10 cursor-pointer"
             >
               {lookingUp ? '…' : 'Lookup'}
             </button>
           </div>
         ) : (
-          <label
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => {
-              e.preventDefault();
-              const dropped = e.dataTransfer.files[0];
-              if (dropped) setFile(dropped);
-            }}
-            className={`${dropArea} ${roomy ? 'flex flex-col items-center gap-2 py-7' : 'block p-4'}`}
-          >
-            {roomy && <UploadSimple size={30} weight="light" className="text-[#e2729b]" />}
-            <input
-              type="file"
-              accept={BOOK_FILE_TYPES}
-              onChange={(e) => {
-                const picked = e.target.files?.[0];
-                e.target.value = '';
-                if (picked) setFile(picked);
-              }}
-              className="hidden"
-            />
-            <span className={`text-[#c9c4ba] break-all ${roomy ? 'text-[13px]' : 'font-mono-editorial text-[11px]'}`}>
-              {file ? `Selected: ${file.name}` : 'Choose an .epub or .pdf file'}
-            </span>
-          </label>
+          <div className="flex flex-col gap-1.5">
+            <div className="relative">
+              <label
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (offline) return;
+                  const dropped = e.dataTransfer.files[0];
+                  if (dropped) setFile(dropped);
+                }}
+                className={`${dropArea} focus-within:border-[#e2729b] ${
+                  roomy ? 'flex flex-col items-center gap-2 py-7 px-4' : 'block p-4'
+                } ${file ? 'pr-11' : ''} ${offline ? 'opacity-50 pointer-events-none' : ''}`}
+              >
+                {roomy && <UploadSimple size={30} weight="light" className="text-[#e2729b]" />}
+                <input
+                  type="file"
+                  accept={BOOK_FILE_TYPES}
+                  disabled={offline}
+                  onChange={(e) => {
+                    const picked = e.target.files?.[0];
+                    e.target.value = '';
+                    if (picked) setFile(picked);
+                  }}
+                  className="sr-only"
+                />
+                <span className={`text-[#c9c4ba] break-all ${roomy ? 'text-[13px]' : 'font-mono-editorial text-[11px]'}`}>
+                  {file ? `Selected: ${file.name}` : 'Choose an .epub or .pdf file'}
+                </span>
+              </label>
+              {file && (
+                <button
+                  type="button"
+                  onClick={() => setFile(null)}
+                  aria-label="Clear selected file"
+                  title="Clear selected file"
+                  className="absolute top-2 right-2 w-8 h-8 grid place-items-center rounded-md bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/15 text-[#968f84] hover:text-[#f4f1ea] cursor-pointer"
+                >
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+            <p className="m-0 font-mono-editorial text-[10.5px] leading-[15px] text-[#8c8579]">
+              Title and author are read automatically from EPUB metadata — leave blank to use the file’s own.
+            </p>
+          </div>
         )}
 
         {tab === 'isbn' && scanning && (
@@ -392,7 +420,7 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
             value={chosenShelfId}
             onChange={(e) => setShelfId(e.target.value)}
             aria-label="Shelf"
-            className="bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 text-[12px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
+            className="bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg pl-3 pr-8 py-2 text-[12px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
           >
             {shelves.map((s) => (
               <option key={s.id} value={s.id}>
@@ -403,15 +431,41 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
         </div>
 
         {tab === 'isbn' && (
-          <textarea
-            rows={2}
-            value={marginalia}
-            onChange={(e) => setMarginalia(e.target.value)}
-            placeholder="Optional memory or marginalia note…"
-            aria-label="Marginalia note"
-            maxLength={4000}
-            className="bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 font-serif-editorial italic text-[13.5px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
-          />
+          <>
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="text"
+                value={year}
+                onChange={(e) => setYear(e.target.value)}
+                placeholder="Year (optional)"
+                aria-label="Publication year"
+                maxLength={12}
+                className="bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 font-mono-editorial text-[12px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
+              />
+              <input
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={20000}
+                step={1}
+                value={pages}
+                onChange={(e) => setPages(e.target.value)}
+                placeholder="Pages (optional)"
+                aria-label="Page count"
+                className="bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 font-mono-editorial text-[12px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
+              />
+            </div>
+
+            <textarea
+              rows={2}
+              value={marginalia}
+              onChange={(e) => setMarginalia(e.target.value)}
+              placeholder="Optional memory or marginalia note…"
+              aria-label="Marginalia note"
+              maxLength={4000}
+              className="bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 font-serif-editorial italic text-[13.5px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
+            />
+          </>
         )}
 
         {duplicate ? (
@@ -435,8 +489,8 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
               <button
                 type="button"
                 onClick={() => save(true)}
-                disabled={saving}
-                className="flex-1 min-h-10 bg-transparent hover:text-[#f4f1ea] text-[#8f887d] text-[13px] rounded-lg border border-[#f4f1ea]/15 cursor-pointer"
+                disabled={saving || offline}
+                className="flex-1 min-h-10 bg-transparent hover:text-[#f4f1ea] text-[#968f84] text-[13px] rounded-lg border border-[#f4f1ea]/15 cursor-pointer disabled:opacity-45 disabled:cursor-default"
               >
                 {saving ? 'Shelving…' : 'Yes, add it'}
               </button>
@@ -445,10 +499,17 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
         ) : (
           <button
             type="submit"
-            disabled={saving}
-            className="mt-1 bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[13px] font-medium py-2.5 rounded-lg border-0 cursor-pointer"
+            disabled={saving || offline}
+            title={offline ? 'Connect to the server to add books' : undefined}
+            className="mt-1 bg-[#a8385f] hover:bg-[#b63b66] disabled:opacity-45 disabled:cursor-default text-[#f4f1ea] text-[13px] font-medium py-2.5 rounded-lg border-0 cursor-pointer transition-colors"
           >
-            {saving ? 'Shelving…' : tab === 'upload' ? 'Upload and shelve it' : 'Add to your shelf'}
+            {saving
+              ? 'Shelving…'
+              : offline
+                ? 'Unavailable while offline'
+                : tab === 'upload'
+                  ? 'Upload and shelve it'
+                  : 'Add to your shelf'}
           </button>
         )}
       </form>

@@ -212,3 +212,19 @@ export const SECRET_MASK = '••••••••';
 
 export const VIEW_IDS = ['journal', 'library', 'ledger', 'dig', 'tbr', 'add', 'directories'] as const;
 export type ViewId = (typeof VIEW_IDS)[number];
+
+export interface LibraryFilterState {
+  query: string;
+  chosenFacet: { kind: 'series' | 'tag' | 'author'; value: string } | null;
+  statusFilter: 'all' | ReadingStatus | 'lent';
+}
+
+export interface DigSearchCache {
+  query: string;
+  scope: SearchScope;
+  selectedSource: string;
+  results: SearchResult[];
+  sourceStats: SearchSourceStatus[];
+  suggestion: string | null;
+  shown: number;
+}

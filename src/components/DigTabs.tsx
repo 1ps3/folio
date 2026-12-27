@@ -15,8 +15,8 @@ export const DigTabs: React.FC<DigTabsProps> = ({ current, tbrCount, onOpen }) =
         type="button"
         onClick={() => onOpen(view)}
         aria-pressed={current === view}
-        className={`font-mono-editorial text-[11px] tracking-[0.04em] px-2.5 py-1.5 rounded-md border-0 cursor-pointer transition-colors whitespace-nowrap ${
-          current === view ? 'bg-[#262421] text-[#f4f1ea]' : 'bg-transparent text-[#8f887d] hover:text-[#f4f1ea]'
+        className={`inline-flex items-center justify-center min-h-[42px] sm:min-h-0 [@media(pointer:coarse)]:min-h-[42px] font-mono-editorial tabular-nums text-[11px] tracking-[0.04em] px-3 sm:px-2.5 py-1.5 rounded-md border-0 cursor-pointer transition-colors whitespace-nowrap ${
+          current === view ? 'bg-[#262421] text-[#f4f1ea]' : 'bg-transparent text-[#968f84] hover:text-[#f4f1ea]'
         }`}
       >
         {view === 'dig' ? 'Search' : `TBR (${tbrCount})`}

@@ -6,6 +6,7 @@ import {
   ArrowsOutSimple,
   CaretLeft,
   CaretRight,
+  Check,
   ListBullets,
   MagnifyingGlass,
   TextAa,
@@ -14,13 +15,16 @@ import {
 import { api } from '../api';
 import { useDialogFocus } from '../dialog';
 import { playBookOpen, playPageTurn, useFoley } from '../foley';
-import { errorText } from '../format';
+import { errorText, todayIso } from '../format';
+import { prefersReducedMotion } from '../motion';
 import type { Book, BookPreview, PreviewChapter, ReadingPlace } from '../types';
 import { PAPER, SEPIA, TextBlock, languageTag } from './BookText';
 
 interface ReaderSheetProps {
   book: Book;
   onClose: () => void;
+  onQuickUpdateBook?: (book: Book, patch: Partial<Book>) => Promise<void>;
+  offline?: boolean;
 }
 
 /** A book often opens with a cover and a title page that hold only pictures; that many are stepped over. */
@@ -28,8 +32,18 @@ const EMPTY_OPENING_PAGES = 4;
 const COL_GAP = 48;
 
 const iconBtn =
-  'shrink-0 w-9 h-9 grid place-items-center rounded-lg bg-transparent hover:bg-[var(--r-chip)] disabled:opacity-35 disabled:hover:bg-transparent border border-transparent hover:border-[var(--r-rule)] text-[var(--r-text)] cursor-pointer disabled:cursor-default transition-colors';
+  'shrink-0 min-w-11 min-h-11 sm:min-w-9 sm:min-h-9 w-10 h-10 sm:w-9 sm:h-9 grid place-items-center rounded-lg bg-transparent hover:bg-[var(--r-chip)] disabled:opacity-35 disabled:hover:bg-transparent border border-transparent hover:border-[var(--r-rule)] text-[var(--r-text)] cursor-pointer disabled:cursor-default transition-colors';
 const note = 'm-0 font-mono-editorial text-[11px] leading-[16px] uppercase tracking-[0.1em] text-[var(--r-muted)]';
+
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function focusablesIn(container: HTMLElement | null): HTMLElement[] {
+  if (!container) return [];
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (el) => el.offsetParent !== null || el === document.activeElement
+  );
+}
 
 // ── How the page looks, kept on this device ──
 
@@ -40,9 +54,9 @@ const LINE_HEIGHTS = [
   { id: 'airy', label: 'Airy', value: 1.92 }
 ] as const;
 const MEASURES = [
-  { id: 'narrow', label: 'Narrow', ch: '54ch', px: 520 },
-  { id: 'medium', label: 'Medium', ch: '64ch', px: 620 },
-  { id: 'wide', label: 'Wide', ch: '76ch', px: 740 }
+  { id: 'narrow', label: 'Narrow', ch: '54ch', chNum: 54, px: 520 },
+  { id: 'medium', label: 'Medium', ch: '64ch', chNum: 64, px: 620 },
+  { id: 'wide', label: 'Wide', ch: '76ch', chNum: 76, px: 740 }
 ] as const;
 
 type ThemeId = 'dark' | 'sepia' | 'paper';
@@ -50,7 +64,9 @@ type SpacingId = (typeof LINE_HEIGHTS)[number]['id'];
 type MeasureId = (typeof MEASURES)[number]['id'];
 type FontId = 'serif' | 'sans';
 type ParaId = 'spaced' | 'indented';
+type AlignId = 'ragged' | 'justified';
 type FlowId = 'pages' | 'scroll';
+type SpreadId = 1 | 2;
 
 const LOOK_KEY = 'folio-reader';
 interface Look {
@@ -60,7 +76,9 @@ interface Look {
   measure: MeasureId;
   font: FontId;
   para: ParaId;
+  align: AlignId;
   flow: FlowId;
+  spread: SpreadId;
   wide: boolean;
 }
 
@@ -72,7 +90,9 @@ function storedLook(): Look {
     measure: 'medium',
     font: 'serif',
     para: 'spaced',
+    align: 'ragged',
     flow: 'pages',
+    spread: 2,
     wide: false
   };
   try {
@@ -84,7 +104,9 @@ function storedLook(): Look {
     if (MEASURES.some((m) => m.id === saved.measure)) look.measure = saved.measure;
     if (saved.font === 'serif' || saved.font === 'sans') look.font = saved.font;
     if (saved.para === 'spaced' || saved.para === 'indented') look.para = saved.para;
+    if (saved.align === 'ragged' || saved.align === 'justified') look.align = saved.align;
     if (saved.flow === 'pages' || saved.flow === 'scroll') look.flow = saved.flow;
+    if (saved.spread === 1 || saved.spread === 2) look.spread = saved.spread;
     if (typeof saved.wide === 'boolean') look.wide = saved.wide;
   } catch {
     // Storage is off or holds something else: the usual look.
@@ -96,7 +118,7 @@ const DARK = {
   '--r-page': '#171614',
   '--r-ink': '#f4f1ea',
   '--r-text': '#cfc9be',
-  '--r-muted': '#8f887d',
+  '--r-muted': '#968f84',
   '--r-accent': '#e2729b',
   '--r-rule': 'rgba(244, 241, 234, 0.13)',
   '--r-chip': '#201f1c',
@@ -124,11 +146,12 @@ function countWords(blocks: PreviewChapter['blocks']): number {
 }
 
 /**
- * Reading a stored EPUB in either paginated book mode (default) or continuous
- * scroll mode. Typography and layout stay on this device; the reading place
- * syncs to the server so any device opens at the same paragraph.
+ * Reading a stored EPUB in either paginated book mode (default, with optional
+ * 2-page open-book spread in wide fullscreen) or continuous scroll mode.
+ * Typography and layout stay on this device; the reading place syncs to the
+ * server so any device opens at the same paragraph.
  */
-export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
+export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose, onQuickUpdateBook, offline = false }) => {
   const [info, setInfo] = useState<BookPreview | null>(null);
   const [index, setIndex] = useState(0);
   const [chapter, setChapter] = useState<PreviewChapter | null>(null);
@@ -137,10 +160,19 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
   const [tocOpen, setTocOpen] = useState(false);
   const [tocFilter, setTocFilter] = useState('');
   const [prefsOpen, setPrefsOpen] = useState(false);
+  const [chromeHidden, setChromeHidden] = useState(false);
   const [scrollRatio, setScrollRatio] = useState(0);
+  const [finishing, setFinishing] = useState(false);
 
-  // Paginated mode state
+  // Paginated mode state (pageIdx is the 0-indexed left-most visible column)
   const [viewport, setViewport] = useState({ w: 0, h: 0 });
+  const [wideViewport, setWideViewport] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(min-width: 1180px)').matches
+      : typeof window !== 'undefined'
+        ? window.innerWidth >= 1180
+        : false
+  );
   const [pageIdx, setPageIdx] = useState(0);
   const [pageCount, setPageCount] = useState(1);
   const [animateTurn, setAnimateTurn] = useState(false);
@@ -149,11 +181,22 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
   const stageRef = useRef<HTMLDivElement>(null);
   const articleRef = useRef<HTMLElement>(null);
   const activeTocRef = useRef<HTMLButtonElement>(null);
+  const tocTriggerRef = useRef<HTMLButtonElement>(null);
+  const prefsTriggerRef = useRef<HTMLButtonElement>(null);
+  const tocPanelRef = useRef<HTMLElement>(null);
+  const tocFilterRef = useRef<HTMLInputElement>(null);
+  const tocCloseRef = useRef<HTMLButtonElement>(null);
+  const prefsPanelRef = useRef<HTMLDivElement>(null);
+
   const pendingEnd = useRef<number | null>(null);
-  const wheelLock = useRef(0);
+  const wheelState = useRef({ lastTurnAt: 0, lastEventAt: 0, lastAbs: 0, lastSign: 0, turnedInStream: false });
   const touchStart = useRef<{ x: number; y: number } | null>(null);
   // Answers come back in any order; only the one asked for last is shown.
   const asked = useRef(0);
+  // Track genuine reading progression before auto-promoting Unread -> Reading.
+  const pageTurnsRef = useRef(0);
+  const promotedRef = useRef(false);
+  const initialChapterRef = useRef<number | null>(null);
 
   const [look, setLook] = useState(storedLook);
   const { enabled: soundOn, toggle: toggleSound } = useFoley();
@@ -169,6 +212,51 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
       }
       return next;
     });
+  }, []);
+
+  const closeToc = useCallback((restoreFocus = true) => {
+    setTocOpen(false);
+    if (restoreFocus) {
+      requestAnimationFrame(() => tocTriggerRef.current?.focus());
+    }
+  }, []);
+
+  const closePrefs = useCallback((restoreFocus = true) => {
+    setPrefsOpen(false);
+    if (restoreFocus) {
+      requestAnimationFrame(() => prefsTriggerRef.current?.focus());
+    }
+  }, []);
+
+  const setChromeHiddenSafe = useCallback((next: boolean) => {
+    if (next) {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && !stageRef.current?.contains(active)) {
+        dialogRef.current?.focus({ preventScroll: true });
+      }
+    }
+    setChromeHidden(next);
+  }, []);
+
+  const openToc = useCallback(() => {
+    setChromeHidden(false);
+    setPrefsOpen(false);
+    setTocOpen(true);
+  }, []);
+
+  const openPrefs = useCallback(() => {
+    setChromeHidden(false);
+    setTocOpen(false);
+    setPrefsOpen(true);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(min-width: 1180px)');
+    setWideViewport(mq.matches);
+    const onChange = (e: MediaQueryListEvent) => setWideViewport(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
   }, []);
 
   // Measure the reading canvas so CSS columns fit the exact viewport without ever clipping a line.
@@ -187,12 +275,26 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
     return () => ro.disconnect();
   }, []);
 
+  const fontSize = TEXT_SIZES[look.size] ?? 18;
   const measureDef = MEASURES.find((m) => m.id === look.measure) ?? MEASURES[1];
-  const padX = viewport.w < 640 ? 22 : 44;
+  const canSpread = isPages && look.wide && viewport.w >= 1180;
+  const isSpread = canSpread && look.spread === 2;
+  const wideCapable = canSpread || (isPages && wideViewport);
+
+  const padX = viewport.w < 640 ? 22 : isSpread ? 64 : 44;
   const padY = viewport.h < 560 ? 18 : 30;
-  const pageW = Math.max(220, Math.min(Math.max(220, viewport.w - padX * 2), measureDef.px));
+  // Gently scale column measure with chosen font size (ch × fontSize) while clamping cleanly to viewport.
+  const desiredColW = Math.round(measureDef.chNum * fontSize * 0.54);
+  const maxSingleW = Math.max(220, viewport.w - padX * 2);
+  const maxSpreadColW = Math.max(220, Math.floor((viewport.w - padX * 2 - COL_GAP) / 2));
+  const pageW = isSpread
+    ? Math.max(220, Math.min(maxSpreadColW, desiredColW))
+    : Math.max(220, Math.min(maxSingleW, desiredColW));
   const pageH = Math.max(180, viewport.h - padY * 2);
-  const stride = pageW + COL_GAP;
+  const colStride = pageW + COL_GAP;
+  const pagesPerView = isSpread ? 2 : 1;
+  const stride = colStride * pagesPerView;
+  const frameW = isSpread ? pageW * 2 + COL_GAP : pageW;
 
   // ── The place in the book ──
   const place = useRef<ReadingPlace>({ chapter: 0, block: 0 });
@@ -200,16 +302,44 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
   const saveTimer = useRef<number | undefined>(undefined);
   const saveNow = useCallback(() => {
     window.clearTimeout(saveTimer.current);
+    if (offline) return;
     const now = JSON.stringify(place.current);
     if (savedPlace.current === '' || savedPlace.current === now) return;
     savedPlace.current = now;
     api.savePlace(book.id, place.current).catch(() => {});
-  }, [book.id]);
+  }, [book.id, offline]);
 
   const queueSave = useCallback(() => {
     window.clearTimeout(saveTimer.current);
+    if (offline) return;
     saveTimer.current = window.setTimeout(saveNow, SAVE_AFTER_MS);
-  }, [saveNow]);
+  }, [saveNow, offline]);
+
+  const maybePromoteReading = useCallback(() => {
+    if (promotedRef.current || offline || !onQuickUpdateBook) return;
+    if (book.reading_status !== 'unread') {
+      promotedRef.current = true;
+      return;
+    }
+    promotedRef.current = true;
+    onQuickUpdateBook(book, { reading_status: 'reading' }).catch(() => {
+      promotedRef.current = false;
+    });
+  }, [book, offline, onQuickUpdateBook]);
+
+  const handleMarkFinished = async () => {
+    if (!onQuickUpdateBook || offline || finishing || book.reading_status === 'finished') return;
+    setFinishing(true);
+    try {
+      await onQuickUpdateBook(book, {
+        reading_status: 'finished',
+        finished_at: book.finished_at || todayIso(),
+        reading_progress: 100
+      });
+    } finally {
+      setFinishing(false);
+    }
+  };
 
   const measureScrollProgress = useCallback(() => {
     const el = stageRef.current;
@@ -229,14 +359,17 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
     [measureScrollProgress]
   );
 
-  /** Finds the first block standing on column `p` so reading place stays synced across devices & layouts. */
+  /**
+   * Finds the first block standing on column `p` (always the left-hand column
+   * in 2-page spread mode) so reading progress never drifts across layouts.
+   */
   const syncBlockForPage = useCallback(
     (p: number, chapterIndex: number) => {
       const article = articleRef.current;
       if (!article) return;
       const originX = article.getBoundingClientRect().left;
-      const pageLeft = p * stride - 4;
-      const nextPageLeft = (p + 1) * stride - 4;
+      const pageLeft = p * colStride - 4;
+      const nextPageLeft = (p + 1) * colStride - 4;
       const blocks = article.querySelectorAll<HTMLElement>('[data-block]');
       let startingInCol: number | null = null;
       let spanningInCol: number | null = null;
@@ -251,14 +384,14 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
           startingInCol = idx;
           break;
         }
-        if (spanningInCol === null && (left >= pageLeft || right > p * stride + 4)) {
+        if (spanningInCol === null && (left >= pageLeft || right > p * colStride + 4)) {
           spanningInCol = idx;
         }
       }
       place.current = { chapter: chapterIndex, block: startingInCol ?? spanningInCol ?? lastSeen };
       queueSave();
     },
-    [stride, queueSave]
+    [colStride, queueSave]
   );
 
   // Measure pages & restore reading position whenever chapter, viewport, or typography changes.
@@ -271,19 +404,20 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
     const article = articleRef.current;
     if (!article || viewport.w === 0 || viewport.h === 0) return;
 
-    const total = Math.max(1, Math.round((article.scrollWidth + COL_GAP) / stride));
+    const total = Math.max(1, Math.round((article.scrollWidth + COL_GAP) / colStride));
     setPageCount(total);
 
     let targetPage = 0;
     const wasPendingEnd = pendingEnd.current === chapter.index;
     if (wasPendingEnd) {
-      targetPage = total - 1;
+      targetPage = isSpread ? Math.floor((total - 1) / 2) * 2 : total - 1;
       pendingEnd.current = null;
     } else if (place.current.block > 0) {
       const targetEl = article.querySelector<HTMLElement>(`[data-block="${place.current.block}"]`);
       if (targetEl) {
         const relLeft = targetEl.getBoundingClientRect().left - article.getBoundingClientRect().left;
-        targetPage = Math.max(0, Math.min(total - 1, Math.floor((relLeft + 4) / stride)));
+        const rawCol = Math.max(0, Math.min(total - 1, Math.floor((relLeft + 4) / colStride)));
+        targetPage = isSpread ? Math.floor(rawCol / 2) * 2 : rawCol;
       }
     }
 
@@ -295,29 +429,47 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
   }, [
     chapter,
     isPages,
+    isSpread,
     viewport.w,
     viewport.h,
     pageW,
     pageH,
+    colStride,
     stride,
     look.size,
     look.spacing,
     look.measure,
     look.font,
     look.para,
+    look.align,
+    look.spread,
     look.wide,
     goToBlockScroll,
     syncBlockForPage
   ]);
 
-  // Keep active chapter centered when opening the TOC drawer.
+  // Move keyboard focus cleanly into the TOC drawer when opened and scroll active chapter into view.
   useEffect(() => {
     if (tocOpen) {
-      requestAnimationFrame(() => activeTocRef.current?.scrollIntoView({ block: 'center' }));
+      requestAnimationFrame(() => {
+        activeTocRef.current?.scrollIntoView({ block: 'center' });
+        if (tocFilterRef.current) tocFilterRef.current.focus();
+        else if (activeTocRef.current) activeTocRef.current.focus();
+        else tocCloseRef.current?.focus();
+      });
     } else {
       setTocFilter('');
     }
   }, [tocOpen]);
+
+  // Move keyboard focus cleanly into the Typography popover when opened.
+  useEffect(() => {
+    if (!prefsOpen) return;
+    requestAnimationFrame(() => {
+      const items = focusablesIn(prefsPanelRef.current);
+      (items[0] ?? prefsPanelRef.current)?.focus();
+    });
+  }, [prefsOpen]);
 
   const handleScroll = () => {
     if (isPages) return;
@@ -350,7 +502,10 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
 
   useDialogFocus(dialogRef);
 
-  const open = async (target: number, { skipEmptyPages = false, block = 0, startAtEnd = false } = {}) => {
+  const open = async (
+    target: number,
+    { skipEmptyPages = false, block = 0, startAtEnd = false, userInitiated = false } = {}
+  ) => {
     const ticket = ++asked.current;
     setIndex(target);
     setLoading(true);
@@ -369,11 +524,19 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
         loaded = await api.getPreviewChapter(book.id, loaded.index + 1);
       }
       if (ticket !== asked.current) return;
+      if (initialChapterRef.current === null) {
+        initialChapterRef.current = loaded.index;
+      } else if (userInitiated && loaded.index !== initialChapterRef.current) {
+        maybePromoteReading();
+      }
       place.current = { chapter: loaded.index, block };
       pendingEnd.current = startAtEnd ? loaded.index : null;
       setChapter(loaded);
       setIndex(loaded.index);
       if (!startAtEnd) saveNow();
+      if (userInitiated) {
+        requestAnimationFrame(() => dialogRef.current?.focus());
+      }
     } catch (err) {
       if (ticket !== asked.current) return;
       pendingEnd.current = null;
@@ -381,12 +544,20 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
       setPageIdx(0);
       setPageCount(1);
       setChapter(null);
-      setProblem(errorText(err, 'Could not open this chapter'));
+      setProblem(
+        offline
+          ? 'You are offline. Reconnect to your home server to open this chapter.'
+          : errorText(err, 'Could not open this chapter')
+      );
     }
     if (ticket === asked.current) setLoading(false);
   };
 
   useEffect(() => {
+    pageTurnsRef.current = 0;
+    promotedRef.current = false;
+    initialChapterRef.current = null;
+    setFinishing(false);
     playBookOpen();
     let closed = false;
     const load = async () => {
@@ -405,7 +576,11 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
         setProblem('This book has no text to read.');
       } catch (err) {
         if (closed) return;
-        setProblem(errorText(err, 'Could not open this book'));
+        setProblem(
+          offline
+            ? 'You are offline. Reconnect to your home server to read this book.'
+            : errorText(err, 'Could not open this book')
+        );
       }
       setLoading(false);
     };
@@ -420,38 +595,53 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
   const count = chapters.length;
   const canStepChapter = (to: number) => !loading && to >= 0 && to < count;
   const stepChapter = (by: -1 | 1, startAtEnd = false) => {
-    if (canStepChapter(index + by)) open(index + by, { startAtEnd });
+    if (canStepChapter(index + by)) open(index + by, { startAtEnd, userInitiated: true });
   };
 
-  /** Turns one page in Pages mode (crossing cleanly into adjacent chapters), or steps chapter in Scroll mode. */
+  /** Turns one page (or one 2-page spread) in Pages mode, or steps chapter in Scroll mode. */
   const turnPage = (by: -1 | 1) => {
     if (loading) return;
     if (!isPages || !chapter) {
       if (canStepChapter(index + by)) {
         playPageTurn();
+        pageTurnsRef.current += 1;
+        if (pageTurnsRef.current >= 2) maybePromoteReading();
         stepChapter(by, isPages && by === -1);
       }
       return;
     }
-    const next = pageIdx + by;
+    const next = pageIdx + by * pagesPerView;
     if (next >= 0 && next < pageCount) {
       playPageTurn();
-      setAnimateTurn(true);
+      pageTurnsRef.current += 1;
+      if (pageTurnsRef.current >= 2) maybePromoteReading();
+      setAnimateTurn(!prefersReducedMotion());
       setPageIdx(next);
       syncBlockForPage(next, chapter.index);
     } else if (by === 1 && canStepChapter(index + 1)) {
       playPageTurn();
+      pageTurnsRef.current += 1;
+      if (pageTurnsRef.current >= 2) maybePromoteReading();
       stepChapter(1, false);
     } else if (by === -1 && canStepChapter(index - 1)) {
       playPageTurn();
+      pageTurnsRef.current += 1;
+      if (pageTurnsRef.current >= 2) maybePromoteReading();
       stepChapter(-1, true);
     }
   };
 
   const canGoPrev = isPages && chapter ? !loading && (pageIdx > 0 || index > 0) : canStepChapter(index - 1);
-  const canGoNext = isPages && chapter ? !loading && (pageIdx + 1 < pageCount || index + 1 < count) : canStepChapter(index + 1);
+  const canGoNext =
+    isPages && chapter ? !loading && (pageIdx + pagesPerView < pageCount || index + 1 < count) : canStepChapter(index + 1);
 
-  const chapterProgress = !chapter ? 0 : isPages ? (pageCount <= 1 ? 1 : (pageIdx + 1) / pageCount) : scrollRatio;
+  const chapterProgress = !chapter
+    ? 0
+    : isPages
+      ? pageCount <= pagesPerView
+        ? 1
+        : Math.min(1, (pageIdx + pagesPerView) / pageCount)
+      : scrollRatio;
   const chapterWords = useMemo(() => (chapter ? countWords(chapter.blocks) : 0), [chapter]);
   const minutesLeft = useMemo(() => {
     if (!chapterWords) return 0;
@@ -466,6 +656,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
   const currentTitle = chapters[index]?.title || chapter?.title || (count > 0 ? `Section ${index + 1}` : '');
   const prevChapter = index > 0 ? chapters[index - 1] : null;
   const nextChapter = index + 1 < count ? chapters[index + 1] : null;
+  const isFinished = book.reading_status === 'finished';
 
   const filteredToc = useMemo(() => {
     const q = tocFilter.trim().toLowerCase();
@@ -476,17 +667,81 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
   const themeVars = THEMES.find((t) => t.id === look.theme)?.vars ?? DARK;
   const lineHeight = LINE_HEIGHTS.find((l) => l.id === look.spacing)?.value ?? 1.7;
 
+  // Dual running page numbers in 2-page spread mode (handling odd final page cleanly).
+  const pageReadout = useMemo(() => {
+    if (!isPages || !chapter) return `Ch ${index + 1} of ${count}`;
+    if (isSpread) {
+      const leftPg = pageIdx + 1;
+      const rightPg = Math.min(pageCount, pageIdx + 2);
+      const pagesStr = rightPg > leftPg ? `pp. ${leftPg}–${rightPg} of ${pageCount}` : `p. ${leftPg} of ${pageCount}`;
+      return `${pagesStr} · Ch ${index + 1}/${count}`;
+    }
+    return `Page ${pageIdx + 1} of ${pageCount} · Ch ${index + 1}/${count}`;
+  }, [isPages, chapter, isSpread, pageIdx, pageCount, index, count]);
+
   // Keys are taken before anything underneath sees them: this sheet can lie on top of another one.
-  const keys = useRef({ turnPage, stepChapter, onClose, tocOpen, prefsOpen, look, changeLook });
+  const keys = useRef({
+    turnPage,
+    stepChapter,
+    onClose,
+    closeToc,
+    closePrefs,
+    openToc,
+    setChromeHiddenSafe,
+    tocOpen,
+    prefsOpen,
+    chromeHidden,
+    look,
+    changeLook,
+    count
+  });
   useEffect(() => {
-    keys.current = { turnPage, stepChapter, onClose, tocOpen, prefsOpen, look, changeLook };
+    keys.current = {
+      turnPage,
+      stepChapter,
+      onClose,
+      closeToc,
+      closePrefs,
+      openToc,
+      setChromeHiddenSafe,
+      tocOpen,
+      prefsOpen,
+      chromeHidden,
+      look,
+      changeLook,
+      count
+    };
   });
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      // Trap Tab inside open TOC drawer or Typography popover so keyboard users stay oriented.
+      if (e.key === 'Tab' && (keys.current.tocOpen || keys.current.prefsOpen)) {
+        const panel = keys.current.tocOpen ? tocPanelRef.current : prefsPanelRef.current;
+        const items = focusablesIn(panel);
+        if (items.length > 0) {
+          const first = items[0];
+          const last = items[items.length - 1];
+          const active = document.activeElement as HTMLElement | null;
+          if (e.shiftKey) {
+            if (!active || active === first || !panel?.contains(active)) {
+              e.preventDefault();
+              e.stopPropagation();
+              last.focus();
+            }
+          } else if (!active || active === last || !panel?.contains(active)) {
+            e.preventDefault();
+            e.stopPropagation();
+            first.focus();
+          }
+        }
+        return;
+      }
+
       if (e.key === 'Escape') {
         e.stopPropagation();
-        if (keys.current.tocOpen) setTocOpen(false);
-        else if (keys.current.prefsOpen) setPrefsOpen(false);
+        if (keys.current.tocOpen) keys.current.closeToc(true);
+        else if (keys.current.prefsOpen) keys.current.closePrefs(true);
+        else if (keys.current.chromeHidden) setChromeHidden(false);
         else keys.current.onClose();
         return;
       }
@@ -502,11 +757,17 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
         return;
       }
       if (e.key === 't' || e.key === 'T') {
-        setPrefsOpen(false);
-        setTocOpen((v) => !v);
+        if (keys.current.count > 0) {
+          if (keys.current.tocOpen) keys.current.closeToc(true);
+          else keys.current.openToc();
+        }
         return;
       }
       if (keys.current.tocOpen || keys.current.prefsOpen) return;
+      if (e.key === 'h' || e.key === 'H') {
+        keys.current.setChromeHiddenSafe(!keys.current.chromeHidden);
+        return;
+      }
       if (e.key === 'ArrowLeft') {
         if (e.shiftKey) keys.current.stepChapter(-1);
         else keys.current.turnPage(-1);
@@ -533,27 +794,54 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
 
   const handleStageClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (prefsOpen) {
-      setPrefsOpen(false);
+      closePrefs(false);
       return;
     }
-    if (!isPages || tocOpen) return;
+    if (tocOpen) return;
     // Ignore clicks on buttons/links or when the reader just selected text to copy.
-    if ((e.target as HTMLElement).closest('button, a')) return;
+    if ((e.target as HTMLElement).closest('button, a, input, select, textarea, [role="button"]')) return;
     if (window.getSelection()?.toString().trim()) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const relX = (e.clientX - rect.left) / rect.width;
-    if (relX < 0.25) turnPage(-1);
-    else if (relX > 0.75) turnPage(1);
+    if (isPages) {
+      if (relX < 0.25) turnPage(-1);
+      else if (relX > 0.75) turnPage(1);
+      else setChromeHiddenSafe(!chromeHidden);
+    } else if (relX >= 0.25 && relX <= 0.75) {
+      setChromeHiddenSafe(!chromeHidden);
+    }
   };
 
+  /**
+   * Momentum-aware wheel handler (~550ms lock + decaying-delta suppression) so a
+   * single precision trackpad swipe turns exactly one page or spread.
+   */
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     if (!isPages || tocOpen || prefsOpen) return;
     const dominant = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-    if (Math.abs(dominant) < 18) return;
+    const abs = Math.abs(dominant);
+    const sign = dominant > 0 ? 1 : dominant < 0 ? -1 : 0;
+    if (sign === 0) return;
+
     const now = Date.now();
-    if (now - wheelLock.current < 320) return;
-    wheelLock.current = now;
-    turnPage(dominant > 0 ? 1 : -1);
+    const st = wheelState.current;
+    const gap = now - st.lastEventAt;
+    const prevAbs = st.lastAbs;
+    const prevSign = st.lastSign;
+    const sameStream = gap < 140 && sign === prevSign;
+    if (!sameStream) st.turnedInStream = false;
+
+    st.lastEventAt = now;
+    st.lastAbs = abs;
+    st.lastSign = sign;
+
+    if (abs < 18) return;
+    if (now - st.lastTurnAt < 550) return;
+    if (sameStream && st.turnedInStream && abs <= prevAbs * 1.15) return;
+
+    st.lastTurnAt = now;
+    st.turnedInStream = true;
+    turnPage(sign > 0 ? 1 : -1);
   };
 
   const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
@@ -571,12 +859,68 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
     }
   };
 
+  const reduced = prefersReducedMotion();
+  const chromeClass = chromeHidden
+    ? 'opacity-0 invisible pointer-events-none'
+    : 'opacity-100 visible';
+
+  const loadingSkeleton = (
+    <div
+      role="status"
+      aria-label="Opening chapter"
+      className="w-full max-w-[540px] mx-auto py-10 px-2 flex flex-col gap-5"
+    >
+      <span className="sr-only">Opening…</span>
+      <div className="w-2/5 h-5 mx-auto rounded bg-[var(--r-chip)] motion-safe:animate-pulse mb-2" />
+      <div className="flex flex-col gap-3">
+        {[100, 96, 91, 98, 72].map((w, idx) => (
+          <div
+            key={`s1-${idx}`}
+            style={{ width: `${w}%` }}
+            className="h-3.5 rounded bg-[var(--r-chip)] motion-safe:animate-pulse"
+          />
+        ))}
+      </div>
+      <div className="flex flex-col gap-3 mt-2">
+        {[98, 94, 100, 88, 60].map((w, idx) => (
+          <div
+            key={`s2-${idx}`}
+            style={{ width: `${w}%` }}
+            className="h-3.5 rounded bg-[var(--r-chip)] motion-safe:animate-pulse"
+          />
+        ))}
+      </div>
+    </div>
+  );
+
+  const endOffscreen = isPages && pageIdx + pagesPerView < pageCount;
+
+  const finisAction = !nextChapter ? (
+    onQuickUpdateBook && !offline && !isFinished ? (
+      <button
+        type="button"
+        disabled={finishing}
+        tabIndex={endOffscreen ? -1 : undefined}
+        onClick={handleMarkFinished}
+        className="inline-flex items-center gap-1.5 min-h-9 px-3 py-1.5 rounded-lg bg-[var(--r-chip)] hover:bg-[var(--r-chip-hover)] border border-[var(--r-rule)] text-[var(--r-ink)] hover:text-[var(--r-accent)] font-mono-editorial text-[10.5px] uppercase tracking-[0.09em] cursor-pointer disabled:opacity-50 transition-colors"
+      >
+        <Check size={12} weight="bold" aria-hidden="true" />
+        {finishing ? 'Saving…' : 'Mark as finished'}
+      </button>
+    ) : isFinished ? (
+      <span className="inline-flex items-center gap-1 font-mono-editorial text-[10px] uppercase tracking-[0.1em] text-[var(--r-muted)]">
+        <Check size={11} aria-hidden="true" />
+        Finished
+      </span>
+    ) : null
+  ) : null;
+
   const articleBody = problem ? (
     <p role="alert" className="m-0 py-14 text-center italic text-[var(--r-muted)]">
       {problem}
     </p>
   ) : !chapter ? (
-    <p className={`${note} py-14 text-center`}>Opening…</p>
+    loadingSkeleton
   ) : (
     <>
       {chapter.blocks.length === 0 ? (
@@ -587,7 +931,15 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
         chapter.blocks.map((block, i) => {
           const prev = i > 0 ? chapter.blocks[i - 1] : null;
           const shouldIndent = look.para === 'indented' && block.type === 'paragraph' && prev?.type === 'paragraph';
-          return <TextBlock key={i} block={block} index={i} indented={shouldIndent} />;
+          return (
+            <TextBlock
+              key={i}
+              block={block}
+              index={i}
+              indented={shouldIndent}
+              justify={look.align === 'justified'}
+            />
+          );
         })
       )}
 
@@ -597,13 +949,14 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
 
       {/* End-of-chapter ornament / link */}
       {isPages ? (
-        <div className="mt-8 pt-4 border-t border-[var(--r-rule)] flex items-center justify-between gap-3 break-inside-avoid">
+        <div className="mt-8 pt-4 border-t border-[var(--r-rule)] flex items-center justify-between gap-3 flex-wrap break-inside-avoid">
           <span className="font-mono-editorial text-[9.5px] uppercase tracking-[0.12em] text-[var(--r-muted)]">
             {nextChapter ? 'End of chapter' : 'Finis'}
           </span>
-          {nextChapter && (
+          {nextChapter ? (
             <button
               type="button"
+              tabIndex={endOffscreen ? -1 : undefined}
               onClick={() => stepChapter(1)}
               className="bg-transparent border-0 p-0 text-right cursor-pointer group min-w-0 max-w-[65%]"
             >
@@ -611,10 +964,12 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
                 {nextChapter.title || `Section ${nextChapter.index + 1}`} →
               </span>
             </button>
+          ) : (
+            finisAction
           )}
         </div>
       ) : (
-        <div className="mt-12 pt-6 border-t border-[var(--r-rule)] flex items-center justify-between gap-4">
+        <div className="mt-12 pt-6 border-t border-[var(--r-rule)] flex items-center justify-between gap-4 flex-wrap">
           {prevChapter ? (
             <button
               type="button"
@@ -648,12 +1003,31 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
               </div>
             </button>
           ) : (
-            <span className="font-serif-editorial italic text-[13.5px] text-[var(--r-muted)]">Finis</span>
+            <div className="flex items-center gap-3">
+              <span className="font-serif-editorial italic text-[13.5px] text-[var(--r-muted)]">Finis</span>
+              {finisAction}
+            </div>
           )}
         </div>
       )}
     </>
   );
+
+  const articleTypographyStyle = {
+    fontSize,
+    lineHeight,
+    hyphens: 'auto',
+    WebkitHyphens: 'auto',
+    textWrap: 'pretty',
+    orphans: 2,
+    widows: 2
+  } as React.CSSProperties;
+
+  const spreadIdx = isSpread ? Math.floor(pageIdx / 2) : pageIdx;
+  const gutterBackground =
+    look.theme === 'dark'
+      ? 'linear-gradient(90deg, transparent, rgba(0,0,0,0.26) 50%, transparent)'
+      : 'linear-gradient(90deg, transparent, rgba(0,0,0,0.12) 50%, transparent)';
 
   return (
     <div
@@ -673,22 +1047,30 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
         aria-modal="true"
         aria-labelledby="preview-title"
         tabIndex={-1}
-        className={`relative w-full h-full flex flex-col bg-[var(--r-page)] text-[var(--r-text)] shadow-2xl overflow-hidden focus:outline-none transition-[max-width,height,border-radius] duration-200 ${
+        className={`relative w-full h-full flex flex-col bg-[var(--r-page)] text-[var(--r-text)] shadow-2xl overflow-hidden focus:outline-none motion-safe:transition-[max-width,height,border-radius] motion-safe:duration-200 ${
           look.wide
             ? 'max-w-none rounded-none border-0'
             : 'sm:max-w-[840px] sm:h-[min(900px,100%)] sm:border border-[var(--r-rule)] sm:rounded-2xl'
         }`}
       >
+        {chromeHidden && (
+          <div role="status" aria-live="polite" className="sr-only">
+            Reading controls hidden. Press H, Escape, or tap the center of the page to restore controls.
+          </div>
+        )}
+
         {/* Minimal Editorial Top Bar */}
-        <header className="relative z-20 shrink-0 flex items-center justify-between gap-2 px-3 sm:px-5 pt-[calc(0.75rem+env(safe-area-inset-top,0px))] sm:pt-3 pb-2.5 border-b border-[var(--r-rule)]">
-          <div className="flex items-center gap-2 min-w-0">
+        <header
+          aria-hidden={chromeHidden}
+          inert={chromeHidden}
+          className={`relative z-20 shrink-0 flex items-center justify-between gap-2 px-2.5 sm:px-5 pt-[calc(0.5rem+env(safe-area-inset-top,0px))] sm:pt-3 pb-2 border-b border-[var(--r-rule)] motion-safe:transition-opacity motion-safe:duration-200 ${chromeClass}`}
+        >
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
             {count > 0 && (
               <button
+                ref={tocTriggerRef}
                 type="button"
-                onClick={() => {
-                  setPrefsOpen(false);
-                  setTocOpen((v) => !v);
-                }}
+                onClick={() => (tocOpen ? closeToc(true) : openToc())}
                 aria-expanded={tocOpen}
                 aria-label="Table of contents"
                 title="Contents (T)"
@@ -701,8 +1083,8 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
               type="button"
               onClick={() => {
                 if (count > 0) {
-                  setPrefsOpen(false);
-                  setTocOpen((v) => !v);
+                  if (tocOpen) closeToc(true);
+                  else openToc();
                 }
               }}
               className="min-w-0 text-left bg-transparent border-0 p-0 cursor-pointer group"
@@ -719,13 +1101,11 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
             </button>
           </div>
 
-          <div className="shrink-0 flex items-center gap-1">
+          <div className="shrink-0 flex items-center gap-0.5 sm:gap-1">
             <button
+              ref={prefsTriggerRef}
               type="button"
-              onClick={() => {
-                setTocOpen(false);
-                setPrefsOpen((v) => !v);
-              }}
+              onClick={() => (prefsOpen ? closePrefs(true) : openPrefs())}
               aria-expanded={prefsOpen}
               aria-label="Reading settings"
               title="Typography & layout"
@@ -749,18 +1129,37 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
         </header>
 
         {/* Razor-thin chapter reading progress hairline */}
-        <div className="shrink-0 h-[2px] w-full bg-[var(--r-rule)]/40 overflow-hidden" aria-hidden="true">
+        <div
+          className={`shrink-0 h-[2px] w-full bg-[var(--r-rule)]/40 overflow-hidden motion-safe:transition-opacity motion-safe:duration-200 ${
+            chromeHidden ? 'opacity-25' : 'opacity-100'
+          }`}
+          aria-hidden="true"
+        >
           <div
-            className="h-full bg-[var(--r-accent)] transition-[width] duration-200"
+            className="h-full bg-[var(--r-accent)] motion-safe:transition-[width] motion-safe:duration-200"
             style={{ width: `${Math.round(chapterProgress * 100)}%` }}
           />
         </div>
+
+        {offline && (
+          <div
+            role="status"
+            aria-hidden={chromeHidden}
+            className={`shrink-0 px-4 py-1.5 bg-[var(--r-chip)] border-b border-[var(--r-rule)] font-mono-editorial text-[10px] uppercase tracking-[0.1em] text-[var(--r-muted)] text-center motion-safe:transition-opacity motion-safe:duration-200 ${chromeClass}`}
+          >
+            Offline · reading place and new chapters sync when your server is back.
+          </div>
+        )}
 
         <div className="relative flex-1 min-h-0 flex flex-col">
           {/* Typography & Layout Popover */}
           {prefsOpen && (
             <div
-              className="absolute right-3 sm:right-5 top-2 z-30 w-[296px] max-w-[calc(100%-24px)] max-h-[calc(100%-16px)] overflow-y-auto rounded-xl bg-[var(--r-page)] border border-[var(--r-rule)] shadow-2xl p-4 flex flex-col gap-3.5"
+              ref={prefsPanelRef}
+              role="region"
+              aria-label="Typography and layout settings"
+              tabIndex={-1}
+              className="absolute right-3 sm:right-5 top-2 z-30 w-[304px] max-w-[calc(100%-24px)] max-h-[calc(100%-16px)] overflow-y-auto rounded-xl bg-[var(--r-page)] border border-[var(--r-rule)] shadow-2xl p-4 flex flex-col gap-3.5 focus:outline-none"
               onMouseDown={(e) => e.stopPropagation()}
             >
               {/* Pages vs Scroll toggle */}
@@ -768,7 +1167,11 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
                 <div className="font-mono-editorial text-[9.5px] uppercase tracking-[0.12em] text-[var(--r-muted)] mb-1.5">
                   Reading flow
                 </div>
-                <div className="grid grid-cols-2 gap-1 bg-[var(--r-chip)] p-0.5 rounded-lg border border-[var(--r-rule)]">
+                <div
+                  role="group"
+                  aria-label="Reading flow"
+                  className="grid grid-cols-2 gap-1 bg-[var(--r-chip)] p-0.5 rounded-lg border border-[var(--r-rule)]"
+                >
                   {([
                     ['pages', 'Pages'],
                     ['scroll', 'Scroll']
@@ -776,8 +1179,9 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
                     <button
                       key={id}
                       type="button"
+                      aria-pressed={look.flow === id}
                       onClick={() => changeLook({ flow: id })}
-                      className={`h-8 rounded-md text-[12px] border-0 cursor-pointer transition-colors ${
+                      className={`h-9 rounded-md text-[12px] border-0 cursor-pointer transition-colors ${
                         look.flow === id
                           ? 'bg-[var(--r-page)] text-[var(--r-ink)] font-medium shadow-xs'
                           : 'bg-transparent text-[var(--r-muted)] hover:text-[var(--r-ink)]'
@@ -789,15 +1193,56 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
                 </div>
               </div>
 
+              {/* 1-page / 2-page open-book spread toggle on wide viewports */}
+              {wideCapable && (
+                <div>
+                  <div className="font-mono-editorial text-[9.5px] uppercase tracking-[0.12em] text-[var(--r-muted)] mb-1.5">
+                    Page spread
+                  </div>
+                  <div
+                    role="group"
+                    aria-label="Page spread"
+                    className="grid grid-cols-2 gap-1 bg-[var(--r-chip)] p-0.5 rounded-lg border border-[var(--r-rule)]"
+                  >
+                    {([
+                      [1, '1-page'],
+                      [2, '2-page']
+                    ] as const).map(([id, label]) => {
+                      const active = id === 2 ? isSpread : !isSpread;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() =>
+                            id === 2
+                              ? changeLook({ spread: 2, wide: true })
+                              : changeLook({ spread: 1 })
+                          }
+                          className={`h-9 rounded-md text-[12px] border-0 cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-[var(--r-page)] text-[var(--r-ink)] font-medium shadow-xs'
+                              : 'bg-transparent text-[var(--r-muted)] hover:text-[var(--r-ink)]'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <div>
                 <div className="font-mono-editorial text-[9.5px] uppercase tracking-[0.12em] text-[var(--r-muted)] mb-1.5">
                   Page
                 </div>
-                <div className="grid grid-cols-3 gap-1.5">
+                <div role="group" aria-label="Page theme" className="grid grid-cols-3 gap-1.5">
                   {THEMES.map((t) => (
                     <button
                       key={t.id}
                       type="button"
+                      aria-pressed={look.theme === t.id}
                       onClick={() => changeLook({ theme: t.id })}
                       style={{ background: t.bg, color: t.fg }}
                       className={`h-9 rounded-lg text-[11.5px] font-medium cursor-pointer transition-all ${
@@ -813,7 +1258,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
               </div>
 
               <div>
-                <div className="flex items-center justify-between font-mono-editorial text-[9.5px] uppercase tracking-[0.12em] text-[var(--r-muted)] mb-1.5">
+                <div className="flex items-center justify-between font-mono-editorial text-[9.5px] uppercase tracking-[0.12em] text-[var(--r-muted)] mb-1.5 tabular-nums">
                   <span>Text size</span>
                   <span>{TEXT_SIZES[look.size]}px</span>
                 </div>
@@ -844,13 +1289,18 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
                   <div className="font-mono-editorial text-[9.5px] uppercase tracking-[0.12em] text-[var(--r-muted)] mb-1.5">
                     Typeface
                   </div>
-                  <div className="grid grid-cols-2 gap-1 bg-[var(--r-chip)] p-0.5 rounded-lg border border-[var(--r-rule)]">
+                  <div
+                    role="group"
+                    aria-label="Typeface"
+                    className="grid grid-cols-2 gap-1 bg-[var(--r-chip)] p-0.5 rounded-lg border border-[var(--r-rule)]"
+                  >
                     {(['serif', 'sans'] as const).map((f) => (
                       <button
                         key={f}
                         type="button"
+                        aria-pressed={look.font === f}
                         onClick={() => changeLook({ font: f })}
-                        className={`h-7 rounded-md text-[11px] border-0 cursor-pointer ${
+                        className={`h-9 rounded-md text-[11px] border-0 cursor-pointer ${
                           f === 'serif' ? 'font-serif-editorial' : 'font-sans'
                         } ${
                           look.font === f
@@ -868,13 +1318,18 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
                   <div className="font-mono-editorial text-[9.5px] uppercase tracking-[0.12em] text-[var(--r-muted)] mb-1.5">
                     Paragraphs
                   </div>
-                  <div className="grid grid-cols-2 gap-1 bg-[var(--r-chip)] p-0.5 rounded-lg border border-[var(--r-rule)]">
+                  <div
+                    role="group"
+                    aria-label="Paragraph style"
+                    className="grid grid-cols-2 gap-1 bg-[var(--r-chip)] p-0.5 rounded-lg border border-[var(--r-rule)]"
+                  >
                     {(['spaced', 'indented'] as const).map((p) => (
                       <button
                         key={p}
                         type="button"
+                        aria-pressed={look.para === p}
                         onClick={() => changeLook({ para: p })}
-                        className={`h-7 rounded-md text-[11px] border-0 cursor-pointer ${
+                        className={`h-9 rounded-md text-[11px] border-0 cursor-pointer ${
                           look.para === p
                             ? 'bg-[var(--r-page)] text-[var(--r-ink)] font-medium shadow-xs'
                             : 'bg-transparent text-[var(--r-muted)]'
@@ -889,15 +1344,50 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
 
               <div>
                 <div className="font-mono-editorial text-[9.5px] uppercase tracking-[0.12em] text-[var(--r-muted)] mb-1.5">
+                  Alignment
+                </div>
+                <div
+                  role="group"
+                  aria-label="Text alignment"
+                  className="grid grid-cols-2 gap-1 bg-[var(--r-chip)] p-0.5 rounded-lg border border-[var(--r-rule)]"
+                >
+                  {([
+                    ['ragged', 'Ragged'],
+                    ['justified', 'Justified']
+                  ] as const).map(([a, label]) => (
+                    <button
+                      key={a}
+                      type="button"
+                      aria-pressed={look.align === a}
+                      onClick={() => changeLook({ align: a })}
+                      className={`h-9 rounded-md text-[11.5px] border-0 cursor-pointer transition-colors ${
+                        look.align === a
+                          ? 'bg-[var(--r-page)] text-[var(--r-ink)] font-medium shadow-xs'
+                          : 'bg-transparent text-[var(--r-muted)] hover:text-[var(--r-ink)]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="font-mono-editorial text-[9.5px] uppercase tracking-[0.12em] text-[var(--r-muted)] mb-1.5">
                   Line spacing
                 </div>
-                <div className="grid grid-cols-3 gap-1 bg-[var(--r-chip)] p-0.5 rounded-lg border border-[var(--r-rule)]">
+                <div
+                  role="group"
+                  aria-label="Line spacing"
+                  className="grid grid-cols-3 gap-1 bg-[var(--r-chip)] p-0.5 rounded-lg border border-[var(--r-rule)]"
+                >
                   {LINE_HEIGHTS.map((l) => (
                     <button
                       key={l.id}
                       type="button"
+                      aria-pressed={look.spacing === l.id}
                       onClick={() => changeLook({ spacing: l.id })}
-                      className={`h-7 rounded-md text-[11px] border-0 cursor-pointer ${
+                      className={`h-9 rounded-md text-[11px] border-0 cursor-pointer ${
                         look.spacing === l.id
                           ? 'bg-[var(--r-page)] text-[var(--r-ink)] font-medium shadow-xs'
                           : 'bg-transparent text-[var(--r-muted)]'
@@ -913,13 +1403,18 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
                 <div className="font-mono-editorial text-[9.5px] uppercase tracking-[0.12em] text-[var(--r-muted)] mb-1.5">
                   Column width
                 </div>
-                <div className="grid grid-cols-3 gap-1 bg-[var(--r-chip)] p-0.5 rounded-lg border border-[var(--r-rule)]">
+                <div
+                  role="group"
+                  aria-label="Column width"
+                  className="grid grid-cols-3 gap-1 bg-[var(--r-chip)] p-0.5 rounded-lg border border-[var(--r-rule)]"
+                >
                   {MEASURES.map((m) => (
                     <button
                       key={m.id}
                       type="button"
+                      aria-pressed={look.measure === m.id}
                       onClick={() => changeLook({ measure: m.id })}
-                      className={`h-7 rounded-md text-[11px] border-0 cursor-pointer ${
+                      className={`h-9 rounded-md text-[11px] border-0 cursor-pointer ${
                         look.measure === m.id
                           ? 'bg-[var(--r-page)] text-[var(--r-ink)] font-medium shadow-xs'
                           : 'bg-transparent text-[var(--r-muted)]'
@@ -939,7 +1434,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
                   type="button"
                   onClick={toggleSound}
                   aria-pressed={soundOn}
-                  className={`h-7 px-3 rounded-full text-[11px] border cursor-pointer transition-colors ${
+                  className={`h-9 px-3.5 rounded-full text-[11.5px] border cursor-pointer transition-colors ${
                     soundOn
                       ? 'bg-[var(--r-chip)] border-[var(--r-accent)] text-[var(--r-ink)] font-medium'
                       : 'bg-transparent border-[var(--r-rule)] text-[var(--r-muted)]'
@@ -948,6 +1443,10 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
                   {soundOn ? 'On' : 'Muted'}
                 </button>
               </div>
+
+              <div className="hidden sm:block font-mono-editorial text-[9.5px] tracking-[0.06em] text-[var(--r-muted)] pt-1 border-t border-[var(--r-rule)]/60">
+                T contents · F fullscreen · H hide chrome
+              </div>
             </div>
           )}
 
@@ -955,20 +1454,22 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
           {tocOpen && count > 0 && (
             <div className="absolute inset-0 z-30 flex">
               <aside
+                ref={tocPanelRef}
                 aria-label="Table of contents"
                 className="w-[min(320px,86%)] h-full bg-[var(--r-page)] border-r border-[var(--r-rule)] shadow-2xl flex flex-col"
               >
-                <div className="shrink-0 flex items-center justify-between px-4 py-3 border-b border-[var(--r-rule)]">
-                  <span className="font-mono-editorial text-[10.5px] uppercase tracking-[0.12em] text-[var(--r-muted)]">
+                <div className="shrink-0 flex items-center justify-between px-4 py-2.5 border-b border-[var(--r-rule)]">
+                  <span className="font-mono-editorial text-[10.5px] uppercase tracking-[0.12em] text-[var(--r-muted)] tabular-nums">
                     Contents · {count} {count === 1 ? 'chapter' : 'chapters'}
                   </span>
                   <button
+                    ref={tocCloseRef}
                     type="button"
-                    onClick={() => setTocOpen(false)}
+                    onClick={() => closeToc(true)}
                     aria-label="Close contents"
-                    className="w-7 h-7 grid place-items-center rounded-md bg-transparent hover:bg-[var(--r-chip)] border-0 text-[var(--r-muted)] cursor-pointer"
+                    className="w-10 h-10 sm:w-8 sm:h-8 grid place-items-center rounded-md bg-transparent hover:bg-[var(--r-chip)] border-0 text-[var(--r-muted)] cursor-pointer"
                   >
-                    <X size={14} />
+                    <X size={15} />
                   </button>
                 </div>
 
@@ -980,12 +1481,13 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
                         className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--r-muted)] pointer-events-none"
                       />
                       <input
+                        ref={tocFilterRef}
                         type="text"
                         value={tocFilter}
                         onChange={(e) => setTocFilter(e.target.value)}
                         placeholder="Filter chapters…"
                         aria-label="Filter chapters"
-                        className="w-full h-8 bg-[var(--r-chip)] border border-[var(--r-rule)] rounded-lg pl-8 pr-2.5 text-[12px] text-[var(--r-ink)] placeholder:text-[var(--r-muted)] focus:outline-none focus:border-[var(--r-accent)]"
+                        className="w-full h-9 bg-[var(--r-chip)] border border-[var(--r-rule)] rounded-lg pl-8 pr-2.5 text-[12px] text-[var(--r-ink)] placeholder:text-[var(--r-muted)] focus:outline-none focus:border-[var(--r-accent)]"
                       />
                     </div>
                   </div>
@@ -1004,7 +1506,8 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
                           key={entry.index}
                           ref={active ? activeTocRef : undefined}
                           type="button"
-                          onClick={() => open(entry.index)}
+                          aria-current={active ? 'true' : undefined}
+                          onClick={() => open(entry.index, { userInitiated: true })}
                           className={`w-full flex items-baseline gap-3 px-4 py-2.5 text-left border-0 cursor-pointer transition-colors ${
                             active
                               ? 'bg-[var(--r-chip)] text-[var(--r-ink)] font-medium'
@@ -1012,7 +1515,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
                           }`}
                         >
                           <span
-                            className={`font-mono-editorial text-[10px] shrink-0 w-6 ${
+                            className={`font-mono-editorial text-[10px] shrink-0 w-6 tabular-nums ${
                               active ? 'text-[var(--r-accent)]' : 'text-[var(--r-muted)]'
                             }`}
                           >
@@ -1027,11 +1530,11 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
                   )}
                 </div>
               </aside>
-              <div className="flex-1 bg-black/45" onMouseDown={() => setTocOpen(false)} />
+              <div className="flex-1 bg-black/45" onMouseDown={() => closeToc(true)} />
             </div>
           )}
 
-          {/* Main Reading Canvas: Paginated Book Columns OR Continuous Scroll */}
+          {/* Main Reading Canvas: Paginated Book Columns (1-page or 2-page spread) OR Continuous Scroll */}
           <div
             ref={stageRef}
             onScroll={handleScroll}
@@ -1047,7 +1550,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
           >
             {isPages ? (
               <>
-                {/* Subtle desktop hover arrows on left/right margins */}
+                {/* Subtle desktop hover/focus arrows on left/right margins */}
                 <button
                   type="button"
                   onClick={(e) => {
@@ -1056,7 +1559,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
                   }}
                   disabled={!canGoPrev}
                   aria-label="Previous page"
-                  className="hidden sm:grid place-items-center absolute left-2 top-1/2 -translate-y-1/2 z-10 w-9 h-16 rounded-xl bg-transparent hover:bg-[var(--r-chip)]/80 border-0 text-[var(--r-muted)] hover:text-[var(--r-ink)] opacity-0 group-hover/stage:opacity-100 disabled:!opacity-0 cursor-pointer transition-opacity"
+                  className="hidden sm:grid place-items-center absolute left-2 top-1/2 -translate-y-1/2 z-10 w-10 h-16 rounded-xl bg-transparent hover:bg-[var(--r-chip)]/80 border-0 text-[var(--r-muted)] hover:text-[var(--r-ink)] opacity-0 group-hover/stage:opacity-100 focus-visible:opacity-100 disabled:!opacity-0 cursor-pointer transition-opacity"
                 >
                   <CaretLeft size={20} />
                 </button>
@@ -1068,35 +1571,48 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
                   }}
                   disabled={!canGoNext}
                   aria-label="Next page"
-                  className="hidden sm:grid place-items-center absolute right-2 top-1/2 -translate-y-1/2 z-10 w-9 h-16 rounded-xl bg-transparent hover:bg-[var(--r-chip)]/80 border-0 text-[var(--r-muted)] hover:text-[var(--r-ink)] opacity-0 group-hover/stage:opacity-100 disabled:!opacity-0 cursor-pointer transition-opacity"
+                  className="hidden sm:grid place-items-center absolute right-2 top-1/2 -translate-y-1/2 z-10 w-10 h-16 rounded-xl bg-transparent hover:bg-[var(--r-chip)]/80 border-0 text-[var(--r-muted)] hover:text-[var(--r-ink)] opacity-0 group-hover/stage:opacity-100 focus-visible:opacity-100 disabled:!opacity-0 cursor-pointer transition-opacity"
                 >
                   <CaretRight size={20} />
                 </button>
 
-                {/* Clipped single-page viewport frame */}
-                <div className="overflow-hidden" style={{ width: pageW, height: pageH }}>
-                  <article
-                    ref={articleRef}
-                    lang={languageTag(info?.language ?? '')}
-                    aria-busy={loading}
-                    style={{
-                      width: pageW,
-                      height: pageH,
-                      columnWidth: `${pageW}px`,
-                      columnGap: `${COL_GAP}px`,
-                      columnFill: 'auto',
-                      fontSize: TEXT_SIZES[look.size],
-                      lineHeight,
-                      transform: chapter ? `translateX(-${pageIdx * stride}px)` : 'none',
-                      transition: animateTurn ? 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)' : 'none'
-                    }}
-                    className={`text-[var(--r-text)] break-words ${
-                      look.font === 'serif' ? 'font-serif-editorial' : 'font-sans'
-                    } ${loading && chapter ? 'opacity-45' : ''}`}
-                  >
+                {!chapter || problem ? (
+                  <div className="w-full flex items-center justify-center px-6" style={{ maxWidth: frameW }}>
                     {articleBody}
-                  </article>
-                </div>
+                  </div>
+                ) : (
+                  /* Clipped single-page or 2-page spread viewport frame */
+                  <div className="relative overflow-clip" style={{ width: frameW, height: pageH }}>
+                    {isSpread && (
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-y-0 left-1/2 -translate-x-1/2 z-10"
+                        style={{ width: COL_GAP, background: gutterBackground }}
+                      />
+                    )}
+                    <article
+                      ref={articleRef}
+                      lang={languageTag(info?.language ?? '')}
+                      aria-busy={loading}
+                      style={{
+                        ...articleTypographyStyle,
+                        width: pageW,
+                        height: pageH,
+                        columnWidth: `${pageW}px`,
+                        columnGap: `${COL_GAP}px`,
+                        columnFill: 'auto',
+                        transform: `translateX(-${spreadIdx * stride}px)`,
+                        transition:
+                          animateTurn && !reduced ? 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)' : 'none'
+                      }}
+                      className={`text-[var(--r-text)] break-words ${
+                        look.font === 'serif' ? 'font-serif-editorial' : 'font-sans'
+                      } ${loading ? 'opacity-45' : ''}`}
+                    >
+                      {articleBody}
+                    </article>
+                  </div>
+                )}
               </>
             ) : (
               <article
@@ -1104,11 +1620,10 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
                 lang={languageTag(info?.language ?? '')}
                 aria-busy={loading}
                 style={{
-                  fontSize: TEXT_SIZES[look.size],
-                  lineHeight,
+                  ...articleTypographyStyle,
                   maxWidth: measureDef.ch
                 }}
-                className={`mx-auto px-6 sm:px-10 pt-8 sm:pt-10 pb-14 text-[var(--r-text)] break-words transition-opacity ${
+                className={`mx-auto px-6 sm:px-10 pt-8 sm:pt-10 pb-14 text-[var(--r-text)] break-words motion-safe:transition-opacity ${
                   look.font === 'serif' ? 'font-serif-editorial' : 'font-sans'
                 } ${loading && chapter ? 'opacity-45' : ''}`}
               >
@@ -1119,41 +1634,40 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({ book, onClose }) => {
 
           {/* Quiet Editorial Running Footer */}
           {count > 0 && (
-            <footer className="shrink-0 flex items-center justify-between gap-3 px-4 sm:px-5 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] sm:py-2 border-t border-[var(--r-rule)] font-mono-editorial text-[10.5px] tracking-[0.06em] text-[var(--r-muted)]">
-              <div className="flex items-center gap-1.5 min-w-0">
+            <footer
+              aria-hidden={chromeHidden}
+              inert={chromeHidden}
+              className={`shrink-0 flex items-center justify-between gap-2 sm:gap-3 px-2.5 sm:px-5 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom,0px))] sm:py-2 border-t border-[var(--r-rule)] font-mono-editorial text-[10.5px] tracking-[0.06em] text-[var(--r-muted)] tabular-nums motion-safe:transition-opacity motion-safe:duration-200 ${chromeClass}`}
+            >
+              <div className="flex items-center gap-1 sm:gap-1.5 min-w-0">
                 <button
                   type="button"
                   onClick={() => turnPage(-1)}
                   disabled={!canGoPrev}
                   aria-label={isPages ? 'Previous page' : 'Previous chapter'}
-                  className="w-7 h-7 grid place-items-center rounded-md bg-transparent hover:bg-[var(--r-chip)] disabled:opacity-35 border-0 text-[var(--r-text)] cursor-pointer disabled:cursor-default shrink-0"
+                  className="min-w-11 min-h-11 sm:min-w-0 sm:min-h-0 w-10 h-10 sm:w-8 sm:h-8 grid place-items-center rounded-md bg-transparent hover:bg-[var(--r-chip)] disabled:opacity-35 border-0 text-[var(--r-text)] cursor-pointer disabled:cursor-default shrink-0"
                 >
-                  <ArrowLeft size={13} />
+                  <ArrowLeft size={14} />
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setPrefsOpen(false);
-                    setTocOpen((v) => !v);
-                  }}
-                  className="bg-transparent border-0 px-1.5 py-1 rounded-md hover:bg-[var(--r-chip)] text-[var(--r-text)] cursor-pointer font-mono-editorial text-[10.5px] truncate"
+                  onClick={() => (tocOpen ? closeToc(true) : openToc())}
+                  className="min-h-11 sm:min-h-8 bg-transparent border-0 px-2 py-1 rounded-md hover:bg-[var(--r-chip)] text-[var(--r-text)] cursor-pointer font-mono-editorial text-[10.5px] tabular-nums truncate"
                 >
-                  {isPages && chapter
-                    ? `Page ${pageIdx + 1} of ${pageCount} · Ch ${index + 1}/${count}`
-                    : `Ch ${index + 1} of ${count}`}
+                  {pageReadout}
                 </button>
                 <button
                   type="button"
                   onClick={() => turnPage(1)}
                   disabled={!canGoNext}
                   aria-label={isPages ? 'Next page' : 'Next chapter'}
-                  className="w-7 h-7 grid place-items-center rounded-md bg-transparent hover:bg-[var(--r-chip)] disabled:opacity-35 border-0 text-[var(--r-text)] cursor-pointer disabled:cursor-default shrink-0"
+                  className="min-w-11 min-h-11 sm:min-w-0 sm:min-h-0 w-10 h-10 sm:w-8 sm:h-8 grid place-items-center rounded-md bg-transparent hover:bg-[var(--r-chip)] disabled:opacity-35 border-0 text-[var(--r-text)] cursor-pointer disabled:cursor-default shrink-0"
                 >
-                  <ArrowRight size={13} />
+                  <ArrowRight size={14} />
                 </button>
               </div>
 
-              <div className="flex items-center gap-3 shrink-0">
+              <div className="flex items-center gap-3 shrink-0 tabular-nums">
                 {minutesLeft > 0 && <span className="hidden sm:inline">~{minutesLeft} min left</span>}
                 <span>{bookPercent}% of book</span>
               </div>

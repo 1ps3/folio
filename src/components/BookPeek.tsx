@@ -5,6 +5,7 @@ import { useDialogFocus } from '../dialog';
 import { canLookInside, isFetchable, languageName } from '../editions';
 import { playBookOpen } from '../foley';
 import { errorText, sizeLabel } from '../format';
+import { prefersReducedMotion } from '../motion';
 import type { BookPeek as Look, SearchResult, WantedBook } from '../types';
 import { Book3D } from './Book3D';
 import { PAPER, TextBlock, languageTag } from './BookText';
@@ -34,13 +35,28 @@ interface Spot {
   scale: number;
 }
 
+/** Reads computed iOS/PWA safe-area-inset pixels for the requested edge. */
+function readSafeAreaInset(edge: 'top' | 'bottom'): number {
+  if (typeof document === 'undefined' || !document.body) return 0;
+  const probe = document.createElement('div');
+  probe.style.cssText = `position:fixed;top:0;left:0;visibility:hidden;pointer-events:none;padding-${edge}:env(safe-area-inset-${edge}, 0px);`;
+  document.body.appendChild(probe);
+  const style = window.getComputedStyle(probe);
+  const parsed = Number.parseFloat(edge === 'top' ? style.paddingTop : style.paddingBottom) || 0;
+  probe.remove();
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
 /** The book is laid out as large as it lies open, and is scaled down everywhere else. */
 function measure() {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
   const phone = vw < 768;
-  const top = 58;
-  const room = Math.max(200, vh - top - 92);
+  const insetTop = readSafeAreaInset('top');
+  const insetBottom = readSafeAreaInset('bottom');
+  const top = Math.max(58, Math.round(insetTop + 54));
+  const bottomReserve = Math.max(92, Math.round(insetBottom + 80));
+  const room = Math.max(200, vh - top - bottomReserve);
   const widest = phone ? Math.min(vw - 24, 460) : Math.min(430, (vw - 96) / 2);
   const h = Math.round(Math.min(room, widest * 1.5));
   const w = Math.round(Math.max(h / 1.5, Math.min(widest, 260)));
@@ -81,47 +97,99 @@ const about = (version: Version) =>
 
 // ── The pages ──
 
-const Pages: React.FC<{ version: Version; look: Look | null; problem: string }> = ({ version, look, problem }) => (
-  <div style={PAPER} className="h-full overflow-y-auto overscroll-contain no-scrollbar">
-    <div className="px-6 sm:px-8 pt-5 pb-8">
-      <div className="flex justify-between gap-3 pb-2 mb-6 border-b border-dashed border-[var(--r-rule)] font-mono-editorial text-[10.5px] text-[var(--r-muted)]">
-        <span className="truncate">{version.sourceName}</span>
-        {look && look.size > 0 && <span className="shrink-0">{sizeLabel(look.size)}</span>}
-      </div>
-      {problem ? (
-        <p
-          role="alert"
-          className="m-0 py-10 text-center font-serif-editorial italic text-[15px] leading-relaxed text-[var(--r-muted)]"
-        >
-          {problem}
-        </p>
-      ) : !look ? (
-        <div role="status" aria-label="Turning to the first page" className="flex flex-col gap-3 pt-2 motion-safe:animate-pulse">
-          <div className="h-4 w-1/3 mx-auto mb-4 rounded bg-[var(--r-rule)]" />
-          {[100, 96, 99, 92, 97, 64, 98, 95, 40].map((width, i) => (
-            <div key={i} className="h-2.5 rounded bg-[var(--r-rule)]" style={{ width: `${width}%` }} />
-          ))}
+const Pages: React.FC<{ version: Version; look: Look | null; problem: string }> = ({ version, look, problem }) => {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const [hasMoreBelow, setHasMoreBelow] = useState(false);
+
+  const updateScrollFade = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const canScroll = el.scrollHeight > el.clientHeight + 2;
+    const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 4;
+    setHasMoreBelow(canScroll && !atBottom);
+  }, []);
+
+  useEffect(() => {
+    updateScrollFade();
+    const raf = window.requestAnimationFrame(updateScrollFade);
+    const el = scrollRef.current;
+    const inner = contentRef.current;
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateScrollFade) : null;
+    if (el) ro?.observe(el);
+    if (inner) ro?.observe(inner);
+    window.addEventListener('resize', updateScrollFade);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      ro?.disconnect();
+      window.removeEventListener('resize', updateScrollFade);
+    };
+  }, [updateScrollFade, look, problem]);
+
+  return (
+    <div style={PAPER} className="relative h-full">
+      <div
+        ref={scrollRef}
+        onScroll={updateScrollFade}
+        className="h-full overflow-y-auto overscroll-contain no-scrollbar"
+      >
+        <div ref={contentRef} className="px-6 sm:px-8 pt-5 pb-8">
+          <div className="flex justify-between gap-3 pb-2 mb-6 border-b border-dashed border-[var(--r-rule)] font-mono-editorial tabular-nums text-[10.5px] text-[var(--r-muted)]">
+            <span className="truncate">{version.sourceName}</span>
+            {look && look.size > 0 && <span className="shrink-0">{sizeLabel(look.size)}</span>}
+          </div>
+          {problem ? (
+            <p
+              role="alert"
+              className="m-0 py-10 text-center font-serif-editorial italic text-[15px] leading-relaxed text-[var(--r-muted)]"
+            >
+              {problem}
+            </p>
+          ) : !look ? (
+            <div role="status" aria-label="Turning to the first page" className="flex flex-col gap-3 pt-2 motion-safe:animate-pulse">
+              <div className="h-4 w-1/3 mx-auto mb-4 rounded bg-[var(--r-rule)]" />
+              {[100, 96, 99, 92, 97, 64, 98, 95, 40].map((width, i) => (
+                <div key={i} className="h-2.5 rounded bg-[var(--r-rule)]" style={{ width: `${width}%` }} />
+              ))}
+            </div>
+          ) : look.blocks.length === 0 ? (
+            <p className="m-0 py-10 text-center font-serif-editorial italic text-[15px] text-[var(--r-muted)]">
+              The first pages of this copy hold no text.
+            </p>
+          ) : (
+            <article
+              lang={languageTag(look.language)}
+              style={
+                {
+                  hyphens: 'auto',
+                  WebkitHyphens: 'auto',
+                  textWrap: 'pretty'
+                } as React.CSSProperties
+              }
+              className="font-serif-editorial text-[15.5px] leading-[1.6] text-[var(--r-text)] break-words"
+            >
+              {look.blocks.map((block, i) => (
+                <TextBlock key={i} block={block} index={i} />
+              ))}
+              <p className="mt-8 mb-0 pt-4 border-t border-dashed border-[var(--r-rule)] text-center font-mono-editorial text-[10.5px] text-[var(--r-muted)]">
+                The preview ends here
+              </p>
+            </article>
+          )}
         </div>
-      ) : look.blocks.length === 0 ? (
-        <p className="m-0 py-10 text-center font-serif-editorial italic text-[15px] text-[var(--r-muted)]">
-          The first pages of this copy hold no text.
-        </p>
-      ) : (
-        <article
-          lang={languageTag(look.language)}
-          className="font-serif-editorial text-[15.5px] leading-[1.6] text-[var(--r-text)] break-words"
-        >
-          {look.blocks.map((block, i) => (
-            <TextBlock key={i} block={block} index={i} />
-          ))}
-          <p className="mt-8 mb-0 pt-4 border-t border-dashed border-[var(--r-rule)] text-center font-mono-editorial text-[10.5px] text-[var(--r-muted)]">
-            The preview ends here
-          </p>
-        </article>
-      )}
+      </div>
+      <div
+        aria-hidden="true"
+        className={`pointer-events-none absolute inset-x-0 bottom-0 h-10 transition-opacity duration-200 ${
+          hasMoreBelow ? 'opacity-100' : 'opacity-0'
+        }`}
+        style={{
+          background: 'linear-gradient(to bottom, rgba(243, 239, 232, 0), rgba(243, 239, 232, 0.94) 82%, #f3efe8)'
+        }}
+      />
     </div>
-  </div>
-);
+  );
+};
 
 /** The inside of the cover, with a bookplate. Only a wide screen has room for it. */
 const Lining: React.FC<{ version: Version; look: Look | null }> = ({ version, look }) => {
@@ -138,7 +206,7 @@ const Lining: React.FC<{ version: Version; look: Look | null }> = ({ version, lo
         <div className="font-mono-editorial text-[10px] tracking-[0.14em] uppercase text-[#a8385f]">Ex libris</div>
         <div className="font-serif-editorial italic text-[19px] leading-tight mt-2 line-clamp-4">{version.title}</div>
         <div className="text-[11.5px] text-[#6f6a62] mt-1 line-clamp-2">{version.author}</div>
-        <dl className="m-0 mt-4 pt-3 border-t border-dashed border-[#171614]/20 flex flex-col gap-1 font-mono-editorial text-[10.5px]">
+        <dl className="m-0 mt-4 pt-3 border-t border-dashed border-[#171614]/20 flex flex-col gap-1 font-mono-editorial tabular-nums text-[10.5px]">
           {rows.map(([label, value]) => (
             <div key={label} className="flex justify-between gap-3">
               <dt className="text-[#6f6a62] shrink-0">{label}</dt>
@@ -184,6 +252,10 @@ export const BookPeek: React.FC<BookPeekProps> = ({ versions, origin, desk, onCl
 
   // Drawn once in its old place, then sent on its way.
   useEffect(() => {
+    if (prefersReducedMotion()) {
+      setStage((now) => (now === 'page' ? 'held' : now));
+      return;
+    }
     let frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => setStage((now) => (now === 'page' ? 'held' : now)));
     });
@@ -209,7 +281,7 @@ export const BookPeek: React.FC<BookPeekProps> = ({ versions, origin, desk, onCl
     // The page may have scrolled or changed underneath.
     setHome(spotOf(origin, measure().w));
     setStage('back');
-    leaving.current = window.setTimeout(onClose, TRAVEL_MS);
+    leaving.current = window.setTimeout(onClose, prefersReducedMotion() ? 0 : TRAVEL_MS);
   }, [origin, onClose]);
 
   // Keys are taken before the page underneath sees them.
@@ -234,7 +306,7 @@ export const BookPeek: React.FC<BookPeekProps> = ({ versions, origin, desk, onCl
   const work = versions.find((version) => version.sourceKind === 'openlibrary')?.id.replace(/^[^:]*:/, '');
   const describe = Boolean(work) && !versions.some((version) => version.summary);
   useEffect(() => {
-    if (!describe || !work) return;
+    if (!describe || !work || desk.offline) return;
     let gone = false;
     api.about(work).then(
       (text) => {
@@ -247,9 +319,10 @@ export const BookPeek: React.FC<BookPeekProps> = ({ versions, origin, desk, onCl
     return () => {
       gone = true;
     };
-  }, [describe, work]);
+  }, [describe, work, desk.offline]);
 
   const lookInside = (version: Version) => {
+    if (desk.offline) return;
     playBookOpen();
     setChosen(version);
     setStage('open');
@@ -301,7 +374,7 @@ export const BookPeek: React.FC<BookPeekProps> = ({ versions, origin, desk, onCl
           <h2 className="font-serif-editorial italic font-normal text-[25px] md:text-[32px] leading-[1.12] text-[#f4f1ea] m-0">
             {best.title}
           </h2>
-          <div className="text-[13px] text-[#8f887d] mt-1.5">
+          <div className="text-[13px] text-[#968f84] mt-1.5">
             {[best.author, versions.find((version) => version.year)?.year].filter(Boolean).join(' · ')}
           </div>
           {summary && (
@@ -311,46 +384,65 @@ export const BookPeek: React.FC<BookPeekProps> = ({ versions, origin, desk, onCl
           )}
 
           <div className="mt-5 text-left">
-            <div className="font-mono-editorial text-[10.5px] tracking-[0.12em] uppercase text-[#8f887d] pb-2">
+            <div className="font-mono-editorial text-[10.5px] tracking-[0.12em] uppercase text-[#968f84] pb-2">
               {copies > 1
-                ? `${copies} copies · choose one to look inside`
+                ? `${copies} copies · preview or fetch any copy`
                 : copies === 1
-                  ? 'Look inside before you get it'
+                  ? 'Preview or fetch this copy'
                   : 'No file found'}
             </div>
             <ul className="list-none m-0 p-0 border-t border-[#f4f1ea]/10">
               {versions.map((version, i) => {
                 const text = (
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-center gap-2 flex-wrap">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-[14px] font-medium text-[#f4f1ea]">{version.sourceName}</span>
                       {i === 0 && copies > 1 && (
                         <span className="font-mono-editorial text-[10px] text-[#86efac] whitespace-nowrap">Best copy</span>
                       )}
-                    </span>
-                    <span className="block font-mono-editorial text-[11px] text-[#8f887d] mt-0.5">{about(version)}</span>
-                    {version.note && <span className="block text-[12px] text-[#8f887d] mt-0.5">{version.note}</span>}
-                  </span>
+                    </div>
+                    <div className="font-mono-editorial text-[11px] text-[#968f84] mt-0.5">{about(version)}</div>
+                    {version.note && <div className="text-[12px] text-[#968f84] mt-0.5">{version.note}</div>}
+                  </div>
                 );
+                const previewable = canLookInside(version);
+                const fetchable = isFetchable(version);
                 return (
                   <li key={version.id} className="border-b border-[#f4f1ea]/10">
-                    {canLookInside(version) ? (
-                      <button
-                        type="button"
-                        onClick={() => lookInside(version)}
-                        className="group w-full flex items-center gap-3 py-3 px-0 bg-transparent border-0 text-left cursor-pointer"
-                      >
-                        {text}
-                        <span className="shrink-0 inline-flex items-center gap-1.5 text-[12.5px] text-[#e2729b] group-hover:text-[#f4f1ea] transition-colors">
-                          <BookOpen size={16} /> Look inside
-                        </span>
-                      </button>
-                    ) : (
-                      <div className="flex items-center gap-3 py-3">
-                        {text}
-                        {versions.length > 1 && <ResultActions item={version} desk={desk} />}
-                      </div>
-                    )}
+                    <div className="flex items-center justify-between gap-x-3 gap-y-2 flex-wrap py-3">
+                      {text}
+                      {(previewable || fetchable || versions.length > 1) && (
+                        <div className="shrink-0 flex items-center gap-2 flex-wrap">
+                          {previewable && (
+                            <button
+                              type="button"
+                              disabled={Boolean(desk.offline)}
+                              onClick={() => lookInside(version)}
+                              aria-label={`Look inside ${version.sourceName} copy`}
+                              title={
+                                desk.offline
+                                  ? 'Preview requires a connection to your Folio server'
+                                  : `Look inside ${version.sourceName} copy`
+                              }
+                              className="inline-flex items-center gap-1.5 min-h-[40px] sm:min-h-[32px] [@media(pointer:coarse)]:min-h-[42px] px-2.5 py-1.5 rounded-md bg-[#e2729b]/10 hover:bg-[#e2729b]/18 border border-[#e2729b]/35 hover:border-[#e2729b] font-mono-editorial text-[11px] text-[#e99ab5] hover:text-[#f4f1ea] whitespace-nowrap cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+                            >
+                              <BookOpen size={15} aria-hidden="true" /> Look inside
+                            </button>
+                          )}
+                          <ResultActions
+                            item={version}
+                            desk={desk}
+                            look="compact"
+                            align="start"
+                            fetchAriaLabel={
+                              fetchable
+                                ? `Fetch ${version.sourceName} copy`
+                                : `Add ${version.sourceName} record to shelf`
+                            }
+                          />
+                        </div>
+                      )}
+                    </div>
                   </li>
                 );
               })}
@@ -387,17 +479,18 @@ export const BookPeek: React.FC<BookPeekProps> = ({ versions, origin, desk, onCl
       {/* Below the open book */}
       <div
         inert={!open}
-        className={`peek-fade absolute inset-x-0 bottom-0 flex items-center justify-between md:justify-center gap-3 md:gap-8 px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] ${
+        className={`peek-fade absolute inset-x-0 bottom-0 z-10 flex items-center justify-between sm:justify-center gap-2 sm:gap-6 px-3 sm:px-4 pt-3 pb-[calc(0.85rem+env(safe-area-inset-bottom,0px))] bg-gradient-to-t from-[#0d0c0b] via-[#0d0c0b]/92 to-transparent ${
           open ? '' : 'opacity-0 translate-y-3 pointer-events-none'
         }`}
       >
         <button
           type="button"
           onClick={() => setStage('held')}
-          className="h-11 inline-flex items-center gap-2 bg-transparent border-0 px-1 text-[13px] text-[#c9c4ba] hover:text-[#f4f1ea] whitespace-nowrap cursor-pointer"
+          className="h-11 shrink-0 inline-flex items-center gap-1.5 bg-transparent border-0 px-1.5 text-[13px] text-[#c9c4ba] hover:text-[#f4f1ea] whitespace-nowrap cursor-pointer"
         >
           <ArrowLeft size={15} />
-          <span className="max-[359px]:sr-only">{versions.length > 1 ? 'Other copies' : 'Close the book'}</span>
+          <span className="sm:hidden">Back</span>
+          <span className="hidden sm:inline">{versions.length > 1 ? 'Other copies' : 'Close the book'}</span>
         </button>
         <ResultActions key={chosen.id} item={chosen} desk={desk} look="buttons" />
       </div>

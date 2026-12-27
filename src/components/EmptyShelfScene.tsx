@@ -1,6 +1,7 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import { Trash } from '@phosphor-icons/react';
 import { BrassBookend } from './ShelfDecor';
+import { useArmedConfirm } from '../motion';
 import { getUserEmptyScene } from '../shelfPrefs';
 import type { CabinetStyle, EmptySceneVariant } from '../shelfPrefs';
 
@@ -9,6 +10,7 @@ interface EmptyShelfSceneProps {
   isWholeLibraryEmpty: boolean;
   cabinetStyle: CabinetStyle;
   shelfName?: string;
+  offline?: boolean;
   onSearchDig: () => void;
   onUploadBook: () => void;
   onImportCsv: () => void;
@@ -27,6 +29,7 @@ export const EmptyShelfScene: React.FC<EmptyShelfSceneProps> = ({
   isWholeLibraryEmpty,
   cabinetStyle,
   shelfName,
+  offline = false,
   onSearchDig,
   onUploadBook,
   onImportCsv,
@@ -34,6 +37,26 @@ export const EmptyShelfScene: React.FC<EmptyShelfSceneProps> = ({
   onRemoveShelf
 }) => {
   const variant = useMemo(() => getUserEmptyScene(), []);
+  const {
+    armed: confirmingRemove,
+    arm: armRemove,
+    disarm: disarmRemove,
+    containerRef: removeBtnRef
+  } = useArmedConfirm<HTMLButtonElement>();
+
+  useEffect(() => {
+    disarmRemove();
+  }, [shelfName, offline, disarmRemove]);
+
+  const handleRemoveClick = () => {
+    if (offline || !onRemoveShelf) return;
+    if (!confirmingRemove) {
+      armRemove();
+      return;
+    }
+    disarmRemove();
+    onRemoveShelf();
+  };
   const headline = isWholeLibraryEmpty
     ? HEADLINES[variant]
     : shelfName
@@ -173,15 +196,19 @@ export const EmptyShelfScene: React.FC<EmptyShelfSceneProps> = ({
         <div className="relative z-[4] flex items-center justify-center gap-2.5 flex-wrap">
           <button
             type="button"
+            disabled={offline}
+            title={offline ? 'Available when online' : undefined}
             onClick={onSearchDig}
-            className="bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12.5px] font-medium px-4 py-2 rounded-lg border-0 cursor-pointer transition-colors"
+            className="bg-[#a8385f] hover:bg-[#b63b66] text-[#f4f1ea] text-[12.5px] font-medium px-4 py-2 rounded-lg border-0 cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
           >
             Search Dig Next →
           </button>
           <button
             type="button"
+            disabled={offline}
+            title={offline ? 'Available when online' : undefined}
             onClick={onUploadBook}
-            className="bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/15 text-[#f4f1ea] text-[12.5px] px-3.5 py-2 rounded-lg cursor-pointer transition-colors"
+            className="bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/15 text-[#f4f1ea] text-[12.5px] px-3.5 py-2 rounded-lg cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
           >
             Upload EPUB / PDF
           </button>
@@ -199,21 +226,37 @@ export const EmptyShelfScene: React.FC<EmptyShelfSceneProps> = ({
         <div className="relative z-[4] mt-3 flex items-center justify-center gap-4 flex-wrap">
           <button
             type="button"
+            disabled={offline}
+            title={offline ? 'Available when online' : undefined}
             onClick={onImportCsv}
-            className="bg-transparent border-0 border-b border-[#f4f1ea]/25 hover:border-[#e2729b] pb-0.5 text-[12px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors"
+            className="bg-transparent border-0 border-b border-[#f4f1ea]/25 hover:border-[#e2729b] pb-0.5 text-[12px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
           >
             Import Goodreads or StoryGraph CSV
           </button>
           {onRemoveShelf && (
             <button
+              ref={removeBtnRef}
               type="button"
-              onClick={onRemoveShelf}
-              className="inline-flex items-center gap-1 bg-transparent border-0 font-mono-editorial text-[10.5px] text-[#8f887d] hover:text-[#f87171] cursor-pointer"
+              disabled={offline}
+              title={offline ? 'Available when online' : 'Remove this empty shelf'}
+              onClick={handleRemoveClick}
+              className={`inline-flex items-center gap-1 font-mono-editorial text-[10.5px] cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                confirmingRemove
+                  ? 'bg-[#f87171]/10 border border-[#f87171]/70 text-[#f87171] rounded-md px-2.5 py-1.5'
+                  : 'bg-transparent border-0 text-[#968f84] hover:text-[#f87171] py-1.5'
+              }`}
             >
-              <Trash size={11} /> Remove this empty shelf
+              <Trash size={11} />
+              {confirmingRemove ? 'Tap again to remove shelf' : 'Remove this empty shelf'}
             </button>
           )}
         </div>
+
+        {offline && (
+          <p className="relative z-[4] mt-3 mb-0 font-mono-editorial text-[10.5px] tracking-[0.08em] uppercase text-[#8c8579]">
+            Offline · saved copy — reconnect to add books or edit shelves.
+          </p>
+        )}
       </div>
 
       <div className="walnut-plank" />
