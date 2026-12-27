@@ -1436,12 +1436,48 @@ export function registerClubRoutes(app, clubsAuth, options = {}) {
     };
   });
 
+  function clearPollVote(clubId, pollId, profileId) {
+    const changed = transaction(() => {
+      const poll = db
+        .prepare('SELECT id, status, closes_at FROM club_polls WHERE id = ? AND club_id = ?')
+        .get(pollId, clubId);
+      if (!poll) throw new UserError('Poll not found.', 404);
+      if (poll.status !== 'open' || (poll.closes_at && Date.parse(poll.closes_at) <= Date.now())) {
+        throw new UserError('This poll is no longer open for voting.', 409);
+      }
+      const deleted = db
+        .prepare('DELETE FROM club_poll_votes WHERE poll_id = ? AND profile_id = ?')
+        .run(poll.id, profileId);
+      if (deleted.changes > 0) {
+        db.prepare("UPDATE club_polls SET updated_at = datetime('now') WHERE id = ?").run(poll.id);
+        return true;
+      }
+      return false;
+    });
+
+    if (changed) {
+      emitClubEvent(clubId, 'poll_updated', hydratePoll(pollId, clubId, null));
+    }
+    return { ...hydratePoll(pollId, clubId, profileId), voted: false };
+  }
+
   app.post('/api/clubs/:id/polls/:pollId/vote', async (req) => {
     clubsAuth.checkRateLimit(req, 'write');
     const profile = clubsAuth.requireProfile(req);
     requireMember(req.params.id, profile.id);
     const body = bodyOf(req);
-    const optionId = cleanText(pick(body, 'option_id', 'optionId'), 100, 'option_id');
+    if (!hasKey(body, 'option_id', 'optionId')) {
+      throw new UserError('option_id is required.', 400);
+    }
+    const rawOptionId = pick(body, 'option_id', 'optionId');
+    if (rawOptionId === undefined) {
+      throw new UserError('option_id is required.', 400);
+    }
+    if (rawOptionId === null || (typeof rawOptionId === 'string' && rawOptionId.trim() === '')) {
+      return clearPollVote(req.params.id, req.params.pollId, profile.id);
+    }
+
+    const optionId = cleanText(rawOptionId, 100, 'option_id');
     if (!optionId) throw new UserError('option_id is required.', 400);
 
     transaction(() => {
@@ -1457,21 +1493,35 @@ export function registerClubRoutes(app, clubsAuth, options = {}) {
         .get(optionId, poll.id, req.params.id);
       if (!option) throw new UserError('Poll option not found.', 404);
 
-      db.prepare(
+      const existing = db
+        .prepare('SELECT option_id FROM club_poll_votes WHERE poll_id = ? AND profile_id = ?')
+        .get(poll.id, profile.id);
+      if (existing && existing.option_id === option.id) {
+        db.prepare('DELETE FROM club_poll_votes WHERE poll_id = ? AND profile_id = ?').run(poll.id, profile.id);
+      } else {
+        db.prepare(
+          `
+          INSERT INTO club_poll_votes (poll_id, option_id, profile_id)
+          VALUES (?, ?, ?)
+          ON CONFLICT(poll_id, profile_id) DO UPDATE SET
+            option_id = excluded.option_id,
+            created_at = datetime('now')
         `
-        INSERT INTO club_poll_votes (poll_id, option_id, profile_id)
-        VALUES (?, ?, ?)
-        ON CONFLICT(poll_id, profile_id) DO UPDATE SET
-          option_id = excluded.option_id,
-          created_at = datetime('now')
-      `
-      ).run(poll.id, option.id, profile.id);
+        ).run(poll.id, option.id, profile.id);
+      }
       db.prepare("UPDATE club_polls SET updated_at = datetime('now') WHERE id = ?").run(poll.id);
     });
 
     const updated = hydratePoll(req.params.pollId, req.params.id, profile.id);
     emitClubEvent(req.params.id, 'poll_updated', hydratePoll(req.params.pollId, req.params.id, null));
-    return updated;
+    return { ...updated, voted: updated.my_option_id !== null };
+  });
+
+  app.delete('/api/clubs/:id/polls/:pollId/vote', async (req) => {
+    clubsAuth.checkRateLimit(req, 'write');
+    const profile = clubsAuth.requireProfile(req);
+    requireMember(req.params.id, profile.id);
+    return clearPollVote(req.params.id, req.params.pollId, profile.id);
   });
 
   app.post('/api/clubs/:id/polls/:pollId/promote', async (req) => {
