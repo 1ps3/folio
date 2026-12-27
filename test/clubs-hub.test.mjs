@@ -1860,22 +1860,6 @@ describe('Polls, voting and promotion', () => {
     });
     assert.equal(badOpt.statusCode, 400);
 
-    // Bob adds a second option
-    const opt2Res = await app.inject({
-      method: 'POST',
-      url: `/api/clubs/${club.id}/polls/${poll.id}/options`,
-      headers: bob.headers,
-      payload: {
-        title: 'Rebecca',
-        author: 'Daphne du Maurier',
-        cover_url: '/covers/rebecca.jpg',
-        isbn: '9780380730407'
-      }
-    });
-    assert.equal(opt2Res.statusCode, 201);
-    const opt2 = opt2Res.json();
-    assert.equal(opt2.vote_count, 0);
-
     // Cast votes & switch Bob's vote cleanly (no double voting)
     const v1 = await app.inject({
       method: 'POST',
@@ -1894,7 +1878,30 @@ describe('Polls, voting and promotion', () => {
       payload: { option_id: opt1.id }
     });
     assert.equal(v2.statusCode, 200);
-    assert.equal(totalVotes(v2.json()), 2);
+    const beforeNomination = v2.json();
+    assert.equal(totalVotes(beforeNomination), 2);
+    assert.equal(beforeNomination.my_vote_option_id, opt1.id);
+
+    // Nominating a second book returns the full poll with Bob's vote intact.
+    const book = { title: 'Rebecca', author: 'Daphne du Maurier', cover_url: '/covers/rebecca.jpg' };
+    const nomination = await app.inject({
+      method: 'POST',
+      url: `/api/clubs/${club.id}/polls/${poll.id}/options`,
+      headers: bob.headers,
+      payload: { ...book, isbn: '9780380730407' }
+    });
+    assert.equal(nomination.statusCode, 201);
+    const nominated = nomination.json();
+    assert.equal(nominated.id, poll.id);
+    const opt2 = nominated.options[1];
+    assert.ok(opt2.id);
+    assert.deepEqual(nominated, {
+      ...beforeNomination,
+      options: [
+        ...beforeNomination.options,
+        { id: opt2.id, ...book, vote_count: 0, voter_ids: [], voted_by_me: false }
+      ]
+    });
 
     const bobSwitch = await app.inject({
       method: 'POST',
@@ -1942,9 +1949,11 @@ describe('Polls, voting and promotion', () => {
       payload: {}
     });
     assert.equal(promoted.statusCode, 200);
-    const { poll: promotedPoll, club: updatedClub } = promoted.json();
-    assert.equal(promotedPoll.status, 'closed');
-    assert.equal(promotedPoll.is_closed, true);
+    const result = promoted.json();
+    assert.deepEqual(Object.keys(result).sort(), ['club', 'poll']);
+    assert.deepEqual(result.poll, { ...listed, status: 'closed', is_closed: true });
+    const updatedClub = result.club;
+    assert.equal(updatedClub.id, club.id);
     assert.equal(db.prepare('SELECT promoted_option_id FROM club_polls WHERE id = ?').get(poll.id).promoted_option_id, opt2.id);
     assert.equal(updatedClub.current_book_title, 'Rebecca');
     assert.equal(updatedClub.current_book_author, 'Daphne du Maurier');

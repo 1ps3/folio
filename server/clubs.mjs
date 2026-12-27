@@ -1409,7 +1409,6 @@ export function registerClubRoutes(app, clubsAuth, options = {}) {
     const body = bodyOf(req);
     const opt = validatePollOption(body);
 
-    const optionId = newId('opt');
     transaction(() => {
       const poll = db
         .prepare('SELECT id, status, closes_at FROM club_polls WHERE id = ? AND club_id = ?')
@@ -1431,7 +1430,7 @@ export function registerClubRoutes(app, clubsAuth, options = {}) {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `
       ).run(
-        optionId,
+        newId('opt'),
         poll.id,
         req.params.id,
         opt.title,
@@ -1444,19 +1443,11 @@ export function registerClubRoutes(app, clubsAuth, options = {}) {
       db.prepare("UPDATE club_polls SET updated_at = datetime('now') WHERE id = ?").run(poll.id);
     });
 
-    const createdOption = db
-      .prepare(
-        'SELECT id, poll_id, club_id, title, author, cover_url, isbn, pitch, proposed_by, created_at FROM club_poll_options WHERE id = ?'
-      )
-      .get(optionId);
-
+    const poll = hydratePoll(req.params.pollId, req.params.id, profile.id);
     emitPollUpdate(req.params.id, req.params.pollId);
 
     reply.code(201);
-    return {
-      ...createdOption,
-      vote_count: 0
-    };
+    return poll;
   });
 
   function clearPollVote(clubId, pollId, profileId) {
