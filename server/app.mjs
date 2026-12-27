@@ -44,7 +44,7 @@ import { parseAllowedOrigins, parseTrustProxy, registerSecurity } from './auth.m
 import { readEpubChapter, readEpubInfo } from './epub.mjs';
 import { UserError, errorMessage } from './errors.mjs';
 import { extractDigScope, scoreSearchResult, suggestDigCorrection } from './fuzzy.mjs';
-import { deliverBookToKindle, safeFileBase, sendKindleTest } from './kindle.mjs';
+import { deliverBookToKindle, isKindleConfigured, safeFileBase, sendKindleTest } from './kindle.mjs';
 import { classifyAddress } from './net.mjs';
 import {
   DEFAULT_COVER,
@@ -65,6 +65,7 @@ import {
 import { clearPeekCache, peekAtBook } from './peek.mjs';
 import { addToTbr, deleteFromTbr, listTbr } from './tbr.mjs';
 import { registerOpdsRoutes } from './opds.mjs';
+import { registerClubRoutes } from './clubs.mjs';
 import { importBooksCsv } from './import.mjs';
 
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
@@ -325,6 +326,9 @@ export async function buildApp(options = {}) {
   // ── OPDS 1.2 Catalog Server ──
   registerOpdsRoutes(app);
 
+  // ── Book Clubs ──
+  registerClubRoutes(app, { trustProxy });
+
   // ── Health ──
   app.get('/api/health', async (req) => {
     if (app.authEnabled && !hasSignedSession(req)) return { ok: true };
@@ -333,7 +337,8 @@ export async function buildApp(options = {}) {
       ok: true,
       books: db.prepare('SELECT COUNT(*) as c FROM books').get().c,
       activeDirectories: db.prepare('SELECT COUNT(*) as c FROM directories WHERE enabled = 1').get().c,
-      smtpConfigured: Boolean(settings.smtpHost && settings.kindleEmail)
+      smtpConfigured: Boolean(settings.smtpHost && settings.kindleEmail),
+      kindleConfigured: isKindleConfigured(settings)
     };
   });
 
@@ -968,8 +973,9 @@ export async function buildApp(options = {}) {
     const body = bodyOf(req);
     const patch = {};
 
+    // Internal keys (prefixed with `_` or `internal.`) are never writable via /api/settings.
     for (const key of SETTING_KEYS) {
-      if (!(key in body)) continue;
+      if (key.startsWith('_') || !(key in body)) continue;
       const value = body[key];
       if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') {
         throw new UserError(`${key} must be text.`, 400);

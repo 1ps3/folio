@@ -1251,3 +1251,332 @@ body:has(.batch-bar) .receipt { display: none; }
     transform: translate(0px, 0px) rotate(-3.5deg);
   }
 }
+
+/* ══════════════════════════════════════════════════
+   UNIFIED PAGE RHYTHM, EDITORIAL CONTROLS & CLUBS
+══════════════════════════════════════════════════ */
+@layer components {
+  /* Flush-left canvas shared across all views + ClubView so sidebar switching never jumps. */
+  .folio-page {
+    width: 100%;
+    max-width: 1380px;
+    min-width: 0;
+    margin-left: 0;
+    margin-right: auto;
+    padding: 16px 16px 40px;
+  }
+
+  @media (min-width: 768px) {
+    .folio-page {
+      padding: 72px 36px 56px;
+    }
+  }
+
+  @media (min-width: 1024px) {
+    .folio-page {
+      padding-left: 40px;
+      padding-right: 40px;
+    }
+  }
+
+  /* Shared header rhythm locking Shelves, Dig Next, and sibling views to identical baselines. */
+  .folio-page-header {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding-bottom: 16px;
+    margin-bottom: 18px;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .folio-eyebrow {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    line-height: 1.2;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--faint);
+    margin-bottom: 6px;
+  }
+
+  .folio-page-title {
+    font-family: var(--font-sans);
+    font-size: 28px;
+    line-height: 1.06;
+    letter-spacing: -0.045em;
+    font-weight: 600;
+    color: var(--ink);
+    margin: 0;
+  }
+
+  @media (min-width: 768px) {
+    .folio-page-title {
+      font-size: 34px;
+    }
+  }
+
+  /* Archival paper due-slip tucked onto the lower-right corner of a hero <Book3D />. */
+  .folio-due-slip {
+    position: absolute;
+    right: -10px;
+    bottom: 10px;
+    z-index: 12;
+    min-width: 104px;
+    max-width: 152px;
+    padding: 6px 9px 7px;
+    border-radius: 2.5px;
+    background:
+      linear-gradient(
+        180deg,
+        rgba(168, 56, 95, 0.1) 0 18px,
+        rgba(168, 56, 95, 0.28) 18px 19px,
+        transparent 19px
+      ),
+      linear-gradient(155deg, #f6f2eb 0%, var(--paper) 62%, #e6dfd2 100%);
+    color: var(--paper-ink);
+    border: 1px solid rgba(23, 22, 20, 0.12);
+    box-shadow:
+      0 8px 20px rgba(0, 0, 0, 0.56),
+      0 2px 5px rgba(0, 0, 0, 0.32),
+      inset 0 1px 0 rgba(255, 255, 255, 0.55);
+    transform: rotate(-2deg);
+    text-align: left;
+    pointer-events: none;
+  }
+
+  .folio-due-slip-tag {
+    font-family: var(--font-mono);
+    font-size: 8.5px;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--accent-deep);
+    line-height: 1.2;
+    margin-bottom: 5px;
+  }
+
+  .folio-due-slip-who {
+    font-family: var(--font-sans);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--paper-ink);
+    line-height: 1.25;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .folio-due-slip-date {
+    font-family: var(--font-mono);
+    font-size: 9px;
+    letter-spacing: 0.04em;
+    color: rgba(23, 22, 20, 0.62);
+    margin-top: 2px;
+  }
+
+  /* Centered editorial text reading-status switcher over a subtle hairline baseline. */
+  .folio-status-tabs {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 18px;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .folio-status-tab,
+  .folio-status-tabs > button {
+    position: relative;
+    background: transparent;
+    border: 0;
+    padding: 6px 2px 8px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--faint);
+    cursor: pointer;
+    transition: color 180ms ease;
+  }
+
+  .folio-status-tab:hover,
+  .folio-status-tabs > button:hover {
+    color: var(--ink-2);
+  }
+
+  .folio-status-tab::after,
+  .folio-status-tabs > button::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -1px;
+    height: 2px;
+    border-radius: 99px;
+    background: var(--status-accent, var(--muted));
+    transform: scaleX(0);
+    transform-origin: center;
+    opacity: 0;
+    transition:
+      transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 180ms ease,
+      background-color 180ms ease;
+  }
+
+  .folio-status-tab[data-status="unread"],
+  .folio-status-tabs > button[data-status="unread"] {
+    --status-accent: var(--muted);
+  }
+
+  .folio-status-tab[data-status="reading"],
+  .folio-status-tabs > button[data-status="reading"] {
+    --status-accent: var(--accent);
+  }
+
+  .folio-status-tab[data-status="finished"],
+  .folio-status-tabs > button[data-status="finished"] {
+    --status-accent: #7fa886;
+  }
+
+  .folio-status-tab.is-active,
+  .folio-status-tab[aria-pressed="true"],
+  .folio-status-tab[aria-selected="true"],
+  .folio-status-tab[data-active="true"],
+  .folio-status-tabs > button.is-active,
+  .folio-status-tabs > button[aria-pressed="true"],
+  .folio-status-tabs > button[aria-selected="true"],
+  .folio-status-tabs > button[data-active="true"] {
+    color: var(--ink);
+  }
+
+  .folio-status-tab.is-active::after,
+  .folio-status-tab[aria-pressed="true"]::after,
+  .folio-status-tab[aria-selected="true"]::after,
+  .folio-status-tab[data-active="true"]::after,
+  .folio-status-tabs > button.is-active::after,
+  .folio-status-tabs > button[aria-pressed="true"]::after,
+  .folio-status-tabs > button[aria-selected="true"]::after,
+  .folio-status-tabs > button[data-active="true"]::after {
+    transform: scaleX(1);
+    opacity: 1;
+  }
+
+  .folio-status-tab[data-status="reading"].is-active,
+  .folio-status-tab[data-status="reading"][aria-pressed="true"],
+  .folio-status-tab[data-status="reading"][aria-selected="true"],
+  .folio-status-tab[data-status="reading"][data-active="true"],
+  .folio-status-tabs > button[data-status="reading"].is-active,
+  .folio-status-tabs > button[data-status="reading"][aria-pressed="true"],
+  .folio-status-tabs > button[data-status="reading"][aria-selected="true"],
+  .folio-status-tabs > button[data-status="reading"][data-active="true"] {
+    color: var(--accent);
+  }
+
+  .folio-status-tab[data-status="finished"].is-active,
+  .folio-status-tab[data-status="finished"][aria-pressed="true"],
+  .folio-status-tab[data-status="finished"][aria-selected="true"],
+  .folio-status-tab[data-status="finished"][data-active="true"],
+  .folio-status-tabs > button[data-status="finished"].is-active,
+  .folio-status-tabs > button[data-status="finished"][aria-pressed="true"],
+  .folio-status-tabs > button[data-status="finished"][aria-selected="true"],
+  .folio-status-tabs > button[data-status="finished"][data-active="true"] {
+    color: #7fa886;
+  }
+
+  /* Spoiler blur for locked checkpoint thread previews in Book Clubs. */
+  .folio-club-spoiler-blur {
+    filter: blur(5px);
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  /* Shared marginalia / reader quote card with rosewood left border. */
+  .folio-quote-card {
+    border-left: 3px solid var(--accent);
+    background: rgba(244, 241, 234, 0.035);
+    border-radius: 0 8px 8px 0;
+    padding: 10px 13px;
+  }
+
+  .folio-quote-card-text {
+    font-family: var(--font-serif);
+    font-style: italic;
+    font-size: 13.5px;
+    line-height: 1.5;
+    color: var(--ink);
+    margin: 0;
+  }
+
+  .folio-quote-card-chapter {
+    display: inline-block;
+    margin-top: 6px;
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  /* Quiet editorial toast positioning with automatic clearance for BatchBar & LibrarySlip. */
+  .folio-toast {
+    position: fixed;
+    z-index: 70;
+    left: 16px;
+    right: 16px;
+    bottom: calc(82px + env(safe-area-inset-bottom, 0px));
+    margin-inline: auto;
+    width: fit-content;
+    max-width: min(360px, calc(100vw - 32px));
+    transition: bottom 180ms ease, top 180ms ease;
+  }
+
+  @media (min-width: 768px) {
+    .folio-toast {
+      left: 204px;
+      right: 0;
+      bottom: 24px;
+    }
+  }
+
+  body:has(.receipt) .folio-toast {
+    bottom: calc(140px + env(safe-area-inset-bottom, 0px));
+  }
+
+  @media (min-width: 768px) {
+    body:has(.receipt) .folio-toast {
+      bottom: 92px;
+    }
+  }
+
+  body:has(.receipt.receipt-paper) .folio-toast {
+    top: calc(64px + env(safe-area-inset-top, 0px));
+    bottom: auto;
+  }
+
+  @media (min-width: 768px) {
+    body:has(.receipt.receipt-paper) .folio-toast {
+      top: 72px;
+      bottom: auto;
+    }
+  }
+
+  body:has(.batch-bar) .folio-toast {
+    top: auto;
+    bottom: calc(196px + env(safe-area-inset-bottom, 0px));
+  }
+
+  @media (min-width: 768px) {
+    body:has(.batch-bar) .folio-toast {
+      top: auto;
+      bottom: 144px;
+    }
+  }
+
+  @media (min-width: 1024px) {
+    body:has(.batch-bar) .folio-toast {
+      top: auto;
+      bottom: 96px;
+    }
+  }
+}

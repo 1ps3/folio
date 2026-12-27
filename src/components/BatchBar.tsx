@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { PaperPlaneTilt, Trash } from '@phosphor-icons/react';
 import type { Book, Shelf } from '../types';
 
@@ -20,7 +20,7 @@ interface BatchBarProps {
 }
 
 const button =
-  'inline-flex items-center justify-center gap-1.5 h-10 px-3 rounded-lg border text-[12.5px] whitespace-nowrap cursor-pointer disabled:opacity-40 disabled:cursor-default';
+  'inline-flex items-center justify-center gap-1.5 h-10 px-3 rounded-lg border text-[12.5px] whitespace-nowrap cursor-pointer disabled:opacity-40 disabled:cursor-default transition-colors';
 
 /** What can be done to several chosen books at once. It floats above the phone's bottom bar. */
 export const BatchBar: React.FC<BatchBarProps> = ({
@@ -35,6 +35,7 @@ export const BatchBar: React.FC<BatchBarProps> = ({
 }) => {
   const [doing, setDoing] = useState('');
   const [confirming, setConfirming] = useState(false);
+  const busyRef = useRef(false);
   const none = books.length === 0;
   const busy = doing !== '';
 
@@ -43,30 +44,37 @@ export const BatchBar: React.FC<BatchBarProps> = ({
   useEffect(() => setConfirming(false), [chosenIds]);
 
   const run = async (verb: string, act: (onStep: Steps) => Promise<string[]>) => {
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setConfirming(false);
     setDoing(`${verb}…`);
-    const left = await act((at) => setDoing(books.length > 1 ? `${verb} ${at} of ${books.length}…` : `${verb}…`));
-    setDoing('');
-    onFinished(left);
+    let left: string[] | null = null;
+    try {
+      left = await act((at) => setDoing(books.length > 1 ? `${verb} ${at} of ${books.length}…` : `${verb}…`));
+    } finally {
+      busyRef.current = false;
+      setDoing('');
+    }
+    if (left !== null) onFinished(left);
   };
 
   return (
     <>
       {/* Room for the bar, so that it never covers the last row for good. */}
-      <div className="h-28 md:h-20" aria-hidden="true" />
+      <div className="h-32 md:h-24" aria-hidden="true" />
       <div
         role="toolbar"
         aria-label="Selected books"
-        className="batch-bar fixed z-[39] inset-x-3 bottom-[calc(66px+env(safe-area-inset-bottom,0px))] md:left-[calc(204px+2rem)] md:right-8 md:bottom-5 md:max-w-[860px] md:mx-auto flex items-center gap-2 flex-wrap bg-[#1e1d1b] border border-[#f4f1ea]/15 rounded-xl shadow-2xl p-2.5"
+        className="batch-bar fixed z-[39] inset-x-3.5 bottom-[calc(74px+env(safe-area-inset-bottom,0px))] md:left-[calc(204px+2rem)] md:right-8 md:bottom-6 md:max-w-[860px] md:mx-auto flex items-center gap-2 flex-wrap bg-[#1e1d1b]/95 backdrop-blur-md border border-[#f4f1ea]/15 rounded-2xl shadow-2xl p-2"
       >
-        <span aria-live="polite" className="text-[13px] text-[#f4f1ea] font-medium px-1.5 mr-auto">
+        <span aria-live="polite" className="text-[13px] text-[#f4f1ea] font-medium px-2.5 mr-auto">
           {doing || (none ? 'Tap the books you want' : `${books.length} selected`)}
         </span>
         <button
           type="button"
           onClick={onAll}
           disabled={busy || shown === 0}
-          className={`${button} bg-transparent border-transparent text-[#c9c4ba] hover:text-[#f4f1ea]`}
+          className={`${button} bg-transparent hover:bg-[#f4f1ea]/[0.06] border-transparent text-[#c9c4ba] hover:text-[#f4f1ea]`}
         >
           {books.length === shown && !none ? 'Select none' : `Select all ${shown}`}
         </button>
@@ -88,7 +96,7 @@ export const BatchBar: React.FC<BatchBarProps> = ({
             }}
             disabled={none || busy}
             aria-label="Move the selected books to a shelf"
-            className="h-10 flex-1 sm:flex-none sm:w-[130px] min-w-0 bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg px-2 text-[12.5px] text-[#c9c4ba] disabled:opacity-40"
+            className="h-10 flex-1 sm:flex-none sm:w-[136px] min-w-0 bg-[#12110f] border border-[#f4f1ea]/15 focus:border-[#e2729b] focus:outline-none rounded-lg px-2.5 text-[12.5px] text-[#c9c4ba] disabled:opacity-40 transition-colors"
           >
             <option value="">Move to…</option>
             {shelves.map((s) => (
@@ -103,7 +111,7 @@ export const BatchBar: React.FC<BatchBarProps> = ({
             onBlur={() => setConfirming(false)}
             disabled={none || busy}
             title="Remove the selected books and their stored files from Folio"
-            className={`${button} flex-1 sm:flex-none bg-transparent ${
+            className={`${button} flex-1 sm:flex-none bg-transparent hover:bg-[#f4f1ea]/[0.05] ${
               confirming ? 'border-[#f87171] text-[#f87171]' : 'border-[#f4f1ea]/15 text-[#c9c4ba]'
             }`}
           >

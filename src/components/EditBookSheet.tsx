@@ -68,10 +68,10 @@ const sameColour = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 
 const label = 'font-mono-editorial text-[10px] tracking-[0.12em] uppercase text-[#6f6a62]';
 const field =
-  'w-full min-w-0 bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 text-[13px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]';
+  'w-full min-w-0 bg-[#12110f] border border-[#f4f1ea]/15 rounded-xl px-3 py-2 text-[13px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b] transition-colors';
 // The two below also dress <label>s that hold a hidden file or colour input, hence focus-within.
 const chip =
-  'relative inline-flex items-center gap-1 min-h-8 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/10 focus-within:border-[#e2729b] rounded-md px-2.5 font-mono-editorial text-[10.5px] text-[#c9c4ba] cursor-pointer';
+  'relative inline-flex items-center gap-1 min-h-8 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/10 focus-within:border-[#e2729b] rounded-lg px-2.5 font-mono-editorial text-[10.5px] text-[#c9c4ba] cursor-pointer transition-colors';
 const quietLink =
   'relative bg-transparent border-0 border-b border-[#f4f1ea]/20 hover:border-[#f4f1ea] focus-within:border-[#e2729b] p-0 pb-0.5 text-[12.5px] text-[#8f887d] hover:text-[#f4f1ea] no-underline cursor-pointer transition-colors';
 
@@ -251,7 +251,7 @@ export const EditBookSheet: React.FC<EditBookSheetProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-5"
       onMouseDown={(e) => {
         // A press on the dimmed backdrop closes the sheet, unless that would throw work away.
         if (e.target !== e.currentTarget || dirty || trimming || busy) return;
@@ -266,22 +266,23 @@ export const EditBookSheet: React.FC<EditBookSheetProps> = ({
         aria-modal="true"
         aria-labelledby="edit-book-title"
         tabIndex={-1}
-        className="w-full sm:max-w-[540px] max-h-full overflow-y-auto bg-[#171614] border border-[#f4f1ea]/15 rounded-t-2xl sm:rounded-2xl p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:pb-5 shadow-2xl focus:outline-none"
+        className="w-full sm:max-w-[548px] max-h-[92dvh] sm:max-h-[min(90dvh,860px)] flex flex-col overflow-hidden bg-[#171614] border border-[#f4f1ea]/15 rounded-t-[24px] sm:rounded-[24px] shadow-2xl focus:outline-none"
       >
-        <div className="flex items-center justify-between pb-3 mb-4 border-b border-[#f4f1ea]/10">
-          <h3 id="edit-book-title" className="font-serif-editorial italic text-[22px] text-[#f4f1ea] m-0">
+        <div className="shrink-0 flex items-center justify-between gap-3 pl-5 pr-3.5 pt-3.5 pb-3.5 sm:pl-6 sm:pr-4 sm:pt-4 sm:pb-4 border-b border-[#f4f1ea]/10">
+          <h3 id="edit-book-title" className="font-serif-editorial italic text-[22px] leading-tight text-[#f4f1ea] m-0">
             {trimming ? 'Trim the cover' : 'Edit this book'}
           </h3>
           <button
             type="button"
             onClick={trimming ? () => setTrimming(null) : onClose}
             aria-label={trimming ? 'Back to the book' : 'Close'}
-            className="bg-transparent border-0 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer p-1"
+            className="shrink-0 w-9 h-9 grid place-items-center rounded-full bg-[#f4f1ea]/[0.05] hover:bg-[#f4f1ea]/[0.11] border border-[#f4f1ea]/10 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer transition-colors"
           >
-            <X size={18} />
+            <X size={17} />
           </button>
         </div>
 
+        <div className="flex-1 min-h-0 overflow-y-auto px-5 sm:px-6 pt-5 pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] sm:pb-6">
         {trimming ? (
           <CoverTrimmer
             picture={trimming}
@@ -295,24 +296,25 @@ export const EditBookSheet: React.FC<EditBookSheetProps> = ({
           />
         ) : (
           <form onSubmit={handleSave} className="flex flex-col gap-5">
-            <div className="grid grid-cols-1 sm:grid-cols-[150px_minmax(0,1fr)] gap-5 items-start">
-              <div className="flex flex-col items-center gap-1.5">
-                <Book3D
-                  title={draft.title || book.title}
-                  coverUrl={coverSrc}
-                  spineColor={draft.spine_color}
-                  spineDark={draft.spine_dark}
-                  pages={pages}
-                  size="sm"
-                  pose={spineOut ? 'turned' : 'angled'}
-                  onClick={() => setSpineOut((v) => !v)}
-                />
+            <div className="grid grid-cols-1 sm:grid-cols-[150px_minmax(0,1fr)] gap-5 items-center sm:items-start">
+              <div className="flex flex-col items-center justify-center pt-1">
                 <button
                   type="button"
                   onClick={() => setSpineOut((v) => !v)}
-                  className="bg-transparent border-0 cursor-pointer font-mono-editorial text-[10.5px] tracking-[0.09em] uppercase text-[#6f6a62] hover:text-[#c9c4ba] py-1 px-2 transition-colors"
+                  aria-pressed={spineOut}
+                  aria-label={spineOut ? 'Show front cover' : 'Inspect book spine'}
+                  title={spineOut ? 'Click to show front cover' : 'Click to inspect spine'}
+                  className="bg-transparent border-0 p-1 rounded-2xl cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e2729b]/70 focus-visible:ring-offset-2 focus-visible:ring-offset-[#171614]"
                 >
-                  {spineOut ? 'Show front cover ↻' : 'Inspect spine ↻'}
+                  <Book3D
+                    title={draft.title || book.title}
+                    coverUrl={coverSrc}
+                    spineColor={draft.spine_color}
+                    spineDark={draft.spine_dark}
+                    pages={pages}
+                    size="sm"
+                    pose={spineOut ? 'turned' : 'angled'}
+                  />
                 </button>
               </div>
 
@@ -651,7 +653,7 @@ export const EditBookSheet: React.FC<EditBookSheetProps> = ({
                 onBlur={() => setConfirmRemove(false)}
                 disabled={busy}
                 title={hasFile ? 'Remove this book and its stored file from Folio' : 'Remove this book from Folio'}
-                className={`inline-flex items-center gap-1 min-h-10 bg-[#1e1d1b] hover:bg-[#262421] border rounded-lg px-3 font-mono-editorial text-[11px] cursor-pointer ${
+                className={`inline-flex items-center gap-1 min-h-10 bg-[#1e1d1b] hover:bg-[#262421] border rounded-xl px-3.5 font-mono-editorial text-[11px] cursor-pointer transition-colors ${
                   confirmRemove ? 'border-[#f87171] text-[#f87171]' : 'border-[#f4f1ea]/10 text-[#c9c4ba]'
                 }`}
               >
@@ -663,14 +665,14 @@ export const EditBookSheet: React.FC<EditBookSheetProps> = ({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="min-h-10 bg-transparent hover:text-[#f4f1ea] text-[#8f887d] text-[13px] px-3 border-0 cursor-pointer"
+                  className="min-h-10 bg-transparent hover:text-[#f4f1ea] text-[#8f887d] text-[13px] px-3 rounded-xl border-0 cursor-pointer transition-colors"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={busy}
-                  className="min-h-10 bg-[#a8385f] hover:bg-[#be436e] disabled:opacity-60 text-[#f4f1ea] text-[13px] font-medium px-4 rounded-lg border-0 cursor-pointer"
+                  className="min-h-10 bg-[#a8385f] hover:bg-[#be436e] disabled:opacity-60 text-[#f4f1ea] text-[13px] font-medium px-4 rounded-xl border-0 cursor-pointer transition-colors"
                 >
                   {saving ? 'Saving…' : 'Save changes'}
                 </button>
@@ -678,6 +680,7 @@ export const EditBookSheet: React.FC<EditBookSheetProps> = ({
             </div>
           </form>
         )}
+        </div>
       </div>
     </div>
   );

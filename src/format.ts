@@ -1,4 +1,4 @@
-import type { Book } from './types';
+import type { AppSettings, Book, HealthInfo } from './types';
 
 /** What a file picker for a book offers. The server decides by the file's first bytes, not by its name. */
 export const BOOK_FILE_TYPES = '.epub,.pdf,application/epub+zip,application/pdf';
@@ -40,4 +40,17 @@ export function errorText(err: unknown, fallback: string): string {
 export function todayIso(): string {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/** True when Send-to-Kindle is configured via server health (CWA/SMTP) or saved SMTP + Kindle email. */
+export function isKindleConfigured(settings: AppSettings, health?: HealthInfo | null): boolean {
+  return (
+    Boolean(health?.kindleConfigured) ||
+    (Boolean(settings.smtpHost?.trim()) && Boolean(settings.kindleEmail?.trim()))
+  );
+}
+
+/** Full shareable invite link for a Book Club code. */
+export function clubInviteUrl(code: string): string {
+  return `${window.location.origin}${window.location.pathname}#/join/${encodeURIComponent(code)}`;
 }
