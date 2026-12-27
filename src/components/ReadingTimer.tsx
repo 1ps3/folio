@@ -184,10 +184,12 @@ export function useReadingTimer(
 
   useEffect(() => () => window.clearTimeout(noticeTimerRef.current), []);
 
+  const storageSyncedRef = useRef(true);
+
   const commit = useCallback((next: ReadingSessionStore) => {
     if (next === storeRef.current) return;
     storeRef.current = next;
-    saveReadingStore(next);
+    storageSyncedRef.current = saveReadingStore(next);
     setStore(next);
   }, []);
 
@@ -202,13 +204,14 @@ export function useReadingTimer(
   /**
    * Reconciles a completed countdown while deduplicating across tabs:
    * if another tab already settled `active.id` in storage, sync quietly without re-announcing.
+   * When local persistence failed (e.g. QuotaExceededError), never let stale disk state wipe in-memory `active`.
    */
   const reconcileAt = useCallback(
     (current: number) => {
       const local = storeRef.current;
       const { disk, mergedHistory } = readLatestFromStorage(local);
 
-      if (disk && local.active) {
+      if (storageSyncedRef.current && disk && local.active) {
         const settledElsewhere =
           disk.history.some((h) => h.id === local.active!.id) ||
           disk.active?.id !== local.active.id;
@@ -249,18 +252,31 @@ export function useReadingTimer(
   const isRunning = Boolean(active && active.runningSince !== null);
   const isPaused = Boolean(active && active.runningSince === null);
 
-  // Schedule a single precise one-shot timeout for active countdowns instead of polling at 500ms.
+  // Re-arming countdown timer: fires once near `targetMs` and re-arms if wall-clock slewed early.
   useEffect(() => {
     if (!active || active.runningSince === null || active.mode !== 'countdown') return;
-    const now = Date.now();
-    const remaining = getRemainingMs(active, now);
-    if (remaining === null) return;
-    if (remaining <= 0) {
-      reconcileAt(now);
-      return;
-    }
-    const id = window.setTimeout(() => reconcileAt(Date.now()), remaining + 40);
-    return () => window.clearTimeout(id);
+    let timeoutId: number | undefined;
+    let cancelled = false;
+
+    const schedule = () => {
+      if (cancelled) return;
+      const now = Date.now();
+      const remaining = getRemainingMs(active, now);
+      if (remaining === null) return;
+      if (remaining <= 0) {
+        reconcileAt(now);
+        return;
+      }
+      // Cap single timeout delay to 2^31 - 1 ms just in case, and add 40ms slack.
+      const delay = Math.min(remaining + 40, 2_147_483_647);
+      timeoutId = window.setTimeout(schedule, delay);
+    };
+
+    schedule();
+    return () => {
+      cancelled = true;
+      if (timeoutId !== undefined) window.clearTimeout(timeoutId);
+    };
   }, [active, reconcileAt]);
 
   // Reconcile immediately when returning from tab sleep or device lock.
@@ -282,6 +298,7 @@ export function useReadingTimer(
         return;
       }
       if (e.key !== null && e.key !== READING_SESSIONS_STORAGE_KEY) return;
+      storageSyncedRef.current = true;
       const current = Date.now();
       const loaded = e.key === null ? emptyReadingStore() : loadReadingStore();
       const { store: reconciled } = reconcileStore(loaded, current);
@@ -299,7 +316,7 @@ export function useReadingTimer(
     if (!disk) return local;
     return {
       version: 1,
-      active: disk.active,
+      active: storageSyncedRef.current ? disk.active : local.active,
       history: mergedHistory
     };
   };
@@ -744,9 +761,9 @@ export const ReadingTimerPanel: React.FC<ReadingTimerPanelProps> = ({
               <li
                 key={day.dateKey}
                 title={label}
-                aria-label={label}
                 className="flex flex-col items-center gap-1"
               >
+                <span className="sr-only">{label}</span>
                 <div
                   aria-hidden="true"
                   className={`w-full h-11 rounded-[4px] ${chipBg} border ${borderRule} flex items-end overflow-hidden p-[2px]`}
