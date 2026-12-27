@@ -2808,6 +2808,11 @@ describe('Round 1 security and correctness regression guards', () => {
       // B1: Stalled TCP reader is evicted cleanly before unbounded buffering
       const parsed = new URL(baseUrl);
       let serverClosedStalled = false;
+      const incomingSockets = [];
+      const captureServerSocket = (sock) => {
+        incomingSockets.push(sock);
+      };
+      app.server.on('connection', captureServerSocket);
       stalledSocket = net.createConnection({ host: parsed.hostname, port: Number(parsed.port) });
       await new Promise((resolve, reject) => {
         stalledSocket.once('connect', resolve);
@@ -2816,9 +2821,14 @@ describe('Round 1 security and correctness regression guards', () => {
       stalledSocket.write(
         `GET /api/clubs/${club.id}/events HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${alice.token}\r\nAccept: text/event-stream\r\n\r\n`
       );
-      // Read initial response headers + ready event, then pause socket completely to simulate stalled client
+      // Read initial response headers + ready event, then simulate kernel TCP backpressure
+      // deterministically across OSes (Linux loopback autotunes multi-MB kernel buffers).
       await new Promise((resolve) => stalledSocket.once('data', resolve));
+      app.server.off('connection', captureServerSocket);
+      const stalledServerSocket = incomingSockets.find((s) => s.remotePort === stalledSocket.localPort);
+      assert.ok(stalledServerSocket, 'expected server-side socket for stalled SSE client');
       stalledSocket.pause();
+      stalledServerSocket.cork();
       stalledSocket.on('close', () => {
         serverClosedStalled = true;
       });
