@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const text = value => typeof value === 'string' && value.trim().length > 0;
 
-function load(file) {
+function load(file, maxBytes) {
   try {
-    return JSON.parse(readFileSync(join(root, 'spec', file), 'utf8'));
+    const path = join(root, 'spec', file);
+    if (maxBytes) assert(statSync(path).size <= maxBytes, `File exceeds ${maxBytes} bytes`);
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(path)));
   } catch (error) {
     throw new Error(`${file}: ${error.message}`);
   }
@@ -36,6 +38,63 @@ function checkCovers() {
     assert.equal(cover.sha256, createHash('sha256').update(bytes).digest('hex'), `${cover.filename}: SHA-256 drift`);
   }
   return ids;
+}
+
+// Interpret only the field constraints used by the shelf schema. Keep the standalone
+// verifier offline and use the schema itself as the source of bounds and enums.
+function checkShelfField(value, rule, defs, path) {
+  if (rule.$ref) rule = defs[rule.$ref.slice('#/$defs/'.length)];
+  const type = value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
+  const types = [rule.type].flat();
+  assert(types.includes(type) || (types.includes('integer') && Number.isInteger(value)),
+    `${path}: expected ${types.join(' or ')}`);
+  if (rule.const !== undefined) assert(value === rule.const, `${path}: expected ${rule.const}`);
+  if (rule.enum) assert(rule.enum.includes(value), `${path}: unknown value`);
+
+  if (type === 'object') {
+    assert.equal(rule.additionalProperties, false, `${path}: expected closed schema`);
+    for (const key of rule.required) assert(Object.hasOwn(value, key), `${path}.${key}: missing field`);
+    for (const [key, field] of Object.entries(value)) {
+      assert(Object.hasOwn(rule.properties, key), `${path}.${key}: unexpected field`);
+      checkShelfField(field, rule.properties[key], defs, `${path}.${key}`);
+    }
+  } else if (type === 'array') {
+    assert(value.length <= rule.maxItems, `${path}: maximum ${rule.maxItems} items`);
+    value.forEach((item, i) => checkShelfField(item, rule.items, defs, `${path}[${i}]`));
+  } else if (type === 'number') {
+    assert(Number.isFinite(value) && value >= rule.minimum && value <= rule.maximum,
+      `${path}: expected ${rule.minimum}..${rule.maximum}`);
+  } else if (type === 'string') {
+    const length = [...value].length;
+    assert(length >= (rule.minLength ?? 0) && length <= (rule.maxLength ?? Infinity), `${path}: invalid length`);
+    if (rule.pattern) assert(new RegExp(rule.pattern, 'u').test(value), `${path}: invalid format`);
+  }
+}
+
+function checkShelf(covers) {
+  const schema = load('shelf/folio-shelf-v1.schema.json');
+  const shelf = load('shelf/example-shelf.folio-shelf.json', 5 * 1024 * 1024);
+  assert.equal(schema.properties.schema.const, 'folio.shelf.v1');
+  checkShelfField(shelf, schema, schema.$defs, 'shelf');
+  if (shelf.design.stickers.length) uniqueIds(shelf.design.stickers, 'sticker');
+
+  // cover_url is the only anyOf. Keep its bundled alternatives in sync with the
+  // verified inventory, then screen remote references without resolving or fetching.
+  const [local, remote] = schema.$defs.slot.properties.cover_url.anyOf;
+  const paths = [...covers].map(id => `/covers/${id}.jpg`);
+  assert.deepEqual(local.enum.toSorted(), ['', ...paths].sort(), 'Shelf cover manifest drift');
+  const https = new RegExp(remote.pattern, 'u');
+  for (const [i, { cover_url }] of shelf.slots.entries()) {
+    if (local.enum.includes(cover_url)) continue;
+    const error = `shelf.slots[${i}].cover_url: unknown or unsafe cover`;
+    const url = URL.parse(cover_url);
+    assert(https.test(cover_url) && url && url.protocol === 'https:' && !url.username && !url.password && !url.port, error);
+    assert(!/(^|\.)(localhost|local|internal|lan|home|home\.arpa|localdomain)$/i.test(url.hostname), error);
+    assert(!/(?:^|\/)(?:\.|%2e){1,2}(?:\/|[?#]|$)|%2f|%5c/i.test(cover_url), error);
+    for (const key of url.searchParams.keys()) {
+      assert(!/(token|password|secret|signature|credential|api[_-]?key|^key$|^sig$|^auth$)/i.test(key), error);
+    }
+  }
 }
 
 function checkReading({ id, reading_status, reading_progress }) {
@@ -186,10 +245,11 @@ function checkMatrix() {
 
 try {
   const covers = checkCovers();
+  checkShelf(covers);
   const count = checkFixtures(covers);
   checkClubs();
   checkMatrix();
-  console.log(`Verified ${covers.size} covers, demo library, ${count} reading scenarios, polls, SSE and parity matrix.`);
+  console.log(`Verified ${covers.size} covers, folio.shelf.v1, demo library, ${count} reading scenarios, polls, SSE and parity matrix.`);
 } catch (error) {
   console.error(`Spec verification failed: ${error.message}`);
   process.exitCode = 1;

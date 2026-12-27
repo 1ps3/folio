@@ -20,6 +20,7 @@ test('the verifier checks the 12 bundled covers and contracts from any working d
   const result = run(join(root, 'spec/tools/verify-spec.mjs'));
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /12 covers/);
+  assert.match(result.stdout, /folio\.shelf\.v1/);
 });
 
 function verifierSandbox(t) {
@@ -27,8 +28,8 @@ function verifierSandbox(t) {
   for (const path of ['spec', 'public/covers']) cpSync(join(root, path), join(dir, path), { recursive: true });
   const verify = pattern => {
     const result = run(join(dir, 'spec/tools/verify-spec.mjs'));
-    assert.equal(result.status, 1);
-    assert.match(result.stderr, pattern);
+    assert.equal(result.status, pattern ? 1 : 0, result.stderr);
+    if (pattern) assert.match(result.stderr, pattern);
   };
   return { dir, verify };
 }
@@ -49,6 +50,123 @@ test('the verifier rejects same-size cover drift, truncation and invalid fixture
   demo.books[0].cover_id = 'missing';
   writeFileSync(join(dir, 'spec/fixtures/demo-library.json'), JSON.stringify(demo));
   verify(/invalid cover/);
+});
+
+const shelfFile = 'shelf/example-shelf.folio-shelf.json';
+
+function shelfSandbox(t) {
+  const { dir, verify } = verifierSandbox(t);
+  return (edit, error) => {
+    const shelf = fixture(shelfFile);
+    edit(shelf);
+    writeFileSync(join(dir, 'spec', shelfFile), JSON.stringify(shelf));
+    verify(error);
+  };
+}
+
+test('the portable shelf demonstrates both displays, bundled and missing art, and private notes off', () => {
+  const { schema, design, slots } = fixture(shelfFile);
+  assert.equal(schema, 'folio.shelf.v1');
+  assert.deepEqual(new Set(design.stickers.map(s => s.target)), new Set(['wall', 'fascia']));
+  assert.deepEqual(new Set(slots.map(s => s.display)), new Set(['spine', 'face']));
+  assert(slots.some(s => s.cover_url === '/covers/dracula.jpg' && s.display === 'face'));
+  assert(slots.some(s => s.cover_url === ''));
+  assert(slots.every(s => (s.marginalia ?? '') === ''));
+  const { $defs } = fixture('shelf/folio-shelf-v1.schema.json');
+  const defaults = Object.entries($defs.design.properties).filter(([, p]) => 'default' in p);
+  assert.deepEqual(Object.fromEntries(defaults.map(([key, p]) => [key, p.default])), {
+    finish: 'obsidian', lighting: 'gallery', light_intensity: 0.65, density: 'standard',
+    decor: true, leaning: true, stickers: []
+  });
+  assert.equal($defs.slot.properties.marginalia.default, '');
+});
+
+test('shelves allow empty themes, inherited tints and inclusive limits in Unicode code points', t => {
+  const check = shelfSandbox(t);
+  check(s => {
+    s.slots = [];
+    s.room = '';
+    s.design.stickers = [];
+    s.design.engraving = null;
+    s.design.shelf_color = null;
+    s.design.light_color = null;
+    delete s.design.wall_color;
+  });
+  check(s => {
+    s.design.engraving.text = '🌙'.repeat(80);
+    s.design.stickers = Array.from({ length: 40 }, (_, i) => ({
+      id: String(i), kind: 'badge', label: '🌹'.repeat(24), x: 0, y: 1, rotation_deg: -30, scale: 1.6, target: 'wall'
+    }));
+    const slot = s.slots[0];
+    delete slot.marginalia;
+    s.slots = Array(2000).fill(slot);
+    s.slots[0] = { ...slot, pages: 1, lean_deg: -3.5, cover_url: 'https://covers.openlibrary.org/b/id/1-L.jpg' };
+    s.slots[1999] = { ...slot, pages: 20000, lean_deg: 3.5, marginalia: 'a'.repeat(4000) };
+  });
+});
+
+test('the verifier caps shelf files at 5 MiB of UTF-8 before parsing', t => {
+  const { dir, verify } = verifierSandbox(t);
+  const file = join(dir, 'spec', shelfFile);
+  const bytes = Buffer.alloc(5 * 1024 * 1024, ' ');
+  bytes.write(JSON.stringify({ ...fixture(shelfFile), name: '🌙' }));
+  writeFileSync(file, bytes);
+  verify();
+  writeFileSync(file, Buffer.concat([bytes, Buffer.from(' ')]));
+  verify(/exceeds 5242880 bytes/);
+  writeFileSync(file, Buffer.from([0xff]));
+  verify(/utf-8/i);
+});
+
+test('the verifier rejects invalid shelf designs, engravings and sticker geometry', t => {
+  const check = shelfSandbox(t);
+  check(s => { s.schema = 'folio.shelf.v2'; }, /expected folio\.shelf\.v1/);
+  check(s => { s.name = ''; }, /name: invalid length/);
+  check(s => { s.design.light_color = '#fff'; }, /light_color: invalid format/);
+  check(s => { s.design.light_intensity = 1.1; }, /light_intensity: expected/);
+  check(s => { s.design.engraving.text = 'a'.repeat(81); }, /engraving\.text: invalid length/);
+  check(s => { s.design.engraving.style = 'paint'; }, /engraving\.style: unknown/);
+  check(s => { s.design.stickers = Array(41).fill(s.design.stickers[0]); }, /stickers: maximum 40/);
+  check(s => { s.design.stickers[1].id = s.design.stickers[0].id; }, /duplicate sticker ID/);
+  for (const [key, value] of Object.entries({ x: -0.01, y: 1.01, scale: 0.5, rotation_deg: 31, label: 'a'.repeat(25) })) {
+    check(s => { s.design.stickers[1][key] = value; }, new RegExp(`stickers\\[1\\]\\.${key}:`));
+  }
+});
+
+test('the verifier rejects excess slots, private fields, invalid colours and out-of-range book data', t => {
+  const check = shelfSandbox(t);
+  check(s => { s.slots = Array(2001).fill(s.slots[0]); }, /slots: maximum 2000/);
+  check(s => { s.slots[0].borrower = 'private'; }, /borrower: unexpected field/);
+  check(s => { delete s.slots[0].display; }, /display: missing field/);
+  const invalid = {
+    title: ' ', author: 'a'.repeat(201), isbn: '0'.repeat(21), pages: 20001, spine_color: '#11223344',
+    spine_dark: '#xy1234', lean_deg: -3.51, display: 'stack', marginalia: 'a'.repeat(4001)
+  };
+  for (const [key, value] of Object.entries(invalid)) {
+    check(s => { s.slots[0][key] = value; }, new RegExp(`slots\\[0\\]\\.${key}:`));
+  }
+  check(s => { s.slots[0].pages = 1.5; }, /pages: expected integer/);
+});
+
+test('the verifier rejects drift in the shelf schema even for a cover absent from the example', t => {
+  const { dir, verify } = verifierSandbox(t);
+  const file = 'shelf/folio-shelf-v1.schema.json';
+  const schema = fixture(file);
+  schema.$defs.slot.properties.cover_url.anyOf[0].enum.push('/covers/unlisted.jpg');
+  writeFileSync(join(dir, 'spec', file), JSON.stringify(schema));
+  verify(/Shelf cover manifest drift/);
+});
+
+test('the verifier rejects non-manifest paths and unsafe remote artwork without making requests', t => {
+  const check = shelfSandbox(t);
+  for (const url of [
+    '/covers/missing.jpg', '/data/covers/private.jpg', 'http://example.org/a.jpg', 'https://user:pass@example.org/a.jpg',
+    'https://localhost/a.jpg', 'https://host.internal/a.jpg', 'https://127.0.0.1/a.jpg', 'https://[::1]/a.jpg',
+    'https://-host.example.org/a.jpg', 'https://example.org/a\u0000.jpg',
+    'https://example.org/%2e%2e/a.jpg', 'https://example.org/a.jpg?token=private', 'https://example.org/' + 'a'.repeat(2000)
+  ]) {
+    check(s => { s.slots[0].cover_url = url; }, /cover_url: (unknown or unsafe cover|invalid length)/);
+  }
 });
 
 test('reading actions respect availability first, then progress and finished status', () => {

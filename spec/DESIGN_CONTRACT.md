@@ -60,6 +60,52 @@ Use [demo-library.json](fixtures/demo-library.json) in its listed order. Keep Dr
 Show the binding, spine, page block, directional highlights and a grounded shadow in 3D views.
 Keep covers legible at shelf scale. Reduced motion retains depth without tilt or animated turns.
 
+### Folio Archival Gallery & Shelf Studio
+
+Let the library wall run full bleed, with unboxed architectural ledges and one page scroll.
+Keep the header and controls on their usual inset. Start with Obsidian Gallery and offer Smoked Walnut,
+Atelier Oak and Archival Slate. Shelf Studio can tint the fascia, back wall and light independently.
+Offer gallery, candlelight, daylight, LED strip, fairy lights and off, with adjustable intensity.
+Omitted or null tints restore preset colours. Keep density, decor and leaning independent.
+
+Engrave the fascia with carved lettering, brass foil or a plaque. Offer italic, mono or serif type
+and left, centre or right alignment. Position each sticker by its centre on the wall or fascia.
+Normalise both axes to `0..1` from the target's top left to bottom right so placement survives resizing.
+Give each sticker an ID unique within its shelf. Render engraving and badge text as plain text.
+
+Build 3D hardcovers with a recessed hinge, cream page edges and soft contact shadows.
+Use the full dustjacket when available and matte linen with the title and author when art is missing.
+Reserve the full jacket width for Face-Out (`display: "face"`) and keep it visible at rest.
+Spine-out books use automatic lean for `lean_deg: null`. Keep custom binding colours across devices.
+Use these eight buckram swatches for new bindings.
+
+| Cloth | Base / shade | Cloth | Base / shade |
+| --- | --- | --- | --- |
+| Oxblood | `#693c42` / `#40252a` | Petrol | `#365354` / `#213334` |
+| Rosewood | `#744451` / `#452831` | Moss | `#485544` / `#2b3429` |
+| Aubergine | `#534152` / `#322733` | Tobacco | `#665343` / `#3e3229` |
+| Midnight | `#354858` / `#202c37` | Graphite | `#474746` / `#2b2b2a` |
+
+#### Portable shelves
+
+One [`.folio-shelf.json` file](shelf/example-shelf.folio-shelf.json) represents one physical shelf in slot order.
+Validate UTF-8 JSON against the [`folio.shelf.v1` schema](shelf/folio-shelf-v1.schema.json) before changing anything.
+Limit files to 5 MiB, shelves to 2,000 slots, stickers to 40 and engravings to 80 Unicode code points.
+Write required design fields even at their defaults. Colours use exactly `#RRGGBB` with case-insensitive hex digits.
+Exclude credentials, private paths, borrower details, account IDs and book files. Marginalia defaults to
+`""` and requires explicit export consent.
+
+Use `""` for missing or private artwork, an exact manifest `/covers/<filename>` or a public HTTPS cover URL
+of at most 2,000 characters. Never fetch during validation. Reject userinfo, secrets, traversal, IP literals
+and local hosts. For [SSRF protection](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html),
+fetch only from approved providers on port 443, verify all resolved addresses are public and connect only to
+a verified address. Disable redirects and never forward cookies or library credentials.
+
+Preview the design, book count, duplicates and unavailable art before confirmation. `theme_only` applies
+just the design to the chosen shelf, preserving its name, room and books. `new_shelf` creates a separate
+shelf and ordered copies with fresh IDs. Never move or replace existing books. Cancellation or failure leaves
+the library unchanged.
+
 ### Clubs and wire API
 
 [clubs-poll-contract.json](api/clubs-poll-contract.json) defines the canonical REST bodies and SSE events.

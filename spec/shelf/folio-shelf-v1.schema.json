@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Folio Archival Gallery & Shelf Studio",
+  "description": "One physical shelf in a UTF-8 .folio-shelf.json file of at most 5 MiB. See DESIGN_CONTRACT.md for privacy, cover safety and import rules.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "name", "room", "design", "slots"],
+  "properties": {
+    "schema": { "type": "string", "const": "folio.shelf.v1" },
+    "name": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "\\S" },
+    "room": { "type": "string", "maxLength": 80 },
+    "design": { "$ref": "#/$defs/design" },
+    "slots": {
+      "description": "Physical book order, including repeated titles. An empty shelf can share a theme.",
+      "type": "array",
+      "maxItems": 2000,
+      "items": { "$ref": "#/$defs/slot" }
+    }
+  },
+  "$defs": {
+    "color": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+    "tint": {
+      "description": "Omit or use null to inherit the finish or lighting preset.",
+      "type": ["string", "null"],
+      "pattern": "^#[0-9A-Fa-f]{6}$",
+      "default": null
+    },
+    "design": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["finish", "lighting", "light_intensity", "density", "decor", "leaning", "engraving", "stickers"],
+      "properties": {
+        "finish": { "type": "string", "enum": ["obsidian", "walnut", "oak", "slate"], "default": "obsidian" },
+        "shelf_color": { "$ref": "#/$defs/tint" },
+        "wall_color": { "$ref": "#/$defs/tint" },
+        "lighting": {
+          "type": "string",
+          "enum": ["gallery", "candlelight", "daylight", "led_strip", "fairy_lights", "off"],
+          "default": "gallery"
+        },
+        "light_color": { "$ref": "#/$defs/tint" },
+        "light_intensity": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.65 },
+        "density": { "type": "string", "enum": ["compact", "standard", "airy"], "default": "standard" },
+        "decor": { "type": "boolean", "default": true },
+        "leaning": { "type": "boolean", "default": true },
+        "engraving": { "$ref": "#/$defs/engraving" },
+        "stickers": { "type": "array", "maxItems": 40, "items": { "$ref": "#/$defs/sticker" }, "default": [] }
+      }
+    },
+    "engraving": {
+      "type": ["object", "null"],
+      "default": null,
+      "additionalProperties": false,
+      "required": ["text", "style", "font", "align"],
+      "properties": {
+        "text": { "type": "string", "maxLength": 80 },
+        "style": { "type": "string", "enum": ["carved", "brass_foil", "plaque"] },
+        "font": { "type": "string", "enum": ["italic", "mono", "serif"] },
+        "align": { "type": "string", "enum": ["left", "center", "right"] }
+      }
+    },
+    "sticker": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "x", "y", "rotation_deg", "scale", "target"],
+      "properties": {
+        "id": { "type": "string", "pattern": "\\S", "description": "Unique within this shelf." },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "wax_seal", "crescent_moon", "botanical_sprig", "star_cluster", "coffee_cup", "reading_glasses",
+            "brass_candle", "black_cat", "ex_libris", "rosewood_heart", "badge"
+          ]
+        },
+        "label": { "type": "string", "maxLength": 24, "description": "Plain badge text or emoji." },
+        "x": { "type": "number", "minimum": 0, "maximum": 1 },
+        "y": { "type": "number", "minimum": 0, "maximum": 1 },
+        "rotation_deg": { "type": "number", "minimum": -30, "maximum": 30 },
+        "scale": { "type": "number", "minimum": 0.6, "maximum": 1.6 },
+        "target": { "type": "string", "enum": ["wall", "fascia"] }
+      }
+    },
+    "slot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "author", "isbn", "pages", "cover_url", "spine_color", "spine_dark", "lean_deg", "display"],
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 300, "pattern": "\\S" },
+        "author": { "type": "string", "maxLength": 200 },
+        "isbn": { "type": "string", "maxLength": 20 },
+        "pages": { "type": "integer", "minimum": 1, "maximum": 20000 },
+        "cover_url": {
+          "description": "Empty, a bundled manifest path or public HTTPS artwork. Apply the cover policy in DESIGN_CONTRACT.md before any request.",
+          "type": "string",
+          "maxLength": 2000,
+          "anyOf": [
+            {
+              "enum": [
+                "", "/covers/dalloway.jpg", "/covers/doriangray.jpg", "/covers/dracula.jpg", "/covers/frankenstein.jpg",
+                "/covers/gatsby.jpg", "/covers/janeeyre.jpg", "/covers/mobydick.jpg", "/covers/montecristo.jpg",
+                "/covers/pride.jpg", "/covers/treasure.jpg", "/covers/warworlds.jpg", "/covers/wuthering.jpg"
+              ]
+            },
+            { "pattern": "^https://(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z]{2,63}(?::443)?(?:[/?][^\\s\\u0000-\\u001f\\u007f\\\\#]*)?$" }
+          ]
+        },
+        "spine_color": { "$ref": "#/$defs/color" },
+        "spine_dark": { "$ref": "#/$defs/color" },
+        "lean_deg": { "type": ["number", "null"], "minimum": -3.5, "maximum": 3.5, "description": "Null selects automatic lean." },
+        "display": { "type": "string", "enum": ["spine", "face"] },
+        "marginalia": { "type": "string", "maxLength": 4000, "default": "", "description": "Export notes only with explicit opt-in." }
+      }
+    }
+  }
+}
