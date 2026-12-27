@@ -1,0 +1,12 @@
+{
+  "books": [
+    { "id": "bk-montecristo", "title": "The Count of Monte Cristo", "author": "Alexandre Dumas", "cover_id": "montecristo", "reading_status": "reading", "reading_progress": 64 },
+    { "id": "bk-gatsby", "title": "The Great Gatsby", "author": "F. Scott Fitzgerald", "cover_id": "gatsby", "reading_status": "finished", "reading_progress": 100 },
+    { "id": "bk-dracula", "title": "Dracula", "author": "Bram Stoker", "cover_id": "dracula", "reading_status": "reading", "reading_progress": 82 },
+    { "id": "bk-dalloway", "title": "Mrs. Dalloway", "author": "Virginia Woolf", "cover_id": "dalloway", "reading_status": "unread", "reading_progress": 12 },
+    { "id": "bk-mobydick", "title": "Moby Dick", "author": "Herman Melville", "cover_id": "mobydick", "reading_status": "unread", "reading_progress": 38 },
+    { "id": "bk-doriangray", "title": "The Picture of Dorian Gray", "author": "Oscar Wilde", "cover_id": "doriangray", "reading_status": "finished", "reading_progress": 100 },
+    { "id": "bk-pride", "title": "Pride and Prejudice", "author": "Jane Austen", "cover_id": "pride", "reading_status": "unread", "reading_progress": 0 },
+    { "id": "bk-wuthering", "title": "Wuthering Heights", "author": "Emily Brontë", "cover_id": "wuthering", "reading_status": "unread", "reading_progress": 0 }
+  ]
+}

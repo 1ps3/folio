@@ -1,0 +1,153 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { Script } from 'node:vm';
+
+const root = join(import.meta.dirname, '..');
+const fixture = file => JSON.parse(readFileSync(join(root, 'spec', file), 'utf8'));
+const run = (file, ...args) => spawnSync(process.execPath, [file, ...args], { encoding: 'utf8', cwd: tmpdir() });
+
+function temp(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'folio-spec-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
+  return dir;
+}
+
+test('the verifier checks the 12 bundled covers and contracts from any working directory', () => {
+  const result = run(join(root, 'spec/tools/verify-spec.mjs'));
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /12 covers/);
+});
+
+test('the verifier rejects same-size cover drift, truncation and invalid fixture references', t => {
+  const dir = temp(t);
+  for (const path of ['spec', 'public/covers']) cpSync(join(root, path), join(dir, path), { recursive: true });
+  const verify = pattern => {
+    const result = run(join(dir, 'spec/tools/verify-spec.mjs'));
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, pattern);
+  };
+  const file = join(dir, 'public/covers/dracula.jpg');
+  const original = readFileSync(file);
+  const edited = Buffer.from(original);
+  edited[0] ^= 1;
+  writeFileSync(file, edited);
+  verify(/dracula.jpg: SHA-256/);
+  writeFileSync(file, original.subarray(1));
+  verify(/dracula.jpg: byte size/);
+  writeFileSync(file, original);
+
+  const demo = fixture('fixtures/demo-library.json');
+  demo.books[0].cover_id = 'missing';
+  writeFileSync(join(dir, 'spec/fixtures/demo-library.json'), JSON.stringify(demo));
+  verify(/invalid cover/);
+});
+
+test('reading actions respect availability first, then progress and finished status', () => {
+  const { scenarios } = fixture('fixtures/reading-states.json');
+  const byId = Object.fromEntries(scenarios.map(s => [s.id, s.expected]));
+  assert.equal(byId['reading.unavailable.inProgress'], 'find');
+  assert.equal(byId['reading.readable.inProgress'], 'continue');
+  assert.equal(byId['reading.readable.notStarted'], 'read');
+  assert.equal(byId['reading.finished'], 'read');
+  for (const row of scenarios) {
+    let action = 'read';
+    if (!row.readable) action = 'find';
+    else if (row.reading_status !== 'finished' && row.reading_progress > 0) action = 'continue';
+    assert.equal(row.expected, action, row.id);
+  }
+});
+
+test('DELETE clears only my vote, is safe to repeat and shares the closed-poll conflict with POST', () => {
+  const { vote, viewer_id } = fixture('api/clubs-poll-contract.json');
+  assert.equal(vote.path, '/api/clubs/:id/polls/:pollId/vote');
+  assert.equal(vote.DELETE.idempotent, true);
+  assert.equal(vote.POST.idempotent, false);
+  assert.deepEqual(vote.POST.responses[409], vote.DELETE.responses[409]);
+  const voted = vote.POST.responses[200];
+  const cleared = vote.DELETE.responses[200];
+  const unvote = poll => ({
+    ...poll,
+    my_vote_option_id: null,
+    options: poll.options.map(option => {
+      const voter_ids = option.voter_ids.filter(id => id !== viewer_id);
+      return { ...option, voter_ids, vote_count: voter_ids.length, voted_by_me: false };
+    })
+  });
+  assert.deepEqual(unvote(voted), cleared);
+  assert.deepEqual(unvote(cleared), cleared);
+  const toggle = vote.POST.cases.find(c => c.before === voted.my_vote_option_id && c.body.option_id === c.before);
+  assert.equal(toggle?.after, null);
+  assert.equal(vote.POST.cases.find(c => c.body.option_id === null)?.after, null);
+});
+
+test('SSE names match the JSON envelope and keep spoilers out of notifications', () => {
+  const { vote, sse } = fixture('api/clubs-poll-contract.json');
+  const names = ['poll_updated', 'message_created', 'thread_created', 'pick_updated', 'member_updated', 'copy_updated', 'club_updated'];
+  assert.deepEqual(sse.events.map(e => e.event).sort(), names.sort());
+  for (const { event, data } of sse.events) {
+    assert.equal(data.type, event);
+    assert.equal(data.club_id, vote.POST.responses[200].club_id);
+    for (const key of ['body', 'quote_text', 'quote_chapter']) assert(!Object.hasOwn(data, key));
+  }
+});
+
+function board(dir, ...args) {
+  const output = join(dir, 'out', 'review.html');
+  const result = run(join(root, 'spec/tools/contact-sheet.mjs'), '--input', dir, '--output', output, ...args);
+  assert.equal(result.status, 0, result.stderr);
+  return readFileSync(output, 'utf8');
+}
+
+test('the offline board escapes labels, embeds images and flags missing and stale platforms', t => {
+  const dir = temp(t);
+  mkdirSync(join(dir, 'web'));
+  const image = readFileSync(join(root, 'public/covers/dracula.jpg'));
+  writeFileSync(join(dir, 'web/read.jpg'), image);
+  writeFileSync(join(dir, 'web/metadata.json'), JSON.stringify({ commit: 'abc123', spec: 1 }));
+  writeFileSync(join(dir, 'scenarios.json'), JSON.stringify({
+    commit: 'def456', spec: 2, scenarios: [{ id: 'read', title: 'Read <script> & zoom' }, 'missing']
+  }));
+  const html = board(dir);
+  assert.match(html, /^<!doctype html>[\s\S]*<\/html>\s*$/);
+  assert.equal(html.match(/<th scope="col">/g).length, 4);
+  assert.equal(html.match(/<td>/g).length, 8);
+  assert.match(html, /Web[\s\S]*macOS[\s\S]*iOS[\s\S]*Android/);
+  assert.match(html, /Read &lt;script&gt; &amp; zoom/);
+  assert.match(html, /Commit def456 · Spec 2/);
+  assert.match(html, /abc123 · spec 1/);
+  assert.match(html, /badge stale">Stale/);
+  assert.match(html, /badge missing">Missing/);
+  assert(html.includes('data:image/jpeg;base64,' + image.toString('base64')));
+  assert.doesNotMatch(html, /(?:src|href)="(?:https?:|file:|\/)/);
+  assert.match(html, /<dialog aria-labelledby="caption">/);
+  assert.match(html, /id="filter"/);
+  new Script(html.match(/<script>([\s\S]*?)<\/script>/)[1]);
+});
+
+test('discovery and the review filter distinguish matching and changed captures without updating baselines', t => {
+  const dir = temp(t);
+  const current = join(root, 'public/covers/dracula.jpg');
+  for (const platform of ['web', 'macos', 'ios', 'android']) {
+    mkdirSync(join(dir, platform));
+    for (const name of ['first.jpg', 'second.jpg']) cpSync(current, join(dir, platform, name));
+  }
+  const baseline = join(dir, 'baseline/web');
+  mkdirSync(baseline, { recursive: true });
+  cpSync(current, join(baseline, 'first.jpg'));
+  const previous = readFileSync(join(root, 'public/covers/gatsby.jpg'));
+  writeFileSync(join(baseline, 'second.jpg'), previous);
+  const html = board(dir);
+  assert.deepEqual([...html.matchAll(/<tbody data-review="(\w+)">/g)].map(m => m[1]), ['false', 'true']);
+  assert.equal(html.match(/badge changed">Changed/g).length, 1);
+  assert.deepEqual(readFileSync(join(baseline, 'second.jpg')), previous);
+});
+
+test('an explicit scenario list retains rows even with no platform folders', t => {
+  const html = board(temp(t), '--scenarios', join(root, 'spec/fixtures/reading-states.json'));
+  assert.match(html, /reading.unavailable.inProgress/);
+  assert.equal(html.match(/Missing capture/g).length, 4 * fixture('fixtures/reading-states.json').scenarios.length);
+});

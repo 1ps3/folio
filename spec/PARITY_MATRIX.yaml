@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "platforms": ["web", "macos", "ios", "android", "hub"],
+  "rules": {
+    "reading.primary-action": {
+      "check": "Run fixtures/reading-states.json on every reading entry point. Assert label and destination.",
+      "web": "Pill and detail agree", "macos": "Toolbar and detail agree",
+      "ios": "Shelf and detail agree", "android": "Shelf and detail agree", "hub": null
+    },
+    "clubs.poll.unvote": {
+      "check": "Select the current vote. Clear it once, retain other votes, then reject changes after close.",
+      "web": "Click or Enter", "macos": "Click or Return",
+      "ios": "Tap", "android": "Tap", "hub": "Replay api/clubs-poll-contract.json including DELETE twice and closed 409"
+    },
+    "page.header-rhythm": {
+      "check": "Switch Shelves to Dig Next at fixed width. Leading edge and title baseline stay put.",
+      "web": "FolioPageHeader", "macos": "FolioPageHeader below toolbar",
+      "ios": "FolioPageHeader below safe area", "android": "FolioPageHeader below app bar", "hub": null
+    },
+    "controls.dropdowns": {
+      "check": "Open the last field in a sheet, select a value, reopen and dismiss without losing the sheet.",
+      "web": "Portaled FolioSelect, Escape", "macos": "Picker, Escape",
+      "ios": "Menu or Picker, tap outside", "android": "M3 dropdown, Back", "hub": null
+    },
+    "sheets.actions": {
+      "check": "Cancel leaves data untouched. Confirm once with the keyboard visible and check a single save.",
+      "web": "ARIA dialog, Escape", "macos": "36pt FolioSheetActions, ⌘↩ and Esc",
+      "ios": "Native confirmation and cancellation", "android": "ModalBottomSheet, predictive back", "hub": null
+    },
+    "auth.provider-parity": {
+      "check": "Compare enabled sign-in providers for equal width, prominence and accessible names.",
+      "web": "Keyboard reachable", "macos": "Full-width Sign in with Apple",
+      "ios": "Full-width Sign in with Apple", "android": "Native provider buttons", "hub": "Only advertise configured providers"
+    },
+    "books.3d-and-covers": {
+      "check": "Verify all 12 manifest hashes. Inspect Dracula face-on and spine-out with reduced motion.",
+      "web": "CSS depth", "macos": "Native depth and shadow",
+      "ios": "Native depth and shadow", "android": "Compose depth and shadow", "hub": null
+    }
+  }
+}

@@ -1,0 +1,65 @@
+{
+  "viewer_id": "member-ada",
+  "poll_status": ["open", "closed"],
+  "vote": {
+    "path": "/api/clubs/:id/polls/:pollId/vote",
+    "DELETE": {
+      "idempotent": true,
+      "responses": {
+        "200": {
+          "id": "poll-1",
+          "club_id": "club-1",
+          "title": "Our next classic",
+          "status": "open",
+          "is_closed": false,
+          "my_vote_option_id": null,
+          "created_at": "2026-01-01T00:00:00Z",
+          "closes_at": null,
+          "options": [
+            { "id": "opt-1", "title": "Dracula", "author": "Bram Stoker", "cover_url": "/covers/dracula.jpg", "vote_count": 1, "voter_ids": ["member-lin"], "voted_by_me": false },
+            { "id": "opt-2", "title": "The Picture of Dorian Gray", "author": "Oscar Wilde", "cover_url": "/covers/doriangray.jpg", "vote_count": 0, "voter_ids": [], "voted_by_me": false }
+          ]
+        },
+        "409": { "error": "This poll is no longer open for voting." }
+      }
+    },
+    "POST": {
+      "idempotent": false,
+      "cases": [
+        { "before": null, "body": { "option_id": "opt-1" }, "after": "opt-1" },
+        { "before": "opt-2", "body": { "option_id": "opt-1" }, "after": "opt-1" },
+        { "before": "opt-1", "body": { "option_id": "opt-1" }, "after": null },
+        { "before": "opt-1", "body": { "option_id": null }, "after": null }
+      ],
+      "responses": {
+        "200": {
+          "id": "poll-1",
+          "club_id": "club-1",
+          "title": "Our next classic",
+          "status": "open",
+          "is_closed": false,
+          "my_vote_option_id": "opt-1",
+          "created_at": "2026-01-01T00:00:00Z",
+          "closes_at": null,
+          "options": [
+            { "id": "opt-1", "title": "Dracula", "author": "Bram Stoker", "cover_url": "/covers/dracula.jpg", "vote_count": 2, "voter_ids": ["member-lin", "member-ada"], "voted_by_me": true },
+            { "id": "opt-2", "title": "The Picture of Dorian Gray", "author": "Oscar Wilde", "cover_url": "/covers/doriangray.jpg", "vote_count": 0, "voter_ids": [], "voted_by_me": false }
+          ]
+        },
+        "409": { "error": "This poll is no longer open for voting." }
+      }
+    }
+  },
+  "sse": {
+    "path": "/api/clubs/:id/events",
+    "events": [
+      { "event": "poll_updated", "data": { "type": "poll_updated", "club_id": "club-1", "poll_id": "poll-1" } },
+      { "event": "message_created", "data": { "type": "message_created", "club_id": "club-1", "thread_id": "thread-1", "message_id": "msg-1" } },
+      { "event": "thread_created", "data": { "type": "thread_created", "club_id": "club-1", "thread_id": "thread-1" } },
+      { "event": "pick_updated", "data": { "type": "pick_updated", "club_id": "club-1", "pick_id": "pick-1" } },
+      { "event": "member_updated", "data": { "type": "member_updated", "club_id": "club-1", "member_id": "member-ada" } },
+      { "event": "copy_updated", "data": { "type": "copy_updated", "club_id": "club-1", "copy_id": "copy-1" } },
+      { "event": "club_updated", "data": { "type": "club_updated", "club_id": "club-1" } }
+    ]
+  }
+}
