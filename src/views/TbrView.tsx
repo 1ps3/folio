@@ -205,6 +205,7 @@ export const TbrView: React.FC<TbrViewProps> = ({
                   >
                     <Book3D
                       title={item.title}
+                      author={item.author}
                       coverUrl={item.coverUrl}
                       spineColor={item.spineColor || undefined}
                       spineDark={item.spineDark || undefined}

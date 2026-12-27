@@ -24,7 +24,7 @@ interface BookPeekProps {
 }
 
 /** How long the book takes to travel back (.peek-book in index.css). */
-const TRAVEL_MS = 460;
+const TRAVEL_MS = 360;
 
 // ── Where the book is ──
 
@@ -210,7 +210,7 @@ export const BookPeek: React.FC<BookPeekProps> = ({ versions, origin, desk, onCl
     // The page may have scrolled or changed underneath.
     setHome(spotOf(origin, measure().w));
     setStage('back');
-    leaving.current = window.setTimeout(onClose, TRAVEL_MS);
+    leaving.current = window.setTimeout(onClose, window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : TRAVEL_MS);
   }, [origin, onClose]);
 
   // Keys are taken before the page underneath sees them.
@@ -375,6 +375,7 @@ export const BookPeek: React.FC<BookPeekProps> = ({ versions, origin, desk, onCl
       <div className={`peek-book ${open ? 'opened' : ''} ${stage === 'back' && !home ? 'opacity-0' : ''}`} style={bookStyle}>
         <Book3D
           title={best.title}
+          author={best.author}
           coverUrl={api.searchCoverSrc(best.coverUrl || versions.find((version) => version.coverUrl)?.coverUrl || '')}
           spineColor={best.spineColor || undefined}
           spineDark={best.spineDark || undefined}

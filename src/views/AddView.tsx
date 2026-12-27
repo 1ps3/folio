@@ -377,6 +377,8 @@ export const AddView: React.FC<AddViewProps> = ({
                       <div className="shrink-0">
                         <Book3D
                           title={book.title}
+                          author={book.author}
+                          bookId={book.id}
                           coverUrl={book.cover_url}
                           spineColor={book.spine_color}
                           spineDark={book.spine_dark}

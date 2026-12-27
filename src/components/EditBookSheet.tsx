@@ -331,6 +331,8 @@ export const EditBookSheet: React.FC<EditBookSheetProps> = ({
                 >
                   <Book3D
                     title={draft.title || book.title}
+                    bookId={book.id}
+                    author={draft.author}
                     coverUrl={coverSrc}
                     spineColor={draft.spine_color}
                     spineDark={draft.spine_dark}

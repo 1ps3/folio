@@ -373,6 +373,8 @@ export const JournalView: React.FC<JournalViewProps> = ({
             <div className="relative inline-flex">
               <Book3D
                 title={book.title}
+                author={book.author}
+                bookId={book.id}
                 coverUrl={book.cover_url}
                 spineColor={book.spine_color}
                 spineDark={book.spine_dark}
@@ -791,6 +793,8 @@ export const JournalView: React.FC<JournalViewProps> = ({
                 <div className={isActive ? '-translate-y-1 transition-transform' : 'transition-transform'}>
                   <Book3D
                     title={item.title}
+                    author={item.author}
+                    bookId={item.id}
                     coverUrl={item.cover_url}
                     spineColor={item.spine_color}
                     spineDark={item.spine_dark}

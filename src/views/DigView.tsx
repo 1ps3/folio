@@ -843,6 +843,7 @@ export const DigView: React.FC<DigViewProps> = ({
                   <div ref={placeRef(edition.id)} className="shrink-0">
                     <Book3D
                       title={best.title}
+                      author={best.author}
                       coverUrl={api.searchCoverSrc(best.coverUrl)}
                       spineColor={best.spineColor}
                       spineDark={best.spineDark}
@@ -914,6 +915,7 @@ export const DigView: React.FC<DigViewProps> = ({
                   <div ref={placeRef(edition.id)}>
                     <Book3D
                       title={best.title}
+                      author={best.author}
                       coverUrl={api.searchCoverSrc(best.coverUrl)}
                       spineColor={best.spineColor}
                       spineDark={best.spineDark}

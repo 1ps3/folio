@@ -1407,6 +1407,14 @@ export const App: React.FC = () => {
                   onMoveMany={handleMoveMany}
                   onRemoveMany={handleRemoveMany}
                   onCreateShelf={handleCreateShelf}
+                  onImported={(shelf, added) => {
+                    setShelves(prev => prev.some(s => s.id === shelf.id) ? prev : [...prev, shelf]);
+                    commitBooks(prev => {
+                      const ids = new Set(prev.map(b => b.id));
+                      return [...prev, ...added.filter(b => !ids.has(b.id))];
+                    });
+                    setSelectedShelfId(shelf.id);
+                  }}
                   onDeleteShelf={handleDeleteShelf}
                   onOpenDig={() => goToView('dig')}
                   onOpenAddUpload={() => openAddMode('upload')}

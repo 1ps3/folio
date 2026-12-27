@@ -1569,6 +1569,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                 <div className="flex flex-col items-center gap-1.5">
                   <Book3D
                     title={pick.title}
+                    author={pick.author}
                     coverUrl={pick.cover_url || undefined}
                     spineColor={pick.spine_color || '#7d1d1c'}
                     spineDark={pickSpineDark}

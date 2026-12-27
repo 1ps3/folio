@@ -7,6 +7,12 @@ export const COVER_ASPECT = 2 / 3;
 /** The jacket a book wears when it has no picture of its own. The server uses the same one. */
 export const STOCK_COVER = '/covers/gatsby.jpg';
 
+/** Mirrors the server's stock jackets while recognizing imported copies of the sample titles. */
+export function isStandInJacket(id: string, title: string, url?: string) {
+  return (url === STOCK_COVER && id !== 'bk-gatsby' && !/gatsby/i.test(title)) ||
+    (url === '/covers/dalloway.jpg' && id !== 'bk-dalloway' && !/dalloway/i.test(title));
+}
+
 /** Widest cover that is kept. Larger pictures are scaled down before they are sent. */
 const MAX_COVER_WIDTH = 800;
 /** A trim narrower than this is scaled up, so the result is still a usable picture. */
@@ -83,22 +89,29 @@ export function cutCover(picture: HTMLImageElement, area: TrimArea): Promise<Blo
 /** A spine colour with the darker shade used for the back board and the shadows. */
 export type Cloth = readonly [spine: string, dark: string];
 
-/**
- * The cloths on offer: the nine the server binds new books in (SPINE_PALETTE in
- * server/db.mjs), and a rosewood to go with Folio's own accent.
- */
+/** The literary buckram palette shared with pickSpineColors on the server. */
 export const CLOTHS: ReadonlyArray<{ name: string; cloth: Cloth }> = [
-  { name: 'Oxblood', cloth: ['#7d1d1c', '#430d0c'] },
-  { name: 'Rosewood', cloth: ['#8a2f4f', '#4c1a2b'] },
-  { name: 'Plum', cloth: ['#4a243b', '#27111e'] },
-  { name: 'Rust', cloth: ['#6d371c', '#3d1e0e'] },
-  { name: 'Cocoa', cloth: ['#4e3932', '#2b1e1a'] },
-  { name: 'Stone', cloth: ['#6d5f50', '#3f362d'] },
-  { name: 'Olive', cloth: ['#4d4c36', '#2b2a1c'] },
-  { name: 'Forest', cloth: ['#314a37', '#1c2c20'] },
-  { name: 'Slate', cloth: ['#2b3d4a', '#17222b'] },
-  { name: 'Ink blue', cloth: ['#114b70', '#092a40'] }
+  { name: 'Oxblood', cloth: ['#693c42', '#40252a'] },
+  { name: 'Rosewood', cloth: ['#744451', '#452831'] },
+  { name: 'Aubergine', cloth: ['#534152', '#322733'] },
+  { name: 'Midnight', cloth: ['#354858', '#202c37'] },
+  { name: 'Petrol', cloth: ['#365354', '#213334'] },
+  { name: 'Moss', cloth: ['#485544', '#2b3429'] },
+  { name: 'Tobacco', cloth: ['#665343', '#3e3229'] },
+  { name: 'Graphite', cloth: ['#474746', '#2b2b2a'] }
 ];
+
+// Rebind only the original stock pairs. Individually chosen colors remain untouched.
+const originalPairs = new Map([
+  ['#7d1d1c#430d0c', 0], ['#8a2f4f#4c1a2b', 1], ['#4a243b#27111e', 2],
+  ['#114b70#092a40', 3], ['#2b3d4a#17222b', 4], ['#314a37#1c2c20', 5],
+  ['#4e3932#2b1e1a', 6], ['#6d5f50#3f362d', 7], ['#4d4c36#2b2a1c', 5], ['#6d371c#3d1e0e', 6]
+]);
+
+export function binding(spine: string, dark: string): Cloth {
+  const index = originalPairs.get((spine + dark).toLowerCase());
+  return index === undefined ? [spine, dark] : CLOTHS[index].cloth;
+}
 
 const hex2 = (value: number) => Math.round(Math.min(255, Math.max(0, value))).toString(16).padStart(2, '0');
 

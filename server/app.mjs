@@ -410,7 +410,9 @@ export async function buildApp(options = {}) {
     const cover = coverReference(b.cover_url);
 
     const id = newId('bk');
-    const localCover = cover ? await cacheCover(cover, id) : '';
+    // A portable shelf must never inherit access to configured private catalog hosts.
+    const coverPolicy = b.shelf_import === true ? { allowPrivateHost: () => false, maxRedirects: 0 } : {};
+    const localCover = cover ? await cacheCover(cover, id, coverPolicy) : '';
     try {
       if (shelfId !== undefined) existingShelf(shelfId);
       insertBook({

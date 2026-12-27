@@ -122,7 +122,7 @@ export const api = {
   deleteShelf: (shelfId: string) => jsonFetch<{ ok: boolean }>(`/api/shelves/${enc(shelfId)}`, { method: 'DELETE' }),
 
   getBooks: async () => (await jsonFetch<Book[]>('/api/books')).map(complete),
-  createBook: (payload: Partial<Book>) =>
+  createBook: (payload: Partial<Book> & { shelf_import?: boolean }) =>
     bookFetch('/api/books', { method: 'POST', body: JSON.stringify(payload) }),
   updateBook: (bookId: string, payload: Partial<Book>) =>
     bookFetch(`/api/books/${enc(bookId)}`, { method: 'PATCH', body: JSON.stringify(payload) }),
