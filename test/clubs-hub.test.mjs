@@ -27,6 +27,10 @@ for (const key of [
   delete process.env[key];
 }
 
+function totalVotes(poll) {
+  return poll.options.reduce((sum, option) => sum + option.vote_count, 0);
+}
+
 const dataDir = useTempDataDir();
 const distDir = path.join(dataDir, 'dist');
 fs.mkdirSync(distDir, { recursive: true });
@@ -1253,6 +1257,7 @@ describe('Strict cross-club membership isolation (zero IDOR)', () => {
 
     // Every single :id route must return 404 for non-member Eve
     const eveChecks = [
+      { method: 'GET', url: `/api/clubs/${clubA.id}` },
       { method: 'PATCH', url: `/api/clubs/${clubA.id}`, payload: { name: 'Pwned' } },
       { method: 'DELETE', url: `/api/clubs/${clubA.id}/membership` },
       { method: 'PUT', url: `/api/clubs/${clubA.id}/progress`, payload: { progress_pct: 50 } },
@@ -1267,6 +1272,7 @@ describe('Strict cross-club membership isolation (zero IDOR)', () => {
       { method: 'POST', url: `/api/clubs/${clubA.id}/polls/${pollA.id}/vote`, payload: { option_id: optionA.id } },
       { method: 'POST', url: `/api/clubs/${clubA.id}/polls/${pollA.id}/vote`, payload: { option_id: null } },
       { method: 'DELETE', url: `/api/clubs/${clubA.id}/polls/${pollA.id}/vote` },
+      { method: 'POST', url: `/api/clubs/${clubA.id}/polls/${pollA.id}/close`, payload: {} },
       { method: 'POST', url: `/api/clubs/${clubA.id}/polls/${pollA.id}/promote`, payload: { option_id: optionA.id } },
       { method: 'GET', url: `/api/clubs/${clubA.id}/copies` },
       { method: 'POST', url: `/api/clubs/${clubA.id}/copies`, payload: { title: 'Intruder Copy' } },
@@ -1286,6 +1292,7 @@ describe('Strict cross-club membership isolation (zero IDOR)', () => {
       { method: 'POST', url: `/api/clubs/${clubA.id}/polls/${pollB.id}/vote`, payload: { option_id: optionB.id } },
       { method: 'POST', url: `/api/clubs/${clubA.id}/polls/${pollB.id}/vote`, payload: { option_id: null } },
       { method: 'DELETE', url: `/api/clubs/${clubA.id}/polls/${pollB.id}/vote` },
+      { method: 'POST', url: `/api/clubs/${clubA.id}/polls/${pollB.id}/close`, payload: {} },
       { method: 'POST', url: `/api/clubs/${clubA.id}/polls/${pollA.id}/vote`, payload: { option_id: optionB.id } },
       { method: 'POST', url: `/api/clubs/${clubA.id}/polls/${pollB.id}/promote`, payload: {} },
       { method: 'POST', url: `/api/clubs/${clubA.id}/polls/${pollA.id}/promote`, payload: { option_id: optionB.id } },
@@ -1297,7 +1304,7 @@ describe('Strict cross-club membership isolation (zero IDOR)', () => {
       assert.equal(res.statusCode, 404, `Alice cross-club ${req.method} ${req.url}: expected 404, got ${res.statusCode}`);
     }
 
-    // Even when Bob belongs to BOTH Club A and Club B, mixing Club B's IDs under Club A returns 404
+    // Bob belongs to both clubs but only owns B. Owner-only routes check his role in A first.
     const bobJoinsA = await app.inject({
       method: 'POST',
       url: '/api/clubs/join',
@@ -1306,9 +1313,10 @@ describe('Strict cross-club membership isolation (zero IDOR)', () => {
     });
     assert.equal(bobJoinsA.statusCode, 200);
 
-    for (const req of crossClubChecks.filter((r) => !r.url.endsWith('/promote'))) {
+    for (const req of crossClubChecks) {
       const res = await app.inject({ ...req, headers: bob.headers });
-      assert.equal(res.statusCode, 404, `Bob dual-member cross-club ${req.method} ${req.url}: expected 404, got ${res.statusCode}`);
+      const ownerOnly = req.url.endsWith('/promote') || req.url.endsWith('/close');
+      assert.equal(res.statusCode, ownerOnly ? 403 : 404, `Bob dual-member cross-club ${req.method} ${req.url}`);
     }
   });
 });
@@ -1501,7 +1509,7 @@ describe('Spoiler-gated threads and messages', () => {
 // ── 7. Live SSE stream (GET /api/clubs/:id/events) ──
 
 describe('Live SSE stream', () => {
-  test('emits ready, spoiler-redacted message_created per subscriber, progress_updated, poll events, and cleans up on disconnect', async () => {
+  test('emits ready, spoiler-redacted message_created per subscriber, member_updated, poll events, and cleans up on disconnect', async () => {
     const sseApp = await buildApp({
       logLevel: 'silent',
       distDir,
@@ -1607,7 +1615,7 @@ describe('Live SSE stream', () => {
       assert.equal(charlieMsg.body, spoilerText);
       assert.equal(charlieMsg.quote_text, 'Waves swallowed the lighthouse.');
 
-      // Progress update emits progress_updated
+      // Progress update emits member_updated
       await sseApp.inject({
         method: 'PUT',
         url: `/api/clubs/${club.id}/progress`,
@@ -1615,16 +1623,16 @@ describe('Live SSE stream', () => {
         payload: { progress_pct: 35, current_chapter: 'Ch 7' }
       });
       const progEvt = await waitFor(
-        () => charlieSse.events.find((e) => e.event === 'progress_updated'),
+        () => charlieSse.events.find((e) => e.event === 'member_updated'),
         5000,
-        'progress_updated'
+        'member_updated'
       );
       assert.equal(progEvt.data.club_id, club.id);
       assert.equal(progEvt.data.profile_id, bob.profile.id);
       assert.equal(progEvt.data.progress_pct, 35);
       assert.equal(progEvt.data.current_chapter, 'Ch 7');
 
-      // Poll creation & promotion emit poll_created and poll_promoted
+      // A promotion updates both the poll and the club's current pick.
       const poll = (
         await sseApp.inject({
           method: 'POST',
@@ -1634,13 +1642,13 @@ describe('Live SSE stream', () => {
         })
       ).json();
       const pollCreatedEvt = await waitFor(
-        () => charlieSse.events.find((e) => e.event === 'poll_created'),
+        () => charlieSse.events.find((e) => e.event === 'poll_updated'),
         5000,
-        'poll_created'
+        'poll_updated on creation'
       );
       assert.equal(pollCreatedEvt.data.id, poll.id);
       assert.equal(pollCreatedEvt.data.title, 'November Read');
-      assert.equal(pollCreatedEvt.data.my_option_id, null);
+      assert.equal(pollCreatedEvt.data.my_vote_option_id, null);
 
       const promoted = await sseApp.inject({
         method: 'POST',
@@ -1650,15 +1658,19 @@ describe('Live SSE stream', () => {
       });
       assert.equal(promoted.statusCode, 200);
       const pollPromotedEvt = await waitFor(
-        () => charlieSse.events.find((e) => e.event === 'poll_promoted'),
+        () => charlieSse.events.find((e) => e.event === 'poll_updated' && e.data.is_closed),
         5000,
-        'poll_promoted'
+        'poll_updated on promotion'
       );
       assert.equal(pollPromotedEvt.data.club_id, club.id);
       assert.equal(pollPromotedEvt.data.poll_id, poll.id);
-      assert.equal(pollPromotedEvt.data.promoted_option_id, poll.options[0].id);
-      assert.equal(pollPromotedEvt.data.poll.my_option_id, null);
-      assert.equal(pollPromotedEvt.data.club.current_book_title, 'Frankenstein');
+      assert.equal(pollPromotedEvt.data.my_vote_option_id, null);
+      await waitFor(() => charlieSse.events.find((e) => e.event === 'club_updated'), 5000, 'club_updated');
+      assert.equal(charlieSse.events.find((e) => e.event === 'pick_updated').data.current_book_title, 'Frankenstein');
+      for (const { event, data } of charlieSse.events) {
+        assert.equal(data.type, event);
+        assert.equal(data.club_id, club.id);
+      }
     } finally {
       bobSse?.close();
       charlieSse?.close();
@@ -1709,6 +1721,68 @@ describe('Polls, voting and promotion', () => {
   });
 
   after(() => app.close());
+
+  test('club detail, create, vote, repeated DELETE and close return the same canonical poll shape', async () => {
+    const host = await createLocalUser(app, 'Contract Host');
+    const member = await createLocalUser(app, 'Contract Voter');
+    const club = (await app.inject({
+      method: 'POST', url: '/api/clubs', headers: host.headers, payload: { name: 'Contract Club' }
+    })).json();
+    const url = `/api/clubs/${club.id}`;
+    const request = async (user, method, path, payload, status = 200) => {
+      const res = await app.inject({ method, url: url + path, headers: user.headers, payload });
+      assert.equal(res.statusCode, status, res.body);
+      return res.json();
+    };
+    const joined = await app.inject({
+      method: 'POST', url: '/api/clubs/join', headers: member.headers, payload: { invite_code: club.invite_code }
+    });
+    assert.equal(joined.statusCode, 200);
+    const title = "Next month's club pick?";
+    const book = { title: 'Jane Eyre', author: 'Charlotte Brontë', cover_url: '/covers/janeeyre.jpg' };
+    const created = await request(host, 'POST', '/polls', { title, options: [book] }, 201);
+    const optionId = created.options[0].id;
+    const path = `/polls/${created.id}`;
+    assert.equal(new Date(created.created_at).toISOString(), created.created_at);
+    const empty = {
+      id: created.id,
+      club_id: club.id,
+      title,
+      status: 'open',
+      is_closed: false,
+      my_vote_option_id: null,
+      created_at: created.created_at,
+      closes_at: null,
+      options: [{ id: optionId, ...book, vote_count: 0, voter_ids: [], voted_by_me: false }]
+    };
+    assert.deepEqual(created, empty);
+
+    const vote = { option_id: optionId };
+    const hostVote = {
+      ...empty,
+      my_vote_option_id: optionId,
+      options: [{ id: optionId, ...book, vote_count: 1, voter_ids: [host.profile.id], voted_by_me: true }]
+    };
+    assert.deepEqual(await request(host, 'POST', path + '/vote', vote), hostVote);
+    const both = {
+      ...hostVote,
+      options: [{ ...hostVote.options[0], vote_count: 2, voter_ids: [host.profile.id, member.profile.id].sort() }]
+    };
+    assert.deepEqual(await request(member, 'POST', path + '/vote', vote), both);
+    assert.deepEqual((await request(host, 'GET', '')).polls, [both]);
+
+    const memberView = { ...empty, options: [{ ...hostVote.options[0], voted_by_me: false }] };
+    assert.deepEqual(await request(member, 'DELETE', path + '/vote'), memberView);
+    assert.deepEqual(await request(member, 'DELETE', path + '/vote'), memberView);
+    assert.deepEqual((await request(member, 'GET', '')).polls, [memberView]);
+    await request(member, 'POST', path + '/close', {}, 403);
+    await request(host, 'POST', '/polls/missing/close', {}, 404);
+    const closed = { ...hostVote, status: 'closed', is_closed: true };
+    assert.deepEqual(await request(host, 'POST', path + '/close', {}), closed);
+    assert.deepEqual((await request(host, 'GET', '')).polls, [closed]);
+    await request(host, 'POST', path + '/vote', vote, 409);
+    await request(member, 'DELETE', path + '/vote', undefined, 409);
+  });
 
   test('validates option URLs, switches votes without double-counting, promotes winner as owner, and locks promoted polls', async () => {
     const alice = await createLocalUser(app, 'Alice Poll Owner');
@@ -1810,8 +1884,8 @@ describe('Polls, voting and promotion', () => {
       payload: { option_id: opt1.id }
     });
     assert.equal(v1.statusCode, 200);
-    assert.equal(v1.json().total_votes, 1);
-    assert.equal(v1.json().my_option_id, opt1.id);
+    assert.equal(totalVotes(v1.json()), 1);
+    assert.equal(v1.json().my_vote_option_id, opt1.id);
 
     const v2 = await app.inject({
       method: 'POST',
@@ -1820,7 +1894,7 @@ describe('Polls, voting and promotion', () => {
       payload: { option_id: opt1.id }
     });
     assert.equal(v2.statusCode, 200);
-    assert.equal(v2.json().total_votes, 2);
+    assert.equal(totalVotes(v2.json()), 2);
 
     const bobSwitch = await app.inject({
       method: 'POST',
@@ -1829,8 +1903,8 @@ describe('Polls, voting and promotion', () => {
       payload: { option_id: opt2.id }
     });
     assert.equal(bobSwitch.statusCode, 200);
-    assert.equal(bobSwitch.json().total_votes, 2, 'switching vote must not double-count');
-    assert.equal(bobSwitch.json().my_option_id, opt2.id);
+    assert.equal(totalVotes(bobSwitch.json()), 2, 'switching vote must not double-count');
+    assert.equal(bobSwitch.json().my_vote_option_id, opt2.id);
     assert.equal(bobSwitch.json().options.find((o) => o.id === opt1.id).vote_count, 1);
     assert.equal(bobSwitch.json().options.find((o) => o.id === opt2.id).vote_count, 1);
 
@@ -1841,15 +1915,15 @@ describe('Polls, voting and promotion', () => {
       payload: { option_id: opt2.id }
     });
     assert.equal(v3.statusCode, 200);
-    assert.equal(v3.json().total_votes, 3);
+    assert.equal(totalVotes(v3.json()), 3);
     assert.equal(v3.json().options.find((o) => o.id === opt2.id).vote_count, 2);
 
-    // GET polls reflects votes and caller's my_option_id
+    // GET polls reflects votes and caller's my_vote_option_id
     const listPolls = await app.inject({ method: 'GET', url: `/api/clubs/${club.id}/polls`, headers: alice.headers });
     assert.equal(listPolls.statusCode, 200);
     const listed = listPolls.json().find((p) => p.id === poll.id);
-    assert.equal(listed.total_votes, 3);
-    assert.equal(listed.my_option_id, opt1.id);
+    assert.equal(totalVotes(listed), 3);
+    assert.equal(listed.my_vote_option_id, opt1.id);
 
     // Non-owner promotion rejected with 403
     const memberPromote = await app.inject({
@@ -1869,8 +1943,9 @@ describe('Polls, voting and promotion', () => {
     });
     assert.equal(promoted.statusCode, 200);
     const { poll: promotedPoll, club: updatedClub } = promoted.json();
-    assert.equal(promotedPoll.status, 'promoted');
-    assert.equal(promotedPoll.promoted_option_id, opt2.id);
+    assert.equal(promotedPoll.status, 'closed');
+    assert.equal(promotedPoll.is_closed, true);
+    assert.equal(db.prepare('SELECT promoted_option_id FROM club_polls WHERE id = ?').get(poll.id).promoted_option_id, opt2.id);
     assert.equal(updatedClub.current_book_title, 'Rebecca');
     assert.equal(updatedClub.current_book_author, 'Daphne du Maurier');
     assert.equal(updatedClub.current_book_isbn, '9780380730407');
@@ -1986,13 +2061,13 @@ describe('Polls, voting and promotion', () => {
         });
         assert.equal(res.statusCode, 200);
         await waitFor(
-          () => aliceSse.events.find((e) => e.event === 'progress_updated' && e.data.progress_pct === targetPct),
+          () => aliceSse.events.find((e) => e.event === 'member_updated' && e.data.progress_pct === targetPct),
           5000,
           label
         );
       };
 
-      // 1. Bob votes option A -> vote_count increments, my_option_id === optA.id, voted === true
+      // 1. Bob votes option A -> vote_count increments, my_vote_option_id === optA.id
       const voteA = await unvoteApp.inject({
         method: 'POST',
         url: `/api/clubs/${club.id}/polls/${poll.id}/vote`,
@@ -2000,14 +2075,19 @@ describe('Polls, voting and promotion', () => {
         payload: { option_id: optA.id }
       });
       assert.equal(voteA.statusCode, 200);
-      assert.equal(voteA.json().my_option_id, optA.id);
-      assert.equal(voteA.json().voted, true);
-      assert.equal(voteA.json().total_votes, 1);
+      assert.equal(voteA.json().my_vote_option_id, optA.id);
+      assert.equal(voteA.json().options.some((o) => o.voted_by_me), true);
+      assert.equal(totalVotes(voteA.json()), 1);
       assert.equal(voteA.json().options.find((o) => o.id === optA.id).vote_count, 1);
       assert.equal(voteA.json().options.find((o) => o.id === optB.id).vote_count, 0);
       const evtAfterA = await waitFor(() => pollEvents()[0], 5000, 'poll_updated after vote A');
-      assert.equal(evtAfterA.data.total_votes, 1);
-      assert.equal(evtAfterA.data.my_option_id, null);
+      assert.equal(evtAfterA.data.type, 'poll_updated');
+      assert.equal(evtAfterA.data.club_id, club.id);
+      assert.equal(evtAfterA.data.poll_id, poll.id);
+      assert.deepEqual(evtAfterA.data.options[0].voter_ids, [bob.profile.id]);
+      assert.equal(evtAfterA.data.options[0].voted_by_me, false);
+      assert.equal(totalVotes(evtAfterA.data), 1);
+      assert.equal(evtAfterA.data.my_vote_option_id, null);
 
       // Alice also votes option A so we verify Bob's unvotes never disturb another member's vote
       const aliceVoteA = await unvoteApp.inject({
@@ -2017,11 +2097,11 @@ describe('Polls, voting and promotion', () => {
         payload: { option_id: optA.id }
       });
       assert.equal(aliceVoteA.statusCode, 200);
-      assert.equal(aliceVoteA.json().voted, true);
-      assert.equal(aliceVoteA.json().total_votes, 2);
+      assert.equal(aliceVoteA.json().options.some((o) => o.voted_by_me), true);
+      assert.equal(totalVotes(aliceVoteA.json()), 2);
       await waitFor(() => pollEvents()[1], 5000, 'poll_updated after Alice vote A');
 
-      // 2. Bob switches vote to option B -> A decrements, B increments, my_option_id === optB.id, voted === true
+      // 2. Bob switches vote to option B -> A decrements, B increments, my_vote_option_id === optB.id
       const switchB = await unvoteApp.inject({
         method: 'POST',
         url: `/api/clubs/${club.id}/polls/${poll.id}/vote`,
@@ -2029,16 +2109,16 @@ describe('Polls, voting and promotion', () => {
         payload: { option_id: optB.id }
       });
       assert.equal(switchB.statusCode, 200);
-      assert.equal(switchB.json().my_option_id, optB.id);
-      assert.equal(switchB.json().voted, true);
-      assert.equal(switchB.json().total_votes, 2);
+      assert.equal(switchB.json().my_vote_option_id, optB.id);
+      assert.equal(switchB.json().options.some((o) => o.voted_by_me), true);
+      assert.equal(totalVotes(switchB.json()), 2);
       assert.equal(switchB.json().options.find((o) => o.id === optA.id).vote_count, 1);
       assert.equal(switchB.json().options.find((o) => o.id === optB.id).vote_count, 1);
       const evtAfterSwitch = await waitFor(() => pollEvents()[2], 5000, 'poll_updated after switch B');
       assert.equal(evtAfterSwitch.data.options.find((o) => o.id === optA.id).vote_count, 1);
       assert.equal(evtAfterSwitch.data.options.find((o) => o.id === optB.id).vote_count, 1);
 
-      // 3. POSTing option B again -> toggles vote OFF (unvote!), B decrements to 0, total_votes decrements, SSE delivered
+      // 3. POSTing option B again -> toggles vote OFF (unvote!), B decrements to 0, total drops, SSE delivered
       const toggleOff = await unvoteApp.inject({
         method: 'POST',
         url: `/api/clubs/${club.id}/polls/${poll.id}/vote`,
@@ -2046,21 +2126,21 @@ describe('Polls, voting and promotion', () => {
         payload: { option_id: optB.id }
       });
       assert.equal(toggleOff.statusCode, 200);
-      assert.equal(toggleOff.json().my_option_id, null);
-      assert.equal(toggleOff.json().voted, false);
-      assert.equal(toggleOff.json().total_votes, 1);
+      assert.equal(toggleOff.json().my_vote_option_id, null);
+      assert.equal(toggleOff.json().options.some((o) => o.voted_by_me), false);
+      assert.equal(totalVotes(toggleOff.json()), 1);
       assert.equal(toggleOff.json().options.find((o) => o.id === optA.id).vote_count, 1);
       assert.equal(toggleOff.json().options.find((o) => o.id === optB.id).vote_count, 0);
       const evtAfterToggle = await waitFor(() => pollEvents()[3], 5000, 'poll_updated after toggle off');
-      assert.equal(evtAfterToggle.data.total_votes, 1);
-      assert.equal(evtAfterToggle.data.my_option_id, null);
+      assert.equal(totalVotes(evtAfterToggle.data), 1);
+      assert.equal(evtAfterToggle.data.my_vote_option_id, null);
       assert.equal(evtAfterToggle.data.options.find((o) => o.id === optB.id).vote_count, 0);
 
       // Verify GET /polls agrees for both Bob (unvoted) and Alice (still voted on optA)
       const bobPolls = (await unvoteApp.inject({ method: 'GET', url: `/api/clubs/${club.id}/polls`, headers: bob.headers })).json();
-      assert.equal(bobPolls.find((p) => p.id === poll.id).my_option_id, null);
+      assert.equal(bobPolls.find((p) => p.id === poll.id).my_vote_option_id, null);
       const alicePolls = (await unvoteApp.inject({ method: 'GET', url: `/api/clubs/${club.id}/polls`, headers: alice.headers })).json();
-      assert.equal(alicePolls.find((p) => p.id === poll.id).my_option_id, optA.id);
+      assert.equal(alicePolls.find((p) => p.id === poll.id).my_vote_option_id, optA.id);
 
       // 4. Vote again and unvote via POST { option_id: null }, { option_id: '' }, and whitespace-only string
       for (const [label, clearPayload] of [
@@ -2076,9 +2156,9 @@ describe('Polls, voting and promotion', () => {
           payload: { optionId: optB.id }
         });
         assert.equal(reVote.statusCode, 200);
-        assert.equal(reVote.json().voted, true);
-        assert.equal(reVote.json().my_option_id, optB.id);
-        assert.equal(reVote.json().total_votes, 2);
+        assert.equal(reVote.json().options.some((o) => o.voted_by_me), true);
+        assert.equal(reVote.json().my_vote_option_id, optB.id);
+        assert.equal(totalVotes(reVote.json()), 2);
         await waitFor(() => pollEvents()[beforeVoteCount], 5000, `poll_updated before ${label} clear`);
 
         const cleared = await unvoteApp.inject({
@@ -2088,12 +2168,12 @@ describe('Polls, voting and promotion', () => {
           payload: clearPayload
         });
         assert.equal(cleared.statusCode, 200, `POST ${label} unvote status`);
-        assert.equal(cleared.json().my_option_id, null);
-        assert.equal(cleared.json().voted, false);
-        assert.equal(cleared.json().total_votes, 1);
+        assert.equal(cleared.json().my_vote_option_id, null);
+        assert.equal(cleared.json().options.some((o) => o.voted_by_me), false);
+        assert.equal(totalVotes(cleared.json()), 1);
         assert.equal(cleared.json().options.find((o) => o.id === optB.id).vote_count, 0);
         const clearEvt = await waitFor(() => pollEvents()[beforeVoteCount + 1], 5000, `poll_updated after ${label} clear`);
-        assert.equal(clearEvt.data.total_votes, 1);
+        assert.equal(totalVotes(clearEvt.data), 1);
         assert.equal(clearEvt.data.options.find((o) => o.id === optB.id).vote_count, 0);
       }
 
@@ -2108,9 +2188,9 @@ describe('Polls, voting and promotion', () => {
           payload: noopPayload
         });
         assert.equal(noop.statusCode, 200);
-        assert.equal(noop.json().my_option_id, null);
-        assert.equal(noop.json().voted, false);
-        assert.equal(noop.json().total_votes, 1);
+        assert.equal(noop.json().my_vote_option_id, null);
+        assert.equal(noop.json().options.some((o) => o.voted_by_me), false);
+        assert.equal(totalVotes(noop.json()), 1);
       }
       assert.equal(db.prepare('SELECT updated_at FROM club_polls WHERE id = ?').get(poll.id).updated_at, '2025-01-01 00:00:00');
       await flushSseBarrier('barrier after noop POST unvotes');
@@ -2136,7 +2216,7 @@ describe('Polls, voting and promotion', () => {
         payload: { option_id: optB.id }
       });
       assert.equal(voteBeforeDel.statusCode, 200);
-      assert.equal(voteBeforeDel.json().voted, true);
+      assert.equal(voteBeforeDel.json().options.some((o) => o.voted_by_me), true);
       await waitFor(() => pollEvents()[countBeforeDelFlow], 5000, 'poll_updated before DELETE vote');
 
       const delRes = await unvoteApp.inject({
@@ -2145,13 +2225,13 @@ describe('Polls, voting and promotion', () => {
         headers: bob.headers
       });
       assert.equal(delRes.statusCode, 200);
-      assert.equal(delRes.json().my_option_id, null);
-      assert.equal(delRes.json().voted, false);
-      assert.equal(delRes.json().total_votes, 1);
+      assert.equal(delRes.json().my_vote_option_id, null);
+      assert.equal(delRes.json().options.some((o) => o.voted_by_me), false);
+      assert.equal(totalVotes(delRes.json()), 1);
       assert.equal(delRes.json().options.find((o) => o.id === optB.id).vote_count, 0);
       const delEvt = await waitFor(() => pollEvents()[countBeforeDelFlow + 1], 5000, 'poll_updated after DELETE vote');
-      assert.equal(delEvt.data.total_votes, 1);
-      assert.equal(delEvt.data.my_option_id, null);
+      assert.equal(totalVotes(delEvt.data), 1);
+      assert.equal(delEvt.data.my_vote_option_id, null);
       assert.equal(delEvt.data.options.find((o) => o.id === optB.id).vote_count, 0);
 
       // Idempotent DELETE when no existing vote returns 200 without updating updated_at or emitting SSE
@@ -2163,9 +2243,10 @@ describe('Polls, voting and promotion', () => {
         headers: bob.headers
       });
       assert.equal(delNoop.statusCode, 200);
-      assert.equal(delNoop.json().my_option_id, null);
-      assert.equal(delNoop.json().voted, false);
-      assert.equal(delNoop.json().total_votes, 1);
+      assert.deepEqual(delNoop.json(), delRes.json());
+      assert.equal(delNoop.json().my_vote_option_id, null);
+      assert.equal(delNoop.json().options.some((o) => o.voted_by_me), false);
+      assert.equal(totalVotes(delNoop.json()), 1);
       assert.equal(db.prepare('SELECT updated_at FROM club_polls WHERE id = ?').get(poll.id).updated_at, '2025-01-02 00:00:00');
       await flushSseBarrier('barrier after noop DELETE vote');
       assert.equal(pollEvents().length, countBeforeNoopDel, 'idempotent DELETE must not emit spurious SSE events');
@@ -2243,8 +2324,8 @@ describe('Polls, voting and promotion', () => {
         assert.equal(res.statusCode, 409, `${label} must return 409`);
       }
       const promotedPolls = (await unvoteApp.inject({ method: 'GET', url: `/api/clubs/${club.id}/polls`, headers: bob.headers })).json();
-      assert.equal(promotedPolls.find((p) => p.id === poll.id).total_votes, 2);
-      assert.equal(promotedPolls.find((p) => p.id === poll.id).my_option_id, optB.id);
+      assert.equal(totalVotes(promotedPolls.find((p) => p.id === poll.id)), 2);
+      assert.equal(promotedPolls.find((p) => p.id === poll.id).my_vote_option_id, optB.id);
 
       // 6b. Attempting to unvote on a poll past closes_at is rejected with 409
       const closingPoll = (
@@ -2260,6 +2341,8 @@ describe('Polls, voting and promotion', () => {
         })
       ).json();
       const [cOpt1, cOpt2] = closingPoll.options;
+      assert.equal(closingPoll.closes_at, '2099-01-01T00:00:00.000Z');
+      assert.equal(closingPoll.is_closed, false);
       const bobClosingVote = await unvoteApp.inject({
         method: 'POST',
         url: `/api/clubs/${club.id}/polls/${closingPoll.id}/vote`,
@@ -2267,7 +2350,7 @@ describe('Polls, voting and promotion', () => {
         payload: { option_id: cOpt1.id }
       });
       assert.equal(bobClosingVote.statusCode, 200);
-      assert.equal(bobClosingVote.json().voted, true);
+      assert.equal(bobClosingVote.json().options.some((o) => o.voted_by_me), true);
 
       // Simulate closes_at passing
       db.prepare("UPDATE club_polls SET closes_at = '2020-01-01T00:00:00Z' WHERE id = ?").run(closingPoll.id);
@@ -2294,8 +2377,10 @@ describe('Polls, voting and promotion', () => {
         409
       );
       const afterExpired = (await unvoteApp.inject({ method: 'GET', url: `/api/clubs/${club.id}/polls`, headers: bob.headers })).json();
-      assert.equal(afterExpired.find((p) => p.id === closingPoll.id).total_votes, 1);
-      assert.equal(afterExpired.find((p) => p.id === closingPoll.id).my_option_id, cOpt1.id);
+      assert.equal(afterExpired.find((p) => p.id === closingPoll.id).status, 'closed');
+      assert.equal(afterExpired.find((p) => p.id === closingPoll.id).is_closed, true);
+      assert.equal(totalVotes(afterExpired.find((p) => p.id === closingPoll.id)), 1);
+      assert.equal(afterExpired.find((p) => p.id === closingPoll.id).my_vote_option_id, cOpt1.id);
     } finally {
       aliceSse?.close();
       await unvoteApp.close();
@@ -3168,7 +3253,7 @@ describe('Round 1 security and correctness regression guards', () => {
       );
       // Follow with a real progress update as a causal barrier
       await app.inject({ method: 'PUT', url: `/api/clubs/${club.id}/progress`, headers: alice.headers, payload: { progress_pct: 5 } });
-      await waitFor(() => watcher.events.find((e) => e.event === 'progress_updated'), 5000, 'barrier progress_updated');
+      await waitFor(() => watcher.events.find((e) => e.event === 'member_updated'), 5000, 'barrier member_updated');
       assert.equal(watcher.events.filter((e) => e.event === 'club_updated').length, 0);
       assert.equal(watcher.events.filter((e) => e.event === 'copy_updated').length, 0);
 
@@ -3527,7 +3612,7 @@ describe('Round 1 security and correctness regression guards', () => {
 
       const pollsAfter = (await app.inject({ method: 'GET', url: `/api/clubs/${club.id}/polls`, headers: alice.headers })).json();
       const openPollAfter = pollsAfter.find((p) => p.id === openPoll.id);
-      assert.equal(openPollAfter.total_votes, 0, 'departed member vote removed from open poll');
+      assert.equal(totalVotes(openPollAfter), 0, 'departed member vote removed from open poll');
 
       // B12: Populated club cascade deletion when remaining members leave
       await app.inject({
@@ -4174,8 +4259,8 @@ describe('Round 2 security and lifecycle regression guards', () => {
       const polls = (await app.inject({ method: 'GET', url: `/api/clubs/${club.id}/polls`, headers: alice.headers })).json();
       const activeAfter = polls.find((p) => p.id === activePoll.id);
       const closedAfter = polls.find((p) => p.id === soonClosingPoll.id);
-      assert.equal(activeAfter.total_votes, 0, 'vote on active open poll must be removed');
-      assert.equal(closedAfter.total_votes, 1, 'vote on past-closes_at poll must remain immutable prior to promote');
+      assert.equal(totalVotes(activeAfter), 0, 'vote on active open poll must be removed');
+      assert.equal(totalVotes(closedAfter), 1, 'vote on past-closes_at poll must remain immutable prior to promote');
     } finally {
       await app.close();
     }
