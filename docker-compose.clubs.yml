@@ -1,0 +1,89 @@
+# Standalone Folio Book Clubs Hub (FOLIO_MODE=clubs)
+#
+# Use this Compose file to deploy ONLY the Book Clubs Hub on a dedicated VPS
+# or home server without personal Folio or Calibre-Web-Automated:
+#
+#   HTTP / external proxy (Tailscale, Cloudflare Tunnel, existing reverse proxy):
+#     docker compose -f docker-compose.clubs.yml up -d --build
+#
+#   With built-in Caddy automatic HTTPS (set FOLIO_CLUBS_DOMAIN=clubs.yourdomain.com in .env):
+#     docker compose -f docker-compose.clubs.yml --profile tls up -d --build
+#
+# Tip: On a low-RAM VPS, replace `build: .` with `image: ghcr.io/1ps3/folio:latest`
+# to pull the prebuilt multi-arch Alpine image instead of building locally.
+
+services:
+  folio-clubs:
+    build: .
+    container_name: folio-clubs
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+      - DAC_OVERRIDE
+    ports:
+      - "${FOLIO_CLUBS_BIND:-127.0.0.1}:${FOLIO_CLUBS_PORT:-3000}:3000"
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - PORT=3000
+      - DATA_DIR=/data
+      - FOLIO_MODE=clubs
+      - FOLIO_CLUBS_ENABLED=true
+      - FOLIO_CLUBS_LOCAL_AUTH=${FOLIO_CLUBS_LOCAL_AUTH:-true}
+      - FOLIO_TRUST_PROXY=${FOLIO_CLUBS_TRUST_PROXY:-172.16.0.0/12}
+      - FOLIO_ALLOWED_ORIGINS=${FOLIO_ALLOWED_ORIGINS:-}
+      - FOLIO_CLUB_SECRET=${FOLIO_CLUB_SECRET:-}
+      - FOLIO_APPLE_CLIENT_ID=${FOLIO_APPLE_CLIENT_ID:-}
+      - FOLIO_GOOGLE_CLIENT_ID=${FOLIO_GOOGLE_CLIENT_ID:-}
+    volumes:
+      - folio-clubs-data:/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # Optional Caddy automatic-HTTPS sidecar (--profile tls)
+  # Set FOLIO_CLUBS_DOMAIN=clubs.yourdomain.com in .env before enabling.
+  caddy:
+    image: caddy:2-alpine
+    container_name: folio-clubs-caddy
+    profiles: ["tls"]
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    depends_on:
+      folio-clubs:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      - FOLIO_CLUBS_DOMAIN=${FOLIO_CLUBS_DOMAIN:-localhost}
+    volumes:
+      - ./Caddyfile.clubs:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  folio-clubs-data:
+  caddy_data:
+  caddy_config:
