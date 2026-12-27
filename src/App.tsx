@@ -8,13 +8,16 @@ import {
   PlugsConnected,
   Barcode,
   SpeakerHigh,
-  SpeakerSlash
+  SpeakerSlash,
+  Timer
 } from '@phosphor-icons/react';
 import { api } from './api';
 import { AddBookModal } from './components/AddBookModal';
+import { CommandPalette } from './components/CommandPalette';
 import { LibrarySlip } from './components/LibrarySlip';
 import { EditBookSheet } from './components/EditBookSheet';
 import { isActiveJob } from './components/DownloadBar';
+import { ReadingTimerChip, ReadingTimerDialog, useReadingTimer } from './components/ReadingTimer';
 import { requestKey } from './components/ResultActions';
 import type { Desk } from './components/ResultActions';
 import { ReaderSheet } from './components/ReaderSheet';
@@ -27,8 +30,10 @@ import { AddView } from './views/AddView';
 import type { AddFocusMode } from './views/AddView';
 import { DirectoriesView } from './views/DirectoriesView';
 import { isSameBook } from './duplicates';
-import { useFoley } from './foley';
-import { errorText, isOnKindle } from './format';
+import { playShelfSlide, useFoley } from './foley';
+import { errorText, fileKind, isOnKindle } from './format';
+import type { CommandItem } from './lib/commandSearch';
+import { formatDurationQuiet } from './lib/readingSessions';
 import { receiptRows, storeReceipt, storedReceipt } from './receipt';
 import type { ReceiptEntry } from './receipt';
 import { startOffline, useOffline } from './offline';
@@ -86,6 +91,8 @@ export const App: React.FC = () => {
   const [addOpen, setAddOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [previewId, setPreviewId] = useState<string | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [timerOpen, setTimerOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<ReceiptEntry[]>(storedReceipt);
   const [receiptOpen, setReceiptOpen] = useState(false);
@@ -231,7 +238,33 @@ export const App: React.FC = () => {
   const editingBook = (editingId && books.find((b) => b.id === editingId)) || null;
   const previewBook = (previewId && books.find((b) => b.id === previewId)) || null;
   const closeEdit = useCallback(() => setEditingId(null), []);
-  const closePreview = useCallback(() => setPreviewId(null), []);
+  const closePreview = useCallback(() => {
+    setPreviewId(null);
+    setTimerOpen(false);
+  }, []);
+  const timer = useReadingTimer(previewBook || activeBook, notify);
+
+  // Global ⌘K / Ctrl+K bookshop command palette shortcut.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing) return;
+      if (e.altKey || e.shiftKey) return;
+      if (e.metaKey === e.ctrlKey) return;
+      if (e.key.toLowerCase() !== 'k') return;
+      const target = e.target;
+      if (
+        target instanceof HTMLSelectElement ||
+        (target instanceof Element && target.closest('select'))
+      ) {
+        return;
+      }
+      e.preventDefault();
+      if (e.repeat) return;
+      setPaletteOpen((open) => !open);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   /** What was asked for since the page was opened, mapped to its job id (null while the POST is in flight). */
   const [requested, setRequested] = useState<ReadonlyMap<string, string | null>>(() => new Map());
@@ -621,6 +654,99 @@ export const App: React.FC = () => {
 
   const openDigTab = (v: 'dig' | 'tbr') => goToView(v, v === 'dig' ? lastSearch.current : '');
 
+  const handlePullOneGlobal = () => {
+    if (books.length === 0) return;
+    const unread = books.filter((b) => b.reading_status !== 'finished' && !b.lent_to);
+    const available = unread.length > 0 ? unread : books.filter((b) => !b.lent_to);
+    const pool = available.length > 0 ? available : books;
+    const choices = pool.length > 1 && activeBook ? pool.filter((b) => b.id !== activeBook.id) : pool;
+    const pick = choices[Math.floor(Math.random() * choices.length)] || pool[0];
+    if (!pick) return;
+    playShelfSlide();
+    setEditingId(null);
+    setAddOpen(false);
+    setPreviewId(null);
+    setTimerOpen(false);
+    setActiveBookId(pick.id);
+    if (view === 'library') {
+      if (selectedShelfId === 'kindle' || (selectedShelfId !== 'all' && selectedShelfId !== pick.shelf_id)) {
+        setSelectedShelfId(pick.shelf_id || 'all');
+      }
+    } else {
+      goToView('journal');
+    }
+    notify(`Pulled “${pick.title}” from ${pick.shelf_name || 'your shelves'}`);
+  };
+
+  const handleCommandSelect = (item: CommandItem) => {
+    if (item.category === 'view') {
+      setEditingId(null);
+      setAddOpen(false);
+      setPreviewId(null);
+      setTimerOpen(false);
+      goToView(item.viewId);
+      return;
+    }
+
+    if (item.category === 'shelf') {
+      setEditingId(null);
+      setAddOpen(false);
+      setPreviewId(null);
+      setTimerOpen(false);
+      setSelectedShelfId(item.shelfId);
+      goToView('library');
+      return;
+    }
+
+    if (item.category === 'book') {
+      const target = item.book;
+      setEditingId(null);
+      setAddOpen(false);
+      setActiveBookId(target.id);
+      setTimerOpen(false);
+      if (target.epub_path && fileKind(target) === 'EPUB') {
+        setPreviewId(target.id);
+        return;
+      }
+      if (target.epub_path && fileKind(target) === 'PDF') {
+        setPreviewId(null);
+        window.open(api.fileUrl(target.id, true), '_blank', 'noopener,noreferrer');
+        if (view !== 'journal' && view !== 'library') goToView('journal');
+        return;
+      }
+      setPreviewId(null);
+      if (view === 'library') {
+        if (selectedShelfId === 'kindle' || (selectedShelfId !== 'all' && selectedShelfId !== target.shelf_id)) {
+          setSelectedShelfId(target.shelf_id || 'all');
+        }
+      } else {
+        goToView('journal');
+      }
+      return;
+    }
+
+    // Quick Actions
+    if (item.actionId === 'pull-random') {
+      handlePullOneGlobal();
+    } else if (item.actionId === 'open-timer') {
+      setTimerOpen(true);
+    } else if (item.actionId === 'toggle-reader') {
+      if (previewBook) {
+        closePreview();
+      } else if (activeBook) {
+        if (activeBook.epub_path && fileKind(activeBook) === 'EPUB') {
+          setTimerOpen(false);
+          setPreviewId(activeBook.id);
+        } else if (activeBook.epub_path && fileKind(activeBook) === 'PDF') {
+          window.open(api.fileUrl(activeBook.id, true), '_blank', 'noopener,noreferrer');
+        } else {
+          goToView('dig', activeBook.title);
+          notify(`No file attached to “${activeBook.title}” yet — searching catalogs`);
+        }
+      }
+    }
+  };
+
   const navItems: Array<{
     id: ViewId;
     label: string;
@@ -661,12 +787,24 @@ export const App: React.FC = () => {
           folio
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           {offline && (
             <span className="font-mono-editorial text-[10px] uppercase tracking-[0.08em] text-[#8f887d] whitespace-nowrap">
               {offlineLabel}
             </span>
           )}
+          {timer.active && (
+            <ReadingTimerChip timer={timer} onClick={() => setTimerOpen(true)} compact />
+          )}
+          <button
+            type="button"
+            onClick={() => setPaletteOpen(true)}
+            aria-label="Open command palette"
+            title="Command palette (⌘K)"
+            className="w-8 h-8 grid place-items-center rounded-md bg-transparent border-0 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer"
+          >
+            <MagnifyingGlass size={15} />
+          </button>
           <button
             type="button"
             onClick={toggleSound}
@@ -704,6 +842,22 @@ export const App: React.FC = () => {
                 {soundOn ? <SpeakerHigh size={14} /> : <SpeakerSlash size={14} />}
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              aria-label="Open bookshop command palette"
+              title="Command palette (⌘K / Ctrl+K)"
+              className="w-full mb-3 flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[7px] bg-[#171614] hover:bg-[#1e1d1b] border border-[#f4f1ea]/10 hover:border-[#e2729b]/45 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer transition-colors"
+            >
+              <span className="inline-flex items-center gap-2 text-[12px] truncate">
+                <MagnifyingGlass size={13} className="shrink-0 opacity-80" />
+                <span>Jump to…</span>
+              </span>
+              <kbd className="font-mono-editorial text-[10px] tracking-[0.04em] px-1.5 py-0.5 rounded bg-[#12110f] border border-[#f4f1ea]/12 text-[#8f887d] shrink-0">
+                ⌘K
+              </kbd>
+            </button>
 
             <nav aria-label="Primary navigation" className="flex flex-col gap-0.5">
               {navItems.map((item) => {
@@ -818,15 +972,51 @@ export const App: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 p-2.5 rounded-lg bg-[#f4f1ea]/[0.03] border border-[#f4f1ea]/10">
-            <div className="w-6 h-6 rounded-full bg-gradient-to-br from-[#3a312c] to-[#1e1a18] border border-[#f4f1ea]/15 grid place-items-center font-serif-editorial italic text-[12px]">
-              F
-            </div>
-            <div className="min-w-0">
-              <div className="text-[12px] font-medium truncate">Home Server</div>
-              <div className="font-mono-editorial text-[10px] text-[#6f6a62] flex items-center gap-1.5">
-                <span className={`w-1.5 h-1.5 rounded-full ${offline ? 'bg-[#6f6a62]' : 'bg-[#86efac]'}`} />
-                {offline ? <span className="whitespace-nowrap tracking-[-0.02em]">{offlineLabel}</span> : `${directories.filter((d) => d.enabled).length} sources live`}
+          <div className="flex flex-col gap-2">
+            {(timer.active || timer.cadence.todayMinutes > 0) && (
+              <button
+                type="button"
+                onClick={() => setTimerOpen(true)}
+                aria-label="Open reading desk timer"
+                className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-left cursor-pointer transition-colors ${
+                  timer.active
+                    ? 'bg-[#1e1d1b] border-[#e2729b]/35 hover:border-[#e2729b]/65'
+                    : 'bg-[#f4f1ea]/[0.025] border-[#f4f1ea]/10 hover:bg-[#1e1d1b]'
+                }`}
+              >
+                <div className="min-w-0 flex items-center gap-2">
+                  {timer.active ? (
+                    <span
+                      aria-hidden="true"
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        timer.isRunning ? 'bg-[#e2729b]' : 'bg-[#d4b47c]'
+                      }`}
+                    />
+                  ) : (
+                    <Timer size={13} className="shrink-0 text-[#e4cfa5]" />
+                  )}
+                  <div className="min-w-0">
+                    <div className="font-mono-editorial text-[10.5px] tabular-nums text-[#f4f1ea] leading-tight">
+                      {timer.active ? timer.displayClock : formatDurationQuiet(timer.cadence.todayMs)}
+                    </div>
+                    <div className="font-serif-editorial italic text-[11px] text-[#8f887d] truncate leading-tight">
+                      {timer.active ? timer.linkedBookTitle : 'Read today'}
+                    </div>
+                  </div>
+                </div>
+              </button>
+            )}
+
+            <div className="flex items-center gap-2.5 p-2.5 rounded-lg bg-[#f4f1ea]/[0.03] border border-[#f4f1ea]/10">
+              <div className="w-6 h-6 rounded-full bg-gradient-to-br from-[#3a312c] to-[#1e1a18] border border-[#f4f1ea]/15 grid place-items-center font-serif-editorial italic text-[12px]">
+                F
+              </div>
+              <div className="min-w-0">
+                <div className="text-[12px] font-medium truncate">Home Server</div>
+                <div className="font-mono-editorial text-[10px] text-[#6f6a62] flex items-center gap-1.5">
+                  <span className={`w-1.5 h-1.5 rounded-full ${offline ? 'bg-[#6f6a62]' : 'bg-[#86efac]'}`} />
+                  {offline ? <span className="whitespace-nowrap tracking-[-0.02em]">{offlineLabel}</span> : `${directories.filter((d) => d.enabled).length} sources live`}
+                </div>
               </div>
             </div>
           </div>
@@ -848,6 +1038,8 @@ export const App: React.FC = () => {
               jobFor={jobFor}
               onEditBook={(b) => setEditingId(b.id)}
               onPreviewBook={(b) => setPreviewId(b.id)}
+              timer={timer}
+              onOpenTimer={() => setTimerOpen(true)}
               sendingId={sendingId}
             />
           )}
@@ -1009,7 +1201,46 @@ export const App: React.FC = () => {
           onNotify={notify}
         />
       )}
-      {previewBook && <ReaderSheet key={previewBook.id} book={previewBook} onClose={closePreview} />}
+      {previewBook && (
+        <ReaderSheet
+          key={previewBook.id}
+          book={previewBook}
+          onClose={closePreview}
+          timer={timer}
+          timerOpen={timerOpen}
+          onToggleTimer={setTimerOpen}
+          suspended={paletteOpen}
+        />
+      )}
+
+      {/* Standalone Reading Desk Timer dialog (when opened outside the Reader) */}
+      {timerOpen && !previewBook && (
+        <ReadingTimerDialog
+          timer={timer}
+          onClose={() => setTimerOpen(false)}
+          suspended={paletteOpen}
+        />
+      )}
+
+      {/* Global ⌘K / Ctrl+K Bookshop Command Palette */}
+      {paletteOpen && (
+        <CommandPalette
+          books={books}
+          shelves={shelves}
+          activeBook={previewBook || activeBook}
+          readerOpen={Boolean(previewBook)}
+          timerSummary={timer.commandSummary}
+          onSelectItem={handleCommandSelect}
+          onDigQuery={(q) => {
+            setEditingId(null);
+            setAddOpen(false);
+            setPreviewId(null);
+            setTimerOpen(false);
+            goToView('dig', q);
+          }}
+          onClose={() => setPaletteOpen(false)}
+        />
+      )}
 
       {/* Quiet Editorial Toast. It never takes a tap: buttons underneath it stay usable. The bottom of the page belongs to the receipt and the selection bar. */}
       {toast && (

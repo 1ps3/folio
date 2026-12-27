@@ -5,6 +5,8 @@ import { Book3D } from '../components/Book3D';
 import { NO_FILE_LABEL, fileKind, fileSizeLabel, isOnKindle, todayIso } from '../format';
 import { playShelfSlide } from '../foley';
 import { DownloadBar } from '../components/DownloadBar';
+import { ReadingTimerChip } from '../components/ReadingTimer';
+import type { ReadingTimerController } from '../components/ReadingTimer';
 import { seriesLabel } from '../libraryList';
 import type { Book, QueueJob, ReadingStatus } from '../types';
 
@@ -26,6 +28,8 @@ interface JournalViewProps {
   onEditBook: (book: Book) => void;
   /** Opens the book's EPUB for reading. */
   onPreviewBook: (book: Book) => void;
+  timer?: ReadingTimerController;
+  onOpenTimer?: () => void;
   sendingId: string | null;
 }
 
@@ -51,6 +55,8 @@ export const JournalView: React.FC<JournalViewProps> = ({
   onOpenAdd,
   onEditBook,
   onPreviewBook,
+  timer,
+  onOpenTimer,
   sendingId
 }) => {
   const [turned, setTurned] = useState(false);
@@ -198,23 +204,28 @@ export const JournalView: React.FC<JournalViewProps> = ({
         <p className="mt-2.5 font-serif-editorial italic text-[13.5px] text-[#8f887d]">
           Notes from your shelves. {kindleCount} on Kindle, {waitingCount} waiting to be opened.
         </p>
-        {books.length > 0 && (
+        {(books.length > 0 || (timer && onOpenTimer)) && (
           <div className="mt-3 flex items-center justify-center gap-3 flex-wrap">
-            <button
-              type="button"
-              onClick={handlePullRandom}
-              className="inline-flex items-center gap-1.5 bg-transparent hover:bg-[#1e1d1b] border border-[#f4f1ea]/15 hover:border-[#e2729b]/60 rounded-full px-3 py-1 font-mono-editorial text-[10.5px] tracking-[0.06em] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors"
-            >
-              <Shuffle size={12} className="text-[#e2729b]" />
-              Pull one for me
-            </button>
-            <button
-              type="button"
-              onClick={onOpenLedger}
-              className="inline-flex items-center gap-1 bg-transparent hover:bg-[#1e1d1b] border border-[#f4f1ea]/15 hover:border-[#e2729b]/60 rounded-full px-3 py-1 font-mono-editorial text-[10.5px] tracking-[0.06em] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors"
-            >
-              Year in books{finishedCount > 0 ? ` · ${finishedCount} finished` : ''} →
-            </button>
+            {books.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={handlePullRandom}
+                  className="inline-flex items-center gap-1.5 bg-transparent hover:bg-[#1e1d1b] border border-[#f4f1ea]/15 hover:border-[#e2729b]/60 rounded-full px-3 py-1 font-mono-editorial text-[10.5px] tracking-[0.06em] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors"
+                >
+                  <Shuffle size={12} className="text-[#e2729b]" />
+                  Pull one for me
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenLedger}
+                  className="inline-flex items-center gap-1 bg-transparent hover:bg-[#1e1d1b] border border-[#f4f1ea]/15 hover:border-[#e2729b]/60 rounded-full px-3 py-1 font-mono-editorial text-[10.5px] tracking-[0.06em] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors"
+                >
+                  Year in books{finishedCount > 0 ? ` · ${finishedCount} finished` : ''} →
+                </button>
+              </>
+            )}
+            {timer && onOpenTimer && <ReadingTimerChip timer={timer} onClick={onOpenTimer} />}
           </div>
         )}
       </header>

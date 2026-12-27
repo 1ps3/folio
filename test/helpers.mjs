@@ -7,7 +7,9 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
+import ts from 'typescript';
 
 /** Creates a throwaway data folder and points the server at it. Call before importing server modules. */
 export function useTempDataDir(env = {}) {
@@ -257,5 +259,59 @@ export async function waitFor(fn, timeoutMs = 5000, label = 'condition') {
     if (value) return value;
     if (Date.now() > deadline) throw new Error(`Timed out waiting for ${label}`);
     await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+/**
+ * Transpiles a TypeScript module under the repo root (and any relative TS imports)
+ * into a throwaway folder and imports it as ESM, so `node --test` works identically
+ * on Node 22.13+ without requiring native TS flags.
+ */
+export async function loadTsModule(relPath) {
+  const repoRoot = path.resolve(import.meta.dirname, '..');
+  const outRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'folio-ts-'));
+  const visited = new Set();
+
+  const compileOne = (absPath) => {
+    const normalized = path.resolve(absPath);
+    if (visited.has(normalized)) return;
+    visited.add(normalized);
+
+    const source = fs.readFileSync(normalized, 'utf8');
+    const { outputText } = ts.transpileModule(source, {
+      fileName: normalized,
+      compilerOptions: {
+        module: ts.ModuleKind.ESNext,
+        target: ts.ScriptTarget.ES2022,
+        moduleResolution: ts.ModuleResolutionKind.Bundler
+      }
+    });
+
+    const rewritten = outputText.replace(
+      /(from\s+['"])(\.\.?\/[^'"]+)(['"])/g,
+      (_full, pre, spec, post) => {
+        const cleanSpec = spec.replace(/\.(?:ts|tsx|mjs|js)$/, '');
+        const candidateTs = path.resolve(path.dirname(normalized), `${cleanSpec}.ts`);
+        if (fs.existsSync(candidateTs)) {
+          compileOne(candidateTs);
+          return `${pre}${cleanSpec}.mjs${post}`;
+        }
+        return `${pre}${spec}${post}`;
+      }
+    );
+
+    const rel = path.relative(repoRoot, normalized).replace(/\.tsx?$/, '.mjs');
+    const outPath = path.join(outRoot, rel);
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, rewritten, 'utf8');
+  };
+
+  const entryAbs = path.resolve(repoRoot, relPath);
+  compileOne(entryAbs);
+  const entryOut = path.join(outRoot, path.relative(repoRoot, entryAbs).replace(/\.tsx?$/, '.mjs'));
+  try {
+    return await import(pathToFileURL(entryOut).href);
+  } finally {
+    removeDir(outRoot);
   }
 }
