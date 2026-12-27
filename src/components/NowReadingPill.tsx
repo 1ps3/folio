@@ -1,13 +1,35 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BookOpen, Info, X } from '@phosphor-icons/react';
+import { BookOpen, Info, MagnifyingGlass, X } from '@phosphor-icons/react';
 import { api } from '../api';
 import { fileKind, todayIso } from '../format';
 import type { Book, ReadingStatus } from '../types';
+
+export interface NowReadingCta {
+  kind: 'continue' | 'read' | 'find';
+  label: 'Continue' | 'Read' | 'Find';
+  isPdf: boolean;
+}
+
+export function nowReadingCta(
+  book: Pick<Book, 'epub_path' | 'reading_progress' | 'reading_status'>
+): NowReadingCta {
+  const hasFile = Boolean(book.epub_path);
+  if (!hasFile) {
+    return { kind: 'find', label: 'Find', isPdf: false };
+  }
+  const isContinue = (book.reading_progress ?? 0) > 0 && book.reading_status !== 'finished';
+  return {
+    kind: isContinue ? 'continue' : 'read',
+    label: isContinue ? 'Continue' : 'Read',
+    isPdf: fileKind(book) === 'PDF'
+  };
+}
 
 export interface NowReadingPillProps {
   book: Book | null;
   hidden?: boolean;
   onRead: (book: Book) => void;
+  onFind: (book: Book) => void;
   onEdit: (book: Book) => void;
   onQuickUpdate: (book: Book, patch: Partial<Book>) => Promise<void>;
   onSaveMarginalia: (book: Book, note: string) => Promise<boolean>;
@@ -41,6 +63,7 @@ export const NowReadingPill: React.FC<NowReadingPillProps> = ({
   book,
   hidden = false,
   onRead,
+  onFind,
   onEdit,
   onQuickUpdate,
   onSaveMarginalia
@@ -115,8 +138,7 @@ export const NowReadingPill: React.FC<NowReadingPillProps> = ({
 
   if (!book || hidden) return null;
 
-  const hasFile = Boolean(book.epub_path);
-  const isPdf = hasFile && fileKind(book) === 'PDF';
+  const cta = nowReadingCta(book);
   const showCover = Boolean(book.cover_url) && failedCover !== book.cover_url;
   const progressPct = Math.max(0, Math.min(100, Math.round(book.reading_progress || 0)));
   const baselineMarginalia =
@@ -201,7 +223,7 @@ export const NowReadingPill: React.FC<NowReadingPillProps> = ({
   return (
     <div ref={containerRef} className="hidden md:block fixed top-4 right-4 z-30">
       {/* Frosted Espresso Glass Pill */}
-      <div className="inline-flex items-center gap-2.5 pl-3 pr-2 py-1.5 rounded-full bg-[#171614]/88 backdrop-blur-md border border-[#f4f1ea]/12 shadow-[0_10px_28px_rgba(0,0,0,0.48)] max-w-[340px]">
+      <div className="inline-flex items-center gap-2.5 pl-3 pr-2 py-1.5 rounded-full bg-[#171614]/88 backdrop-blur-md border border-[#f4f1ea]/12 shadow-[0_10px_28px_rgba(0,0,0,0.48)] max-w-[368px]">
         <div
           className="w-[18px] h-[25px] rounded-[2.5px] overflow-hidden shrink-0 border border-[#f4f1ea]/15 shadow-[0_2px_6px_rgba(0,0,0,0.5)]"
           style={{
@@ -245,31 +267,42 @@ export const NowReadingPill: React.FC<NowReadingPillProps> = ({
           <Info size={14} weight={open ? 'fill' : 'regular'} />
         </button>
 
-        {hasFile &&
-          (isPdf ? (
-            <a
-              href={api.fileUrl(book.id, true)}
-              target="_blank"
-              rel="noreferrer"
-              onClick={() => setOpen(false)}
-              className="inline-flex items-center gap-1 h-7 px-3 rounded-full bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/40 text-[#f4f1ea] text-[11.5px] font-medium no-underline cursor-pointer shrink-0 transition-colors"
-            >
-              <BookOpen size={12} weight="bold" />
-              <span>Read</span>
-            </a>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                setOpen(false);
-                onRead(book);
-              }}
-              className="inline-flex items-center gap-1 h-7 px-3 rounded-full bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/40 text-[#f4f1ea] text-[11.5px] font-medium cursor-pointer shrink-0 transition-colors"
-            >
-              <BookOpen size={12} weight="bold" />
-              <span>Read</span>
-            </button>
-          ))}
+        {cta.kind === 'find' ? (
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              onFind(book);
+            }}
+            className="inline-flex items-center gap-1 h-7 px-3 rounded-full bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/40 text-[#f4f1ea] text-[11.5px] font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+          >
+            <MagnifyingGlass size={12} weight="bold" />
+            <span>{cta.label}</span>
+          </button>
+        ) : cta.isPdf ? (
+          <a
+            href={api.fileUrl(book.id, true)}
+            target="_blank"
+            rel="noreferrer"
+            onClick={() => setOpen(false)}
+            className="inline-flex items-center gap-1 h-7 px-3 rounded-full bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/40 text-[#f4f1ea] text-[11.5px] font-medium no-underline cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+          >
+            <BookOpen size={12} weight="bold" />
+            <span>{cta.label}</span>
+          </a>
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              onRead(book);
+            }}
+            className="inline-flex items-center gap-1 h-7 px-3 rounded-full bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/40 text-[#f4f1ea] text-[11.5px] font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+          >
+            <BookOpen size={12} weight="bold" />
+            <span>{cta.label}</span>
+          </button>
+        )}
       </div>
 
       {/* Compact Details Popover */}
@@ -436,31 +469,42 @@ export const NowReadingPill: React.FC<NowReadingPillProps> = ({
               Edit details…
             </button>
 
-            {hasFile &&
-              (isPdf ? (
-                <a
-                  href={api.fileUrl(book.id, true)}
-                  target="_blank"
-                  rel="noreferrer"
-                  onClick={() => setOpen(false)}
-                  className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/40 text-[#f4f1ea] text-[12px] font-medium no-underline cursor-pointer transition-colors"
-                >
-                  <BookOpen size={13} weight="bold" />
-                  <span>Read</span>
-                </a>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpen(false);
-                    onRead(book);
-                  }}
-                  className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/40 text-[#f4f1ea] text-[12px] font-medium cursor-pointer transition-colors"
-                >
-                  <BookOpen size={13} weight="bold" />
-                  <span>Read</span>
-                </button>
-              ))}
+            {cta.kind === 'find' ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  onFind(book);
+                }}
+                className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/40 text-[#f4f1ea] text-[12px] font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+              >
+                <MagnifyingGlass size={13} weight="bold" />
+                <span>{cta.label}</span>
+              </button>
+            ) : cta.isPdf ? (
+              <a
+                href={api.fileUrl(book.id, true)}
+                target="_blank"
+                rel="noreferrer"
+                onClick={() => setOpen(false)}
+                className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/40 text-[#f4f1ea] text-[12px] font-medium no-underline cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+              >
+                <BookOpen size={13} weight="bold" />
+                <span>{cta.label}</span>
+              </a>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  onRead(book);
+                }}
+                className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/40 text-[#f4f1ea] text-[12px] font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+              >
+                <BookOpen size={13} weight="bold" />
+                <span>{cta.label}</span>
+              </button>
+            )}
           </div>
         </div>
       )}

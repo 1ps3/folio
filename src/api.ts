@@ -331,6 +331,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ option_id })
     }),
+  unvoteClubPoll: (clubId: string, pollId: string) =>
+    jsonFetch<ClubPoll>(`/api/clubs/${enc(clubId)}/polls/${enc(pollId)}/vote`, {
+      method: 'DELETE'
+    }),
   promoteClubPoll: (clubId: string, pollId: string, option_id?: string) =>
     jsonFetch<{ club: ClubSummary; poll: ClubPoll }>(
       `/api/clubs/${enc(clubId)}/polls/${enc(pollId)}/promote`,

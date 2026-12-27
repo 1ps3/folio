@@ -14,6 +14,8 @@ import {
 } from '@phosphor-icons/react';
 import { api } from '../api';
 import { CLUB_ACCENT_SWATCHES } from '../components/ClubModals';
+import { FolioSelect } from '../components/FolioSelect';
+import type { FolioSelectOption } from '../components/FolioSelect';
 import { errorText, isKindleConfigured } from '../format';
 import type {
   AppSettings,
@@ -62,6 +64,29 @@ const OPDS_PRESETS: Array<{ name: string; kind: DirectoryKind; url: string; desc
     kind: 'readarr',
     url: 'http://readarr:8787',
     description: 'Enable via: docker compose --profile arr up -d'
+  }
+];
+
+const DIRECTORY_KIND_OPTIONS: ReadonlyArray<FolioSelectOption> = [
+  {
+    value: 'opds',
+    label: 'Custom OPDS / Atom Feed URL',
+    subtitle: 'OPDS / Atom catalog feed'
+  },
+  {
+    value: 'local_folder',
+    label: 'Local Server Folder Path',
+    subtitle: 'Watch a folder on this server'
+  },
+  {
+    value: 'shelfmark',
+    label: 'Shelfmark Instance',
+    subtitle: 'Catalog bridge'
+  },
+  {
+    value: 'readarr',
+    label: 'Readarr API',
+    subtitle: 'Companion bridge'
   }
 ];
 
@@ -519,17 +544,16 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                   className={inputClass}
                 />
 
-                <select
+                <FolioSelect
+                  variant="default"
+                  size="sm"
                   value={kind}
-                  onChange={(e) => setKind(e.target.value as DirectoryKind)}
-                  aria-label="Directory kind"
-                  className={inputClass}
-                >
-                  <option value="opds">Custom OPDS / Atom Feed URL</option>
-                  <option value="local_folder">Local Server Folder Path</option>
-                  <option value="shelfmark">Shelfmark Instance</option>
-                  <option value="readarr">Readarr API</option>
-                </select>
+                  disabled={addingDirectory}
+                  onChange={(next) => setKind(next as DirectoryKind)}
+                  options={DIRECTORY_KIND_OPTIONS}
+                  ariaLabel="Directory kind"
+                  menuMinWidth={240}
+                />
 
                 <input
                   type="text"

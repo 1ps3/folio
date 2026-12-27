@@ -17,6 +17,8 @@ import { Book3D } from '../components/Book3D';
 import { BookPeek } from '../components/BookPeek';
 import { DigTabs } from '../components/DigTabs';
 import { downloadShare } from '../components/DownloadBar';
+import { FolioSelect } from '../components/FolioSelect';
+import type { FolioSelectOption } from '../components/FolioSelect';
 import { ResultActions, liveVersion } from '../components/ResultActions';
 import type { Desk } from '../components/ResultActions';
 import { useDialogFocus } from '../dialog';
@@ -61,6 +63,11 @@ const SEARCH_SCOPES: ReadonlyArray<{ id: SearchScope; label: string; placeholder
   { id: 'isbn', label: 'ISBN', placeholder: 'Search by 10- or 13-digit ISBN…' }
 ];
 
+const SEARCH_SCOPE_OPTIONS: ReadonlyArray<FolioSelectOption> = SEARCH_SCOPES.map((s) => ({
+  value: s.id,
+  label: s.label
+}));
+
 const LAYOUT_KEY = 'folio-dig-layout';
 type Layout = 'grid' | 'list';
 
@@ -82,6 +89,7 @@ interface NominateDialogProps {
 /** Compact club poll picker for nominating a Dig search result directly to an open poll. */
 const NominateDialog: React.FC<NominateDialogProps> = ({ result, clubs, onNominated, onClose }) => {
   const titleId = useId();
+  const clubLabelId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   const [selectedClubId, setSelectedClubId] = useState(clubs[0]?.id ?? '');
   const [polls, setPolls] = useState<ClubPoll[]>([]);
@@ -101,10 +109,23 @@ const NominateDialog: React.FC<NominateDialogProps> = ({ result, clubs, onNomina
 
   const busy = submittingId !== null;
   const activeClub = clubs.find((c) => c.id === selectedClubId) ?? clubs[0] ?? null;
+  const clubOptions = useMemo<ReadonlyArray<FolioSelectOption>>(
+    () =>
+      clubs.map((c) => ({
+        value: c.id,
+        label: c.name,
+        dot: c.accent_color || '#e2729b',
+        subtitle: c.current_pick?.title
+          ? c.current_pick.title
+          : `${c.member_count} ${c.member_count === 1 ? 'member' : 'members'}`
+      })),
+    [clubs]
+  );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (document.querySelector('[data-folio-select-listbox]')) return;
         e.preventDefault();
         e.stopPropagation();
         if (!busy) onClose();
@@ -260,24 +281,21 @@ const NominateDialog: React.FC<NominateDialogProps> = ({ result, clubs, onNomina
         {clubs.length > 1 && (
           <div className="mb-4">
             <label
+              id={clubLabelId}
               htmlFor="dig-nominate-club"
               className="block font-mono-editorial text-[10px] tracking-[0.12em] uppercase text-[#6f6a62] mb-1.5"
             >
               Book club
             </label>
-            <select
+            <FolioSelect
               id="dig-nominate-club"
+              ariaLabelledBy={clubLabelId}
+              variant="default"
               value={activeClub?.id ?? ''}
               disabled={busy}
-              onChange={(e) => setSelectedClubId(e.target.value)}
-              className="w-full bg-[#12110f] border border-[#f4f1ea]/15 rounded-xl px-3 py-2 text-[13px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
-            >
-              {clubs.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
+              onChange={setSelectedClubId}
+              options={clubOptions}
+            />
           </div>
         )}
 
@@ -473,6 +491,12 @@ export const DigView: React.FC<DigViewProps> = ({
     runSearch(query, sourceId, scope);
   };
 
+  const handleScopeChange = (nextVal: string) => {
+    const next = nextVal as SearchScope;
+    setScope(next);
+    if (query.trim()) runSearch(query, selectedSource, next);
+  };
+
   const activeScopeMeta = SEARCH_SCOPES.find((s) => s.id === scope) ?? SEARCH_SCOPES[0];
 
   const pickLayout = (next: Layout) => {
@@ -563,22 +587,17 @@ export const DigView: React.FC<DigViewProps> = ({
         <form onSubmit={handleSubmit} className="flex items-center gap-2 flex-1 min-w-0">
           <div className="flex-1 min-w-0 h-10 flex items-center gap-2 bg-[#12110f] border border-[#f4f1ea]/15 rounded-[10px] pl-3 pr-1.5 shadow-[inset_0_2px_5px_rgba(0,0,0,0.24)] focus-within:border-[#e2729b] focus-within:shadow-[0_0_0_3px_rgba(226,114,155,0.14)] transition-all">
             <MagnifyingGlass size={15} className="text-[#e2729b] shrink-0 pointer-events-none" />
-            <select
-              value={scope}
-              onChange={(e) => {
-                const next = e.target.value as SearchScope;
-                setScope(next);
-                if (query.trim()) runSearch(query, selectedSource, next);
-              }}
-              aria-label="Search field"
-              className="hidden sm:block bg-transparent border-0 text-[#c9c4ba] hover:text-[#f4f1ea] font-mono-editorial text-[11px] py-1 cursor-pointer focus:outline-none shrink-0"
-            >
-              {SEARCH_SCOPES.map((s) => (
-                <option key={s.id} value={s.id} className="bg-[#191714] text-[#f4f1ea]">
-                  {s.label}
-                </option>
-              ))}
-            </select>
+            <div className="hidden sm:flex items-center h-8 shrink-0">
+              <FolioSelect
+                variant="ghost"
+                align="left"
+                menuMinWidth={168}
+                value={scope}
+                onChange={handleScopeChange}
+                options={SEARCH_SCOPE_OPTIONS}
+                ariaLabel="Search field"
+              />
+            </div>
             <span className="hidden sm:block w-px h-[18px] bg-[#f4f1ea]/12 shrink-0" aria-hidden="true" />
             <input
               type="text"
@@ -729,22 +748,16 @@ export const DigView: React.FC<DigViewProps> = ({
             )}
           </div>
 
-          <select
+          <FolioSelect
+            variant="compact"
+            className="sm:hidden flex-1 min-w-0"
+            triggerClassName="w-full h-10"
+            menuMinWidth={168}
             value={scope}
-            onChange={(e) => {
-              const next = e.target.value as SearchScope;
-              setScope(next);
-              if (query.trim()) runSearch(query, selectedSource, next);
-            }}
-            aria-label="Search field"
-            className="sm:hidden h-10 flex-1 min-w-0 bg-[#12110f] border border-[#f4f1ea]/15 rounded-[10px] pl-3 text-[#c9c4ba] hover:text-[#f4f1ea] font-mono-editorial text-[11px] cursor-pointer focus:outline-none focus:border-[#e2729b]"
-          >
-            {SEARCH_SCOPES.map((s) => (
-              <option key={s.id} value={s.id} className="bg-[#191714] text-[#f4f1ea]">
-                {s.label}
-              </option>
-            ))}
-          </select>
+            onChange={handleScopeChange}
+            options={SEARCH_SCOPE_OPTIONS}
+            ariaLabel="Search field"
+          />
 
           {/* [grid | list] Layout Toggle */}
           <div

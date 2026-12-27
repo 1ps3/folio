@@ -18,6 +18,8 @@ import { BatchBar } from '../components/BatchBar';
 import { Book3D, getBook3DDimensions } from '../components/Book3D';
 import { DownloadBar } from '../components/DownloadBar';
 import { EmptyShelfScene } from '../components/EmptyShelfScene';
+import { FolioSelect } from '../components/FolioSelect';
+import type { FolioSelectOption } from '../components/FolioSelect';
 import { BrassBookend, CandleSideStack, LeaningPostcard, TrailingPlant } from '../components/ShelfDecor';
 import { ShelfDragLayer, ShelfSpine } from '../components/ShelfDragLayer';
 import { ShelfSettingsSheet } from '../components/ShelfSettingsSheet';
@@ -553,6 +555,25 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   /** The books stand as they do on the real shelf, so they can be put elsewhere on it. */
   const inShelfOrder = sort === 'shelf' && !narrowed && selectedShelfId !== 'kindle';
   const chosenBooks = chosen ? filtered.filter((b) => chosen.has(b.id)) : [];
+
+  const sortOptions = useMemo<FolioSelectOption[]>(
+    () => SORTS.map(({ id, label }) => ({ value: id, label })),
+    []
+  );
+
+  const moveShelfOptions = useMemo<FolioSelectOption[]>(
+    () =>
+      sortedShelves.map((s) => ({
+        value: s.id,
+        label: s.name,
+        subtitle:
+          s.room && s.room.trim().toLowerCase() !== s.name.trim().toLowerCase()
+            ? s.room
+            : undefined,
+        dot: s.color || '#e2729b'
+      })),
+    [sortedShelves]
+  );
 
   useEffect(() => {
     cancelRoulette();
@@ -1227,18 +1248,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             </button>
           )}
         </div>
-        <select
+        <FolioSelect
+          variant="compact"
+          align="right"
+          menuMinWidth={176}
           value={sort}
-          onChange={(e) => pickSort(e.target.value as SortId)}
-          aria-label="Order of the books"
-          className="h-10 flex-1 sm:flex-none min-w-0 bg-[#12110f] border border-[#f4f1ea]/15 rounded-[10px] px-3 text-[12.5px] text-[#c9c4ba] focus:outline-none focus:border-[#e2729b]"
-        >
-          {SORTS.map(({ id, label }) => (
-            <option key={id} value={id}>
-              {label}
-            </option>
-          ))}
-        </select>
+          onChange={(next) => pickSort(next as SortId)}
+          options={sortOptions}
+          ariaLabel="Order of the books"
+          className="flex-1 sm:flex-none"
+          triggerClassName="w-full h-10! rounded-[10px]! px-3! text-[12.5px]!"
+        />
         <button
           type="button"
           onClick={() => {
@@ -1786,19 +1806,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
                 {/* Physical Shelf Position Controls */}
                 <div className="flex items-center justify-center sm:justify-start gap-2 flex-wrap pt-2 border-t border-[#f4f1ea]/10">
-                  <select
+                  <FolioSelect
+                    variant="compact"
+                    size="sm"
                     value={pulledBook.shelf_id || ''}
                     disabled={movingPosition}
-                    onChange={(e) => handleMoveShelfGuarded(pulledBook, e.target.value)}
-                    aria-label="Move book to room shelf"
-                    className="bg-[#12110f] border border-[#f4f1ea]/15 rounded-md px-2.5 py-1 font-mono-editorial text-[11px] text-[#c9c4ba] focus:outline-none focus:border-[#e2729b] max-w-full disabled:opacity-55"
-                  >
-                    {sortedShelves.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        Move to: {s.name}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(nextShelfId) => handleMoveShelfGuarded(pulledBook, nextShelfId)}
+                    options={moveShelfOptions}
+                    placeholder="Move to shelf…"
+                    ariaLabel="Move book to room shelf"
+                    menuMinWidth={200}
+                    className="max-w-full"
+                    triggerClassName="max-w-[220px] font-mono-editorial text-[11px]!"
+                  />
 
                   {inShelfOrder && (
                     <>

@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   ArrowsClockwise,
   Check,
@@ -22,6 +22,7 @@ import type {
   ClubSummary,
   SearchResult
 } from '../types';
+import { FolioSelect, type FolioSelectOption } from './FolioSelect';
 
 /** Folio warm cloth accent swatches for Book Clubs & reader avatars. */
 export const CLUB_ACCENT_SWATCHES: ReadonlyArray<{ name: string; color: string }> = [
@@ -94,6 +95,7 @@ const ClubModalShell: React.FC<ModalShellProps> = ({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !busy) {
+        if (document.querySelector('[data-folio-select-listbox]')) return;
         e.preventDefault();
         onClose();
       }
@@ -353,6 +355,18 @@ export const CreateClubModal: React.FC<CreateClubModalProps> = ({
 
   const trimmedName = name.trim();
   const chosenBook = pickBookId ? books.find((b) => b.id === pickBookId) ?? null : null;
+  const pickOptions = useMemo<FolioSelectOption[]>(
+    () => [
+      { value: '', label: 'None (pick later)' },
+      ...books.map((b) => ({
+        value: b.id,
+        label: b.title,
+        subtitle: b.author || undefined,
+        dot: b.spine_color || undefined
+      }))
+    ],
+    [books]
+  );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -411,24 +425,18 @@ export const CreateClubModal: React.FC<CreateClubModalProps> = ({
         />
 
         <div className="flex flex-col gap-1.5">
-          <label htmlFor="create-club-pick" className={labelClass}>
+          <label id="create-club-pick-label" htmlFor="create-club-pick" className={labelClass}>
             First book pick (optional)
           </label>
-          <select
+          <FolioSelect
             id="create-club-pick"
+            ariaLabelledBy="create-club-pick-label"
+            variant="default"
             value={pickBookId}
             disabled={submitting}
-            onChange={(e) => setPickBookId(e.target.value)}
-            className={fieldClass}
-          >
-            <option value="">Decide later with a club poll</option>
-            {books.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.title}
-                {b.author ? ` — ${b.author}` : ''}
-              </option>
-            ))}
-          </select>
+            onChange={(val) => setPickBookId(val)}
+            options={pickOptions}
+          />
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -726,6 +734,16 @@ export const EditClubModal: React.FC<EditClubModalProps> = ({
     currentPick?.book_id && books.some((b) => b.id === currentPick.book_id)
       ? currentPick.book_id
       : '';
+  const pickOptions = useMemo<FolioSelectOption[]>(
+    () =>
+      books.map((b) => ({
+        value: b.id,
+        label: b.title,
+        subtitle: b.author || undefined,
+        dot: b.spine_color || undefined
+      })),
+    [books]
+  );
 
   return (
     <ClubModalShell
@@ -762,7 +780,7 @@ export const EditClubModal: React.FC<EditClubModalProps> = ({
         {/* Current Pick */}
         <div className="flex flex-col gap-2">
           <div className="flex items-center justify-between">
-            <label htmlFor="edit-club-pick" className={labelClass}>
+            <label id="edit-club-pick-label" htmlFor="edit-club-pick" className={labelClass}>
               Current pick
             </label>
             {currentPick && (
@@ -807,12 +825,16 @@ export const EditClubModal: React.FC<EditClubModalProps> = ({
               </div>
             </div>
           )}
-          <select
+          <FolioSelect
             id="edit-club-pick"
+            ariaLabelledBy="edit-club-pick-label"
+            variant="default"
             value={selectedBookId}
             disabled={busy}
-            onChange={(e) => {
-              const id = e.target.value;
+            placeholder={
+              currentPick ? 'Switch pick from your shelves…' : 'Choose from your shelves…'
+            }
+            onChange={(id) => {
               if (!id) return;
               const match = books.find((b) => b.id === id);
               if (match) {
@@ -820,18 +842,8 @@ export const EditClubModal: React.FC<EditClubModalProps> = ({
                 setPickDirty(true);
               }
             }}
-            className={fieldClass}
-          >
-            <option value="">
-              {currentPick ? 'Switch pick from your shelves…' : 'Choose from your shelves…'}
-            </option>
-            {books.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.title}
-                {b.author ? ` — ${b.author}` : ''}
-              </option>
-            ))}
-          </select>
+            options={pickOptions}
+          />
         </div>
 
         {/* Schedule */}

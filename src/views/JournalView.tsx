@@ -325,45 +325,46 @@ export const JournalView: React.FC<JournalViewProps> = ({
 
   return (
     <section className="folio-page">
-      <header className="pb-5 sm:pb-6 mb-6 border-b border-[#f4f1ea]/10">
-        <div className="flex items-center justify-between gap-3">
-          <h1 className="text-[34px] sm:text-[48px] leading-[0.98] font-bold tracking-[-0.048em] text-[#f4f1ea] m-0">
-            The folio
-            <em className="font-serif-editorial font-normal italic text-[#e2729b] tracking-[-0.025em] ml-1.5 text-[1.07em]">
+      <header className="folio-page-header">
+        <div>
+          <div className="folio-eyebrow">THE FOLIO JOURNAL</div>
+          <h1 className="folio-page-title">
+            The folio{' '}
+            <em className="font-serif-editorial font-normal italic text-[#e2729b] tracking-[-0.025em] ml-1">
               journal
             </em>
           </h1>
-
-          <div className="flex items-center gap-2 shrink-0">
-            {books.length > 0 && (
-              <button
-                type="button"
-                onClick={handlePullRandom}
-                title="Pull one for me"
-                aria-label="Pull one for me"
-                className="w-9 h-9 rounded-full grid place-items-center bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/12 hover:border-[#e2729b]/55 text-[#c9c4ba] hover:text-[#e2729b] cursor-pointer transition-colors"
-              >
-                <Sparkle size={16} />
-              </button>
-            )}
-            {onOpenLedger && (
-              <button
-                type="button"
-                onClick={onOpenLedger}
-                title={finishedCount > 0 ? `Reading ledger · ${finishedCount} finished` : 'Reading ledger'}
-                aria-label={finishedCount > 0 ? `Open reading ledger (${finishedCount} finished)` : 'Open reading ledger'}
-                className="w-9 h-9 rounded-full grid place-items-center bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/12 hover:border-[#e2729b]/55 text-[#c9c4ba] hover:text-[#e2729b] cursor-pointer transition-colors"
-              >
-                <BookBookmark size={16} />
-              </button>
-            )}
-          </div>
         </div>
 
-        <p className="mt-2 font-serif-editorial italic text-[13.5px] sm:text-[14px] text-[#8f887d] mb-0">
-          {subtitle}
-        </p>
+        <div className="flex items-center gap-2 shrink-0">
+          {books.length > 0 && (
+            <button
+              type="button"
+              onClick={handlePullRandom}
+              title="Pull one for me"
+              aria-label="Pull one for me"
+              className="w-9 h-9 rounded-full grid place-items-center bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/12 hover:border-[#e2729b]/55 text-[#c9c4ba] hover:text-[#e2729b] cursor-pointer transition-colors"
+            >
+              <Sparkle size={16} />
+            </button>
+          )}
+          {onOpenLedger && (
+            <button
+              type="button"
+              onClick={onOpenLedger}
+              title={finishedCount > 0 ? `Reading ledger · ${finishedCount} finished` : 'Reading ledger'}
+              aria-label={finishedCount > 0 ? `Open reading ledger (${finishedCount} finished)` : 'Open reading ledger'}
+              className="w-9 h-9 rounded-full grid place-items-center bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/12 hover:border-[#e2729b]/55 text-[#c9c4ba] hover:text-[#e2729b] cursor-pointer transition-colors"
+            >
+              <BookBookmark size={16} />
+            </button>
+          )}
+        </div>
       </header>
+
+      <p className="font-serif-editorial italic text-[13.5px] sm:text-[14px] text-[#8f887d] mt-0 mb-5">
+        {subtitle}
+      </p>
 
       {book ? (
         <div className="grid grid-cols-1 sm:grid-cols-[224px_minmax(0,1fr)] gap-6 sm:gap-10 items-center pt-1 pb-8 text-center sm:text-left">

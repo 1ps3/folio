@@ -1,5 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, BookOpen, DownloadSimple } from '@phosphor-icons/react';
+import { FolioSelect } from '../components/FolioSelect';
+import type { FolioSelectOption } from '../components/FolioSelect';
 import { isOnKindle } from '../format';
 import type { Book } from '../types';
 
@@ -121,6 +123,10 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
 
   const [selectedYear, setSelectedYear] = useState<string>(years[0] || currentYear);
   const effectiveYear = years.includes(selectedYear) ? selectedYear : years[0] || currentYear;
+  const yearOptions = useMemo<FolioSelectOption[]>(
+    () => years.map((yr) => ({ value: yr, label: `Edition ${yr}` })),
+    [years]
+  );
 
   const [returningIds, setReturningIds] = useState<ReadonlySet<string>>(() => new Set());
   const returningGuardRef = useRef<Set<string>>(new Set());
@@ -399,18 +405,16 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          <select
+          <FolioSelect
+            variant="compact"
+            align="right"
+            menuMinWidth={150}
             value={effectiveYear}
-            onChange={(e) => setSelectedYear(e.target.value)}
-            aria-label="Choose broadsheet year"
-            className="h-9 bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg px-3 font-mono-editorial text-[12px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
-          >
-            {years.map((yr) => (
-              <option key={yr} value={yr}>
-                Edition {yr}
-              </option>
-            ))}
-          </select>
+            onChange={setSelectedYear}
+            options={yearOptions}
+            ariaLabel="Choose broadsheet year"
+            triggerClassName="font-mono-editorial"
+          />
 
           <button
             type="button"

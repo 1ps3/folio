@@ -1297,7 +1297,7 @@ body:has(.batch-bar) .receipt { display: none; }
     line-height: 1.2;
     letter-spacing: 0.14em;
     text-transform: uppercase;
-    color: var(--faint);
+    color: var(--accent);
     margin-bottom: 6px;
   }
 

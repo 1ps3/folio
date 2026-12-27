@@ -964,6 +964,7 @@ describe('clubs lifecycle, privacy, spoiler redaction, polls, copies, leave clea
       ['POST', `/api/clubs/${clubA.id}/polls`, { title: 'Intrude' }],
       ['POST', `/api/clubs/${clubA.id}/polls/${openPollA.id}/options`, { title: 'Intrude' }],
       ['POST', `/api/clubs/${clubA.id}/polls/${openPollA.id}/vote`, { option_id: openPollA.options[0].id }],
+      ['DELETE', `/api/clubs/${clubA.id}/polls/${openPollA.id}/vote`],
       ['POST', `/api/clubs/${clubA.id}/polls/${openPollA.id}/promote`, {}],
       ['GET', `/api/clubs/${clubA.id}/copies`],
       ['POST', `/api/clubs/${clubA.id}/copies`, { title: 'Intrude' }],
@@ -981,6 +982,7 @@ describe('clubs lifecycle, privacy, spoiler redaction, polls, copies, leave clea
     assert.equal((await reqJson(app, 'POST', `/api/clubs/${clubA.id}/threads/${generalB.id}/messages`, { body: 'Cross' }, alice.headers)).statusCode, 404);
     assert.equal((await reqJson(app, 'POST', `/api/clubs/${clubA.id}/polls/${pollB.id}/options`, { title: 'Cross' }, alice.headers)).statusCode, 404);
     assert.equal((await reqJson(app, 'POST', `/api/clubs/${clubA.id}/polls/${pollB.id}/vote`, { option_id: optB.id }, alice.headers)).statusCode, 404);
+    assert.equal((await app.inject({ method: 'DELETE', url: `/api/clubs/${clubA.id}/polls/${pollB.id}/vote`, headers: alice.headers })).statusCode, 404);
     assert.equal((await reqJson(app, 'POST', `/api/clubs/${clubA.id}/polls/${openPollA.id}/vote`, { option_id: optB.id }, alice.headers)).statusCode, 404);
     assert.equal((await reqJson(app, 'POST', `/api/clubs/${clubA.id}/polls/${openPollA.id}/promote`, { option_id: optB.id }, alice.headers)).statusCode, 404);
     assert.equal((await reqJson(app, 'POST', `/api/clubs/${clubA.id}/polls/${pollB.id}/promote`, {}, alice.headers)).statusCode, 404);
@@ -1020,6 +1022,158 @@ describe('clubs lifecycle, privacy, spoiler redaction, polls, copies, leave clea
     assert.equal(eveLeaves.statusCode, 200);
     assert.deepEqual(eveLeaves.json(), { ok: true, deleted: true });
     assert.equal((await app.inject({ method: 'GET', url: `/api/clubs/${clubB.id}`, headers: eve.headers })).statusCode, 404);
+  });
+
+  test('poll vote toggle-off, switching, null/empty unvote, DELETE /vote idempotency, closed-poll 409, and access checks', async () => {
+    const host = await createProfile(app, 'Poll Host', '#e2729b');
+    const member = await createProfile(app, 'Poll Member', '#7da3eb');
+    const outsider = await createProfile(app, 'Poll Outsider', '#c86464');
+
+    const club1 = (await reqJson(app, 'POST', '/api/clubs', { name: 'Poll Toggle Club' }, host.headers)).json().club;
+    const club2 = (await reqJson(app, 'POST', '/api/clubs', { name: 'Other Poll Club' }, outsider.headers)).json().club;
+    await reqJson(app, 'POST', '/api/clubs/join', { invite_code: club1.invite_code }, member.headers);
+
+    try {
+      const poll = (await reqJson(app, 'POST', `/api/clubs/${club1.id}/polls`, {
+        title: 'Spring Pick',
+        options: [
+          { title: 'Solaris', author: 'Stanislaw Lem' },
+          { title: 'Roadside Picnic', author: 'Arkady & Boris Strugatsky' }
+        ]
+      }, host.headers)).json();
+      const [optA, optB] = poll.options;
+
+      const otherPoll = (await reqJson(app, 'POST', `/api/clubs/${club2.id}/polls`, {
+        title: 'Outsider Pick',
+        options: [{ title: 'Hidden Book' }]
+      }, outsider.headers)).json();
+
+      // 1. Vote for optA, then POST same optA again -> toggles vote OFF cleanly
+      const voteA = await reqJson(app, 'POST', `/api/clubs/${club1.id}/polls/${poll.id}/vote`, { option_id: optA.id }, host.headers);
+      assert.equal(voteA.statusCode, 200);
+      assert.equal(voteA.json().my_vote_option_id, optA.id);
+      assert.equal(voteA.json().options.find((o) => o.id === optA.id).vote_count, 1);
+      assert.equal(voteA.json().total_votes, 1);
+
+      const toggleOff = await reqJson(app, 'POST', `/api/clubs/${club1.id}/polls/${poll.id}/vote`, { option_id: optA.id }, host.headers);
+      assert.equal(toggleOff.statusCode, 200);
+      assert.equal(toggleOff.json().my_vote_option_id, null);
+      assert.equal(toggleOff.json().options.find((o) => o.id === optA.id).vote_count, 0);
+      assert.equal(toggleOff.json().options.find((o) => o.id === optB.id).vote_count, 0);
+      assert.equal(toggleOff.json().total_votes, 0);
+
+      // 2. Re-vote optA, then switch cleanly to optB
+      const revoteA = await reqJson(app, 'POST', `/api/clubs/${club1.id}/polls/${poll.id}/vote`, { option_id: optA.id }, host.headers);
+      assert.equal(revoteA.statusCode, 200);
+      assert.equal(revoteA.json().my_vote_option_id, optA.id);
+      assert.equal(revoteA.json().total_votes, 1);
+
+      const switchB = await reqJson(app, 'POST', `/api/clubs/${club1.id}/polls/${poll.id}/vote`, { option_id: optB.id }, host.headers);
+      assert.equal(switchB.statusCode, 200);
+      assert.equal(switchB.json().my_vote_option_id, optB.id);
+      assert.equal(switchB.json().options.find((o) => o.id === optA.id).vote_count, 0);
+      assert.equal(switchB.json().options.find((o) => o.id === optB.id).vote_count, 1);
+      assert.equal(switchB.json().total_votes, 1);
+
+      // 3. Explicit unvote via POST { option_id: null } and POST { option_id: '' }
+      const unvoteNull = await reqJson(app, 'POST', `/api/clubs/${club1.id}/polls/${poll.id}/vote`, { option_id: null }, host.headers);
+      assert.equal(unvoteNull.statusCode, 200);
+      assert.equal(unvoteNull.json().my_vote_option_id, null);
+      assert.equal(unvoteNull.json().options.find((o) => o.id === optB.id).vote_count, 0);
+      assert.equal(unvoteNull.json().total_votes, 0);
+
+      await reqJson(app, 'POST', `/api/clubs/${club1.id}/polls/${poll.id}/vote`, { option_id: optA.id }, host.headers);
+      const unvoteEmpty = await reqJson(app, 'POST', `/api/clubs/${club1.id}/polls/${poll.id}/vote`, { option_id: '' }, host.headers);
+      assert.equal(unvoteEmpty.statusCode, 200);
+      assert.equal(unvoteEmpty.json().my_vote_option_id, null);
+      assert.equal(unvoteEmpty.json().options.find((o) => o.id === optA.id).vote_count, 0);
+      assert.equal(unvoteEmpty.json().total_votes, 0);
+
+      // 4. DELETE /api/clubs/:id/polls/:pollId/vote removes only caller's vote and is idempotent
+      await reqJson(app, 'POST', `/api/clubs/${club1.id}/polls/${poll.id}/vote`, { option_id: optA.id }, host.headers);
+      await reqJson(app, 'POST', `/api/clubs/${club1.id}/polls/${poll.id}/vote`, { option_id: optB.id }, member.headers);
+
+      const delHost = await app.inject({
+        method: 'DELETE',
+        url: `/api/clubs/${club1.id}/polls/${poll.id}/vote`,
+        headers: host.headers
+      });
+      assert.equal(delHost.statusCode, 200);
+      assert.equal(delHost.json().my_vote_option_id, null);
+      assert.equal(delHost.json().options.find((o) => o.id === optA.id).vote_count, 0);
+      assert.equal(delHost.json().options.find((o) => o.id === optB.id).vote_count, 1);
+      assert.equal(delHost.json().total_votes, 1);
+
+      // Idempotent DELETE when caller has no vote
+      const delHostAgain = await app.inject({
+        method: 'DELETE',
+        url: `/api/clubs/${club1.id}/polls/${poll.id}/vote`,
+        headers: host.headers
+      });
+      assert.equal(delHostAgain.statusCode, 200);
+      assert.equal(delHostAgain.json().my_vote_option_id, null);
+      assert.equal(delHostAgain.json().options.find((o) => o.id === optB.id).vote_count, 1);
+      assert.equal(delHostAgain.json().total_votes, 1);
+
+      const delMember = await app.inject({
+        method: 'DELETE',
+        url: `/api/clubs/${club1.id}/polls/${poll.id}/vote`,
+        headers: member.headers
+      });
+      assert.equal(delMember.statusCode, 200);
+      assert.equal(delMember.json().my_vote_option_id, null);
+      assert.equal(delMember.json().options.find((o) => o.id === optB.id).vote_count, 0);
+      assert.equal(delMember.json().total_votes, 0);
+
+      // 5. Auth & IDOR checks on DELETE /vote (unprofiled -> 403, non-member -> 403, cross-club / missing poll -> 404)
+      const delUnprofiled = await app.inject({
+        method: 'DELETE',
+        url: `/api/clubs/${club1.id}/polls/${poll.id}/vote`
+      });
+      assert.equal(delUnprofiled.statusCode, 403);
+      assert.equal(delUnprofiled.json().code, 'CLUB_PROFILE_REQUIRED');
+
+      const delOutsider = await app.inject({
+        method: 'DELETE',
+        url: `/api/clubs/${club1.id}/polls/${poll.id}/vote`,
+        headers: outsider.headers
+      });
+      assert.equal(delOutsider.statusCode, 403);
+
+      const delCrossClub = await app.inject({
+        method: 'DELETE',
+        url: `/api/clubs/${club1.id}/polls/${otherPoll.id}/vote`,
+        headers: host.headers
+      });
+      assert.equal(delCrossClub.statusCode, 404);
+
+      const delMissingPoll = await app.inject({
+        method: 'DELETE',
+        url: `/api/clubs/${club1.id}/polls/poll-missing/vote`,
+        headers: host.headers
+      });
+      assert.equal(delMissingPoll.statusCode, 404);
+
+      // 6. Closed poll rejects POST vote/toggle/unvote and DELETE /vote with 409
+      await reqJson(app, 'POST', `/api/clubs/${club1.id}/polls/${poll.id}/vote`, { option_id: optA.id }, host.headers);
+      const promoted = await reqJson(app, 'POST', `/api/clubs/${club1.id}/polls/${poll.id}/promote`, {}, host.headers);
+      assert.equal(promoted.statusCode, 200);
+      assert.equal(promoted.json().poll.status, 'closed');
+
+      const closedToggle = await reqJson(app, 'POST', `/api/clubs/${club1.id}/polls/${poll.id}/vote`, { option_id: optA.id }, host.headers);
+      assert.equal(closedToggle.statusCode, 409);
+      const closedNull = await reqJson(app, 'POST', `/api/clubs/${club1.id}/polls/${poll.id}/vote`, { option_id: null }, host.headers);
+      assert.equal(closedNull.statusCode, 409);
+      const closedDelete = await app.inject({
+        method: 'DELETE',
+        url: `/api/clubs/${club1.id}/polls/${poll.id}/vote`,
+        headers: host.headers
+      });
+      assert.equal(closedDelete.statusCode, 409);
+    } finally {
+      await app.inject({ method: 'DELETE', url: `/api/clubs/${club1.id}`, headers: host.headers });
+      await app.inject({ method: 'DELETE', url: `/api/clubs/${club2.id}`, headers: outsider.headers });
+    }
   });
 });
 
@@ -1128,6 +1282,65 @@ describe('SSE live stream hardening, auth/CSRF coverage, and service worker excl
       await liveApp.close();
     } finally {
       for (const s of streams) s.req?.destroy();
+      await liveApp.close().catch(() => {});
+    }
+  });
+
+  test('SSE broadcasts poll events on vote toggle-off and DELETE /vote', async () => {
+    const liveApp = await buildApp({ logLevel: 'silent' });
+    const address = await liveApp.listen({ port: 0, host: '127.0.0.1' });
+    const { port } = new URL(address);
+    const streams = [];
+    let clubId = '';
+    let host;
+    try {
+      host = await createProfile(liveApp, 'Poll SSE Host');
+      const member = await createProfile(liveApp, 'Poll SSE Member');
+      const club = (await reqJson(liveApp, 'POST', '/api/clubs', { name: 'Poll SSE Club' }, host.headers)).json();
+      clubId = club.club.id;
+      await reqJson(liveApp, 'POST', '/api/clubs/join', { invite_code: club.club.invite_code }, member.headers);
+
+      const poll = (await reqJson(liveApp, 'POST', `/api/clubs/${clubId}/polls`, {
+        title: 'SSE Vote Poll',
+        options: [{ title: 'Ficciones', author: 'Jorge Luis Borges' }]
+      }, host.headers)).json();
+      const optId = poll.options[0].id;
+
+      const hostStream = await openSse(port, clubId, host.cookie);
+      streams.push(hostStream);
+
+      const countPollEvents = () =>
+        (hostStream.data.match(new RegExp(`"type":"poll","poll_id":"${poll.id}"`, 'g')) || []).length;
+
+      // Vote on option
+      const v1 = await reqJson(liveApp, 'POST', `/api/clubs/${clubId}/polls/${poll.id}/vote`, { option_id: optId }, member.headers);
+      assert.equal(v1.statusCode, 200);
+      await waitFor(() => countPollEvents() >= 1, 3000, 'SSE poll event on initial vote');
+
+      // Toggle vote OFF via POST same option_id
+      const v2 = await reqJson(liveApp, 'POST', `/api/clubs/${clubId}/polls/${poll.id}/vote`, { option_id: optId }, member.headers);
+      assert.equal(v2.statusCode, 200);
+      assert.equal(v2.json().my_vote_option_id, null);
+      await waitFor(() => countPollEvents() >= 2, 3000, 'SSE poll event on toggle-off POST');
+
+      // Vote again, then unvote via DELETE /vote
+      const v3 = await reqJson(liveApp, 'POST', `/api/clubs/${clubId}/polls/${poll.id}/vote`, { option_id: optId }, member.headers);
+      assert.equal(v3.statusCode, 200);
+      await waitFor(() => countPollEvents() >= 3, 3000, 'SSE poll event on re-vote');
+
+      const del = await liveApp.inject({
+        method: 'DELETE',
+        url: `/api/clubs/${clubId}/polls/${poll.id}/vote`,
+        headers: member.headers
+      });
+      assert.equal(del.statusCode, 200);
+      assert.equal(del.json().my_vote_option_id, null);
+      await waitFor(() => countPollEvents() >= 4, 3000, 'SSE poll event on DELETE /vote');
+    } finally {
+      for (const s of streams) s.req?.destroy();
+      if (clubId && host) {
+        await liveApp.inject({ method: 'DELETE', url: `/api/clubs/${clubId}`, headers: host.headers }).catch(() => {});
+      }
       await liveApp.close().catch(() => {});
     }
   });

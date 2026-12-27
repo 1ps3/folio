@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { PaperPlaneTilt, Trash } from '@phosphor-icons/react';
 import type { Book, Shelf } from '../types';
+import { FolioSelect, type FolioSelectOption } from './FolioSelect';
 
 type Steps = (at: number) => void;
 
@@ -42,6 +43,16 @@ export const BatchBar: React.FC<BatchBarProps> = ({
   // The question was about the books chosen then.
   const chosenIds = books.map((b) => b.id).join(' ');
   useEffect(() => setConfirming(false), [chosenIds]);
+
+  const shelfOptions = useMemo<FolioSelectOption[]>(
+    () =>
+      shelves.map((s) => ({
+        value: s.id,
+        label: s.name,
+        dot: s.color || undefined
+      })),
+    [shelves]
+  );
 
   const run = async (verb: string, act: (onStep: Steps) => Promise<string[]>) => {
     if (busyRef.current || busy) return;
@@ -88,23 +99,20 @@ export const BatchBar: React.FC<BatchBarProps> = ({
           >
             <PaperPlaneTilt size={14} /> To Kindle
           </button>
-          <select
+          <FolioSelect
+            variant="compact"
             value=""
-            onChange={(e) => {
-              const shelfId = e.target.value;
+            onChange={(shelfId) => {
               if (shelfId) run('Moving', (onStep) => onMove(books, shelfId, onStep));
             }}
             disabled={none || busy}
-            aria-label="Move the selected books to a shelf"
-            className="h-10 flex-1 sm:flex-none sm:w-[136px] min-w-0 bg-[#12110f] border border-[#f4f1ea]/15 focus:border-[#e2729b] focus:outline-none rounded-lg px-2.5 text-[12.5px] text-[#c9c4ba] disabled:opacity-40 transition-colors"
-          >
-            <option value="">Move to…</option>
-            {shelves.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </select>
+            placeholder="Move to shelf…"
+            ariaLabel="Move the selected books to a shelf"
+            className="flex-1 sm:flex-none"
+            triggerClassName="w-full sm:w-[150px] h-10! px-2.5! text-[12.5px]!"
+            menuMinWidth={200}
+            options={shelfOptions}
+          />
           <button
             type="button"
             onClick={() => (confirming ? run('Removing', (onStep) => onRemove(books, onStep)) : setConfirming(true))}

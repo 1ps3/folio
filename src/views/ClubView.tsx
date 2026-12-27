@@ -29,6 +29,8 @@ import {
 import { ApiError, api } from '../api';
 import { Book3D } from '../components/Book3D';
 import { EditClubModal, NominateBookModal } from '../components/ClubModals';
+import { FolioSelect } from '../components/FolioSelect';
+import type { FolioSelectOption } from '../components/FolioSelect';
 import { clothFrom } from '../cover';
 import { isSameBook } from '../duplicates';
 import { playShelfSlide } from '../foley';
@@ -67,6 +69,13 @@ export interface ClubViewProps {
 
 const POLL_FALLBACK_POLL_MS = 15_000;
 const SSE_MAX_ERRORS = 3;
+
+const CLUB_TAB_EYEBROW: Record<ClubTab, string> = {
+  club: 'BOOK CLUB · HOME',
+  chat: 'BOOK CLUB · CHAT',
+  polls: 'BOOK CLUB · POLLS',
+  shelf: 'BOOK CLUB · COPIES'
+};
 
 const fieldClass =
   'w-full min-w-0 bg-[#12110f] border border-[#f4f1ea]/15 rounded-xl px-3 py-2 text-[13px] text-[#f4f1ea] placeholder:text-[#6f6a62] focus:outline-none focus:border-[#e2729b] transition-colors';
@@ -780,6 +789,19 @@ export const ClubView: React.FC<ClubViewProps> = ({
 
   const previewPoll = openPolls[0] ?? polls[0] ?? null;
 
+  const copyLibraryOptions = useMemo<FolioSelectOption[]>(
+    () => [
+      { value: '', label: 'Enter manually…' },
+      ...books.map((b) => ({
+        value: b.id,
+        label: b.title,
+        subtitle: b.author || undefined,
+        dot: b.spine_color || '#7d1d1c'
+      }))
+    ],
+    [books]
+  );
+
   // ── Header Actions ──
   const handleCopyInvite = async () => {
     if (!club) return;
@@ -1086,11 +1108,13 @@ export const ClubView: React.FC<ClubViewProps> = ({
   const handleVotePoll = async (poll: ClubPoll, optionId: string) => {
     if (!club || poll.status !== 'open' || votingPollsRef.current.has(poll.id)) return;
     const targetId = club.id;
-    const nextChoice = poll.my_vote_option_id === optionId ? null : optionId;
+    const isUnvoting = poll.my_vote_option_id === optionId;
     votingPollsRef.current.add(poll.id);
     setVotingPollIds(new Set(votingPollsRef.current));
     try {
-      const updated = await api.voteClubPoll(targetId, poll.id, nextChoice);
+      const updated = isUnvoting
+        ? await api.unvoteClubPoll(targetId, poll.id)
+        : await api.voteClubPoll(targetId, poll.id, optionId);
       if (activeClubIdRef.current !== targetId) return;
       setDetail((prev) =>
         prev && prev.club.id === targetId
@@ -1098,7 +1122,9 @@ export const ClubView: React.FC<ClubViewProps> = ({
           : prev
       );
     } catch (err) {
-      onNotify(errorText(err, 'Could not record your vote.'));
+      onNotify(
+        errorText(err, isUnvoting ? 'Could not remove your vote.' : 'Could not record your vote.')
+      );
     } finally {
       votingPollsRef.current.delete(poll.id);
       setVotingPollIds(new Set(votingPollsRef.current));
@@ -1262,12 +1288,12 @@ export const ClubView: React.FC<ClubViewProps> = ({
   if (profileLoaded !== false && !profile) {
     return (
       <section className="folio-page">
-        <div className="folio-page-header">
+        <header className="folio-page-header">
           <div>
             <div className="folio-eyebrow">BOOK CLUB IDENTITY</div>
             <h1 className="folio-page-title">Set up your reader profile</h1>
           </div>
-        </div>
+        </header>
         <div className="max-w-lg rounded-2xl bg-[#1e1d1b]/70 border border-[#f4f1ea]/10 p-6 flex flex-col gap-3.5">
           <p className="m-0 font-serif-editorial italic text-[17px] text-[#f4f1ea] leading-snug">
             Introduce yourself to the club before opening the reading room.
@@ -1294,12 +1320,12 @@ export const ClubView: React.FC<ClubViewProps> = ({
   if (!club && (profileLoaded === false || loading || !loadError)) {
     return (
       <section className="folio-page">
-        <div className="folio-page-header">
+        <header className="folio-page-header">
           <div>
             <div className="folio-eyebrow">BOOK CLUB</div>
-            <div className="h-8 w-52 rounded-lg bg-[#1e1d1b] animate-pulse" />
+            <div className="h-[30px] md:h-[36px] w-52 rounded-lg bg-[#1e1d1b] animate-pulse" />
           </div>
-        </div>
+        </header>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mt-6">
           <div className="h-56 md:col-span-3 rounded-2xl bg-[#1e1d1b]/60 animate-pulse" />
           <div className="h-36 rounded-2xl bg-[#1e1d1b]/45 animate-pulse" />
@@ -1313,12 +1339,12 @@ export const ClubView: React.FC<ClubViewProps> = ({
   if (!club) {
     return (
       <section className="folio-page">
-        <div className="folio-page-header">
+        <header className="folio-page-header">
           <div>
             <div className="folio-eyebrow">BOOK CLUB</div>
             <h1 className="folio-page-title">Could not open club</h1>
           </div>
-        </div>
+        </header>
         <div className="max-w-lg rounded-2xl bg-[#1e1d1b]/70 border border-[#f4f1ea]/10 p-6 flex flex-col gap-3">
           <p className="m-0 text-[14px] text-[#c9c4ba] leading-relaxed">
             {loadError || 'This book club is unavailable or you are no longer a member.'}
@@ -1369,31 +1395,8 @@ export const ClubView: React.FC<ClubViewProps> = ({
           CLUB HEADER & SUB-TAB NAVIGATION
       ══════════════════════════════════════════════════ */}
       <header className="folio-page-header">
-        <div className="min-w-0 flex-1">
-          <div className="folio-eyebrow flex items-center gap-2 flex-wrap">
-            <span>BOOK CLUB</span>
-            <span aria-hidden="true">·</span>
-            <span>
-              {club.member_count} {club.member_count === 1 ? 'READER' : 'READERS'}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span className={club.role === 'host' ? 'text-[#e2729b]' : ''}>
-              {club.role === 'host' ? 'HOST' : 'MEMBER'}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span className="inline-flex items-center gap-1.5">
-              <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  liveMode === 'live'
-                    ? 'bg-[#7fa886]'
-                    : liveMode === 'polling'
-                      ? 'bg-[#d4a854]'
-                      : 'bg-[#6f6a62]'
-                }`}
-              />
-              <span>{liveMode === 'live' ? 'LIVE' : liveMode === 'polling' ? 'SYNC' : 'CONNECTING'}</span>
-            </span>
-          </div>
+        <div className="min-w-0 basis-[220px] grow">
+          <div className="folio-eyebrow whitespace-nowrap truncate">{CLUB_TAB_EYEBROW[tab]}</div>
 
           <div className="flex items-center gap-3 min-w-0">
             <span
@@ -1504,22 +1507,53 @@ export const ClubView: React.FC<ClubViewProps> = ({
           })}
         </div>
 
-        {profile && (
-          <button
-            type="button"
-            onClick={onOpenProfileModal}
-            title="Edit your reader profile"
-            className="inline-flex items-center gap-2 h-8 pl-1.5 pr-3 rounded-full bg-[#12110f] hover:bg-[#1e1d1b] border border-[#f4f1ea]/10 text-[12px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors"
-          >
-            <span
-              className="w-5 h-5 rounded-full grid place-items-center font-serif-editorial italic text-[11px] font-semibold text-[#171614]"
-              style={{ backgroundColor: profile.avatar_color || '#e2729b' }}
-            >
-              {initialOf(profile.display_name)}
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="inline-flex items-center gap-2 h-8 px-2.5 rounded-full bg-[#12110f] border border-[#f4f1ea]/10 font-mono-editorial text-[10px] tracking-[0.08em] uppercase text-[#8f887d]">
+            <span>
+              {club.member_count} {club.member_count === 1 ? 'reader' : 'readers'}
             </span>
-            <span className="max-w-[140px] truncate">{profile.display_name}</span>
-          </button>
-        )}
+            <span aria-hidden="true" className="text-[#f4f1ea]/20">
+              ·
+            </span>
+            <span className={club.role === 'host' ? 'text-[#e2729b]' : 'text-[#c9c4ba]'}>
+              {club.role === 'host' ? 'Host' : 'Member'}
+            </span>
+            <span aria-hidden="true" className="text-[#f4f1ea]/20">
+              ·
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-[#c9c4ba]">
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  liveMode === 'live'
+                    ? 'bg-[#7fa886]'
+                    : liveMode === 'polling'
+                      ? 'bg-[#d4a854]'
+                      : 'bg-[#6f6a62]'
+                }`}
+              />
+              <span>
+                {liveMode === 'live' ? 'Live' : liveMode === 'polling' ? 'Sync' : 'Connecting'}
+              </span>
+            </span>
+          </div>
+
+          {profile && (
+            <button
+              type="button"
+              onClick={onOpenProfileModal}
+              title="Edit your reader profile"
+              className="inline-flex items-center gap-2 h-8 pl-1.5 pr-3 rounded-full bg-[#12110f] hover:bg-[#1e1d1b] border border-[#f4f1ea]/10 text-[12px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors"
+            >
+              <span
+                className="w-5 h-5 rounded-full grid place-items-center font-serif-editorial italic text-[11px] font-semibold text-[#171614]"
+                style={{ backgroundColor: profile.avatar_color || '#e2729b' }}
+              >
+                {initialOf(profile.display_name)}
+              </span>
+              <span className="max-w-[140px] truncate">{profile.display_name}</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* ══════════════════════════════════════════════════
@@ -2723,19 +2757,40 @@ export const ClubView: React.FC<ClubViewProps> = ({
 
                                           {/* Vote & Optional Per-Option Host Promote */}
                                           <div className="flex items-center gap-1.5 shrink-0">
-                                            {isOpen && (
+                                            {isOpen ? (
                                               <button
                                                 type="button"
                                                 disabled={voting || promoting}
                                                 onClick={() => void handleVotePoll(poll, opt.id)}
                                                 aria-pressed={isMyVote}
-                                                className={`inline-flex items-center gap-1 h-8 px-3 rounded-lg border text-[11.5px] font-medium cursor-pointer transition-colors disabled:opacity-50 ${
+                                                aria-busy={voting || undefined}
+                                                aria-label={
                                                   isMyVote
-                                                    ? 'bg-[#a8385f] hover:bg-[#8e2d4f] border-[#e2729b]/60 text-[#f4f1ea]'
+                                                    ? `Remove vote for ${opt.title}`
+                                                    : `Vote for ${opt.title}`
+                                                }
+                                                title={
+                                                  isMyVote
+                                                    ? 'Click to remove your vote'
+                                                    : poll.my_vote_option_id
+                                                      ? 'Click to switch your vote'
+                                                      : 'Vote for this book'
+                                                }
+                                                className={`inline-flex items-center justify-center gap-1.5 h-8 w-[100px] px-2.5 rounded-lg border text-[11.5px] leading-none font-medium whitespace-nowrap select-none transition-colors ${
+                                                  promoting
+                                                    ? 'opacity-50 cursor-not-allowed'
+                                                    : voting
+                                                      ? 'cursor-wait'
+                                                      : 'cursor-pointer'
+                                                } ${
+                                                  isMyVote
+                                                    ? 'bg-[#a8385f] hover:bg-[#8e2d4f] border-[#e2729b]/65 text-[#f4f1ea]'
                                                     : 'bg-[#1e1d1b] hover:bg-[#262421] border-[#f4f1ea]/15 text-[#c9c4ba] hover:text-[#f4f1ea]'
                                                 }`}
                                               >
-                                                {isMyVote && <Check size={12} weight="bold" />}
+                                                {isMyVote && (
+                                                  <Check size={12} weight="bold" aria-hidden="true" className="shrink-0" />
+                                                )}
                                                 <span>
                                                   {isMyVote
                                                     ? 'Voted'
@@ -2744,7 +2799,12 @@ export const ClubView: React.FC<ClubViewProps> = ({
                                                       : 'Vote'}
                                                 </span>
                                               </button>
-                                            )}
+                                            ) : isMyVote ? (
+                                              <span className="inline-flex items-center justify-center gap-1 h-7 px-2.5 rounded-lg bg-[#a8385f]/20 border border-[#e2729b]/45 text-[11px] leading-none font-medium text-[#f4f1ea] whitespace-nowrap">
+                                                <Check size={11} weight="bold" aria-hidden="true" />
+                                                <span>Voted</span>
+                                              </span>
+                                            ) : null}
 
                                             {isOpen && club.role === 'host' && (
                                               <button
@@ -2781,7 +2841,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                                               }}
                                             />
                                           </div>
-                                          <span className="font-mono-editorial text-[10.5px] text-[#c9c4ba] tabular-nums shrink-0">
+                                          <span className="font-mono-editorial text-[10.5px] text-[#c9c4ba] tabular-nums min-w-[78px] text-right shrink-0">
                                             {opt.vote_count} {opt.vote_count === 1 ? 'vote' : 'votes'} ·{' '}
                                             {pct}%
                                           </span>
@@ -2866,19 +2926,23 @@ export const ClubView: React.FC<ClubViewProps> = ({
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              <div className="flex flex-col gap-1">
+              <div className="flex flex-col gap-1 min-w-0">
                 <label
+                  id="club-copy-library-label"
                   htmlFor="club-copy-library-select"
                   className="font-mono-editorial text-[9.5px] tracking-[0.1em] uppercase text-[#8f887d]"
                 >
                   From your library
                 </label>
-                <select
+                <FolioSelect
                   id="club-copy-library-select"
+                  ariaLabelledBy="club-copy-library-label"
+                  variant="default"
                   value={copyBookId}
                   disabled={creatingCopy}
-                  onChange={(e) => {
-                    const id = e.target.value;
+                  options={copyLibraryOptions}
+                  placeholder="Enter manually…"
+                  onChange={(id) => {
                     setCopyBookId(id);
                     const found = books.find((b) => b.id === id);
                     if (found) {
@@ -2886,19 +2950,11 @@ export const ClubView: React.FC<ClubViewProps> = ({
                       setCopyAuthor(found.author || '');
                     }
                   }}
-                  className={fieldClass}
-                >
-                  <option value="">Choose a book or type manually…</option>
-                  {books.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.title}
-                      {b.author ? ` — ${b.author}` : ''}
-                    </option>
-                  ))}
-                </select>
+                  triggerClassName="rounded-xl!"
+                />
               </div>
 
-              <div className="flex flex-col gap-1">
+              <div className="flex flex-col gap-1 min-w-0">
                 <label
                   htmlFor="club-copy-title"
                   className="font-mono-editorial text-[9.5px] tracking-[0.1em] uppercase text-[#8f887d]"
@@ -2921,7 +2977,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                 />
               </div>
 
-              <div className="flex flex-col gap-1">
+              <div className="flex flex-col gap-1 min-w-0">
                 <label
                   htmlFor="club-copy-author"
                   className="font-mono-editorial text-[9.5px] tracking-[0.1em] uppercase text-[#8f887d]"
@@ -2943,7 +2999,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                 />
               </div>
 
-              <div className="flex flex-col gap-1">
+              <div className="flex flex-col gap-1 min-w-0">
                 <label
                   htmlFor="club-copy-condition"
                   className="font-mono-editorial text-[9.5px] tracking-[0.1em] uppercase text-[#8f887d]"

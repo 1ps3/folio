@@ -1596,17 +1596,48 @@ export function registerClubRoutes(app, options = {}) {
         .run(poll.id, profile.id);
     } else {
       if (typeof optionId !== 'string') throw new UserError('option_id must be a string or null.', 400);
-      const option = db
-        .prepare('SELECT id FROM club_poll_options WHERE id = ? AND poll_id = ?')
-        .get(optionId, poll.id);
-      if (!option) throw new UserError('Poll option not found.', 404);
+      transaction(() => {
+        const freshPoll = db
+          .prepare('SELECT status FROM club_polls WHERE id = ? AND club_id = ?')
+          .get(poll.id, club.id);
+        if (!freshPoll) throw new UserError('Poll not found.', 404);
+        if (freshPoll.status !== 'open') throw new UserError('This poll is already closed.', 409);
 
-      db.prepare(`
-        INSERT INTO club_poll_votes (poll_id, option_id, profile_id, created_at)
-        VALUES (?, ?, ?, ?)
-        ON CONFLICT(poll_id, profile_id) DO UPDATE SET option_id = excluded.option_id, created_at = excluded.created_at
-      `).run(poll.id, option.id, profile.id, utcNow());
+        const option = db
+          .prepare('SELECT id FROM club_poll_options WHERE id = ? AND poll_id = ?')
+          .get(optionId, poll.id);
+        if (!option) throw new UserError('Poll option not found.', 404);
+
+        const existing = db
+          .prepare('SELECT option_id FROM club_poll_votes WHERE poll_id = ? AND profile_id = ?')
+          .get(poll.id, profile.id);
+        if (existing?.option_id === option.id) {
+          db.prepare('DELETE FROM club_poll_votes WHERE poll_id = ? AND profile_id = ?')
+            .run(poll.id, profile.id);
+        } else {
+          db.prepare(`
+            INSERT INTO club_poll_votes (poll_id, option_id, profile_id, created_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(poll_id, profile_id) DO UPDATE SET option_id = excluded.option_id, created_at = excluded.created_at
+          `).run(poll.id, option.id, profile.id, utcNow());
+        }
+      });
     }
+
+    emitClubEvent(club.id, 'poll', { poll_id: poll.id });
+    return buildPoll(poll, profile.id);
+  });
+
+  app.delete('/api/clubs/:id/polls/:pollId/vote', async (req) => {
+    const { profile, club } = requireMember(req, req.params.id);
+    const poll = db
+      .prepare('SELECT * FROM club_polls WHERE id = ? AND club_id = ?')
+      .get(req.params.pollId, club.id);
+    if (!poll) throw new UserError('Poll not found.', 404);
+    if (poll.status !== 'open') throw new UserError('This poll is already closed.', 409);
+
+    db.prepare('DELETE FROM club_poll_votes WHERE poll_id = ? AND profile_id = ?')
+      .run(poll.id, profile.id);
 
     emitClubEvent(club.id, 'poll', { poll_id: poll.id });
     return buildPoll(poll, profile.id);

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Palette, Trash, X } from '@phosphor-icons/react';
 import { api } from '../api';
 import { CLOTHS, STOCK_COVER, clothFrom, clothFromPicture } from '../cover';
@@ -9,6 +9,7 @@ import { facetsOf, sameWords, tagsOf } from '../libraryList';
 import type { Book, ReadingStatus, Shelf } from '../types';
 import { Book3D } from './Book3D';
 import { CoverTrimmer } from './CoverTrimmer';
+import { FolioSelect, type FolioSelectOption } from './FolioSelect';
 
 interface EditBookSheetProps {
   book: Book;
@@ -78,6 +79,12 @@ const quietLink =
 /** What a colour box can show: it takes nothing but #rrggbb. */
 const pickerValue = (colour: string) => (/^#[0-9a-f]{6}$/i.test(colour) ? colour.toLowerCase() : '#7d1d1c');
 
+const READING_STATUS_OPTIONS: ReadonlyArray<FolioSelectOption> = [
+  { value: 'unread', label: 'Unread', dot: '#8f887d' },
+  { value: 'reading', label: 'Reading', subtitle: 'Ribbon on shelf', dot: '#e2729b' },
+  { value: 'finished', label: 'Finished', dot: '#7fa886' }
+];
+
 /**
  * Everything about one shelved book that can be changed: its details, the
  * cloth of its spine, its cover picture and its file. Details, cloth and cover
@@ -106,6 +113,21 @@ export const EditBookSheet: React.FC<EditBookSheetProps> = ({
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [removing, setRemoving] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const shelfSelectId = useId();
+  const shelfLabelId = `${shelfSelectId}-label`;
+  const statusSelectId = useId();
+  const statusLabelId = `${statusSelectId}-label`;
+
+  const shelfOptions = useMemo<FolioSelectOption[]>(
+    () =>
+      shelves.map((s) => ({
+        value: s.id,
+        label: s.name,
+        subtitle: s.room || undefined,
+        dot: s.color || undefined
+      })),
+    [shelves]
+  );
 
   const set = (changes: Partial<Draft>) => setDraft((current) => ({ ...current, ...changes }));
 
@@ -139,10 +161,11 @@ export const EditBookSheet: React.FC<EditBookSheetProps> = ({
 
   useDialogFocus(dialogRef);
 
-  // Escape backs out one step: off the trimming table first, then out of the sheet.
+  // Escape backs out one step: off an open select, off the trimming table, then out of the sheet.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
+      if (document.querySelector('[data-folio-select-listbox]')) return;
       if (trimming) setTrimming(null);
       else onClose();
     };
@@ -476,39 +499,40 @@ export const EditBookSheet: React.FC<EditBookSheetProps> = ({
                   className={field}
                 />
               </label>
-              <label className="flex flex-col gap-1 min-w-0">
-                <span className={label}>Shelf</span>
-                <select
+              <div className="flex flex-col gap-1 min-w-0">
+                <label id={shelfLabelId} htmlFor={shelfSelectId} className={label}>
+                  Shelf
+                </label>
+                <FolioSelect
+                  id={shelfSelectId}
+                  ariaLabelledBy={shelfLabelId}
+                  variant="default"
                   value={draft.shelf_id}
-                  onChange={(e) => set({ shelf_id: e.target.value })}
-                  className={`${field} text-[12px]`}
-                >
-                  {shelves.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="flex flex-col gap-1 min-w-0">
-                <span className={label}>Reading status</span>
-                <select
+                  onChange={(val) => set({ shelf_id: val })}
+                  placeholder="Unshelved"
+                  options={shelfOptions}
+                />
+              </div>
+              <div className="flex flex-col gap-1 min-w-0">
+                <label id={statusLabelId} htmlFor={statusSelectId} className={label}>
+                  Reading status
+                </label>
+                <FolioSelect
+                  id={statusSelectId}
+                  ariaLabelledBy={statusLabelId}
+                  variant="default"
                   value={draft.reading_status}
-                  onChange={(e) => {
-                    const next = e.target.value as ReadingStatus;
+                  onChange={(val) => {
+                    const next = val as ReadingStatus;
                     const today = todayIso();
                     set({
                       reading_status: next,
                       finished_at: next === 'finished' ? draft.finished_at || today : ''
                     });
                   }}
-                  className={`${field} text-[12px]`}
-                >
-                  <option value="unread">Unread</option>
-                  <option value="reading">Reading (ribbon on shelf)</option>
-                  <option value="finished">Finished</option>
-                </select>
-              </label>
+                  options={READING_STATUS_OPTIONS}
+                />
+              </div>
               <label className="flex flex-col gap-1 min-w-0">
                 <span className={label}>Date finished</span>
                 <input

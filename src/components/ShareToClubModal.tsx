@@ -1,9 +1,10 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Lock, X } from '@phosphor-icons/react';
 import { api } from '../api';
 import { useDialogFocus } from '../dialog';
 import { errorText } from '../format';
 import type { ClubSummary, ClubThread } from '../types';
+import { FolioSelect, type FolioSelectOption } from './FolioSelect';
 
 export interface ShareToClubModalProps {
   clubs: ClubSummary[];
@@ -53,6 +54,7 @@ export const ShareToClubModal: React.FC<ShareToClubModalProps> = ({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (document.querySelector('[data-folio-select-listbox]')) return;
         e.preventDefault();
         e.stopPropagation();
         if (!submittingRef.current) onClose();
@@ -114,6 +116,28 @@ export const ShareToClubModal: React.FC<ShareToClubModalProps> = ({
 
   const selectedClub = clubs.find((c) => c.id === clubId) ?? null;
   const selectedThread = threads.find((t) => t.id === threadId) ?? null;
+
+  const clubOptions = useMemo<FolioSelectOption[]>(
+    () =>
+      clubs.map((c) => ({
+        value: c.id,
+        label: c.name,
+        dot: c.accent_color || '#e2729b',
+        subtitle: `${c.member_count} ${c.member_count === 1 ? 'member' : 'members'}`
+      })),
+    [clubs]
+  );
+
+  const threadOptions = useMemo<FolioSelectOption[]>(
+    () =>
+      threads.map((t) => ({
+        value: t.id,
+        label: t.title,
+        subtitle: t.is_general ? 'General' : `Checkpoint · ${t.min_progress_pct}%`,
+        icon: t.min_progress_pct > 0 ? <Lock size={12} className="text-[#e2729b]" /> : undefined
+      })),
+    [threads]
+  );
   const trimmedQuote = initialQuote.trim();
   const chapterBadge = [bookTitle.trim(), initialChapter.trim()].filter(Boolean).join(' · ');
   const canSubmit =
@@ -199,23 +223,19 @@ export const ShareToClubModal: React.FC<ShareToClubModalProps> = ({
 
             {/* Club Picker */}
             <div className="flex flex-col gap-1.5">
-              <label htmlFor="share-club-select" className={labelClass}>
+              <label id="share-club-select-label" htmlFor="share-club-select" className={labelClass}>
                 Club
               </label>
               {clubs.length > 1 ? (
-                <select
+                <FolioSelect
                   id="share-club-select"
+                  ariaLabelledBy="share-club-select-label"
+                  variant="default"
                   value={clubId}
                   disabled={submitting}
-                  onChange={(e) => setClubId(e.target.value)}
-                  className={fieldClass}
-                >
-                  {clubs.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => setClubId(val)}
+                  options={clubOptions}
+                />
               ) : (
                 <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[#12110f] border border-[#f4f1ea]/12 text-[13px] text-[#f4f1ea]">
                   <span
@@ -229,7 +249,7 @@ export const ShareToClubModal: React.FC<ShareToClubModalProps> = ({
 
             {/* Thread Picker */}
             <div className="flex flex-col gap-1.5">
-              <label htmlFor="share-thread-select" className={labelClass}>
+              <label id="share-thread-select-label" htmlFor="share-thread-select" className={labelClass}>
                 Thread
               </label>
               {loadingThreads ? (
@@ -249,21 +269,16 @@ export const ShareToClubModal: React.FC<ShareToClubModalProps> = ({
                 </div>
               ) : (
                 <>
-                  <select
+                  <FolioSelect
                     id="share-thread-select"
+                    ariaLabelledBy="share-thread-select-label"
+                    variant="default"
                     value={threadId}
                     disabled={submitting || threads.length === 0}
-                    onChange={(e) => setThreadId(e.target.value)}
-                    className={fieldClass}
-                  >
-                    {threads.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.min_progress_pct > 0
-                          ? `🔒 ${t.min_progress_pct}% · ${t.title}`
-                          : t.title}
-                      </option>
-                    ))}
-                  </select>
+                    placeholder="No threads available"
+                    onChange={(val) => setThreadId(val)}
+                    options={threadOptions}
+                  />
                   {selectedThread && selectedThread.min_progress_pct > 0 && (
                     <div className="flex items-center gap-1.5 font-mono-editorial text-[10px] text-[#8f887d]">
                       <Lock size={11} className="text-[#e2729b] shrink-0" />

@@ -1,9 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ArrowsClockwise, Barcode, FileCsv, PencilSimple, UploadSimple } from '@phosphor-icons/react';
 import { api } from '../api';
 import { AddBookForm } from '../components/AddBookForm';
 import type { BookDraft } from '../components/AddBookForm';
 import { Book3D } from '../components/Book3D';
+import { FolioSelect } from '../components/FolioSelect';
+import type { FolioSelectOption } from '../components/FolioSelect';
 import { CLOTHS } from '../cover';
 import { errorText, sizeLabel } from '../format';
 import type { Book, CsvImportResult, Shelf } from '../types';
@@ -64,6 +66,7 @@ export const AddView: React.FC<AddViewProps> = ({
   const [importingCsv, setImportingCsv] = useState(false);
   const [importSummary, setImportSummary] = useState<CsvImportResult | null>(null);
   const importingCsvRef = useRef(false);
+  const importShelfLabelId = useId();
 
   useEffect(() => {
     setActiveMode(initialMode);
@@ -72,6 +75,17 @@ export const AddView: React.FC<AddViewProps> = ({
   const effectiveImportShelf = shelves.some((s) => s.id === importShelfId)
     ? importShelfId
     : shelves[0]?.id || '';
+
+  const shelfOptions = useMemo<ReadonlyArray<FolioSelectOption>>(
+    () =>
+      shelves.map((s) => ({
+        value: s.id,
+        label: s.name,
+        dot: s.color || '#e2729b',
+        subtitle: s.room || undefined
+      })),
+    [shelves]
+  );
 
   const handleImportCsv = async (file: File) => {
     if (importingCsvRef.current) return;
@@ -281,23 +295,24 @@ export const AddView: React.FC<AddViewProps> = ({
                   {shelves.length > 0 && (
                     <div className="flex items-center gap-2 min-w-0 flex-1">
                       <label
+                        id={importShelfLabelId}
                         htmlFor="csv-import-shelf"
                         className="font-mono-editorial text-[10.5px] uppercase tracking-[0.1em] text-[#8f887d] whitespace-nowrap"
                       >
                         Target shelf
                       </label>
-                      <select
+                      <FolioSelect
                         id="csv-import-shelf"
+                        ariaLabelledBy={importShelfLabelId}
+                        variant="default"
+                        size="sm"
                         value={effectiveImportShelf}
-                        onChange={(e) => setImportShelfId(e.target.value)}
-                        className="flex-1 min-w-0 max-w-[240px] h-9 bg-[#171614] border border-[#f4f1ea]/15 rounded-lg px-2.5 text-[12px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
-                      >
-                        {shelves.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.name}
-                          </option>
-                        ))}
-                      </select>
+                        disabled={importingCsv}
+                        onChange={setImportShelfId}
+                        options={shelfOptions}
+                        className="flex-1 max-w-[240px]"
+                        menuMinWidth={200}
+                      />
                     </div>
                   )}
 

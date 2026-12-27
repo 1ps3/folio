@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Barcode, Check, CircleNotch, UploadSimple } from '@phosphor-icons/react';
 import { ApiError, api } from '../api';
 import { CLOTHS, STOCK_COVER } from '../cover';
@@ -6,6 +6,7 @@ import { findOwnedCopy } from '../duplicates';
 import { BOOK_FILE_TYPES, MAX_UPLOAD_BYTES, errorText, sizeLabel } from '../format';
 import type { Book, Shelf } from '../types';
 import { BarcodeScanner } from './BarcodeScanner';
+import { FolioSelect, type FolioSelectOption } from './FolioSelect';
 
 export type AddFormMode = 'isbn' | 'upload' | 'manual';
 
@@ -412,6 +413,16 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
 
   // The shelf picked earlier may have been removed since; fall back to the first one.
   const chosenShelfId = shelves.some((s) => s.id === shelfId) ? shelfId : shelves[0]?.id || '';
+  const shelfOptions = useMemo<FolioSelectOption[]>(
+    () =>
+      shelves.map((s) => ({
+        value: s.id,
+        label: s.name,
+        subtitle: s.room || undefined,
+        dot: s.color || undefined
+      })),
+    [shelves]
+  );
 
   // Publish rich live draft for the Live Edition Preview column.
   useEffect(() => {
@@ -780,7 +791,7 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          <div>
+          <div className="min-w-0">
             {currentMode === 'manual' && <label htmlFor="add-manual-author" className={labelStyle}>Author</label>}
             <input
               id={currentMode === 'manual' ? 'add-manual-author' : undefined}
@@ -802,21 +813,22 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
               className={fieldInput}
             />
           </div>
-          <div>
-            {currentMode === 'manual' && <label htmlFor="add-manual-shelf" className={labelStyle}>Shelf</label>}
-            <select
+          <div className="min-w-0">
+            {currentMode === 'manual' && (
+              <label id="add-manual-shelf-label" htmlFor="add-manual-shelf" className={labelStyle}>
+                Shelf
+              </label>
+            )}
+            <FolioSelect
               id={currentMode === 'manual' ? 'add-manual-shelf' : undefined}
+              variant="default"
               value={chosenShelfId}
-              onChange={(e) => setShelfId(e.target.value)}
-              aria-label="Shelf"
-              className={fieldInput}
-            >
-              {shelves.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
+              onChange={(val) => setShelfId(val)}
+              ariaLabel={currentMode === 'manual' ? undefined : 'Shelf'}
+              ariaLabelledBy={currentMode === 'manual' ? 'add-manual-shelf-label' : undefined}
+              placeholder="Choose a shelf…"
+              options={shelfOptions}
+            />
           </div>
         </div>
 

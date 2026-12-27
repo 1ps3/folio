@@ -438,9 +438,17 @@ export const App: React.FC = () => {
   const kindleConfigured = isKindleConfigured(settings, health);
 
   const activeBook = books.find((b) => b.id === activeBookId) || books[0] || null;
+  const bestReadingBook = books.reduce<Book | null>((best, candidate) => {
+    if (candidate.reading_status !== 'reading') return best;
+    if (!best) return candidate;
+    const bestHasFile = Boolean(best.epub_path);
+    const candHasFile = Boolean(candidate.epub_path);
+    if (candHasFile !== bestHasFile) return candHasFile ? candidate : best;
+    return (candidate.reading_progress ?? 0) > (best.reading_progress ?? 0) ? candidate : best;
+  }, null);
   const nowReadingBook =
     (activeBook && activeBook.reading_status === 'reading' ? activeBook : null) ||
-    books.find((b) => b.reading_status === 'reading') ||
+    bestReadingBook ||
     activeBook ||
     null;
   const activeClub = activeClubId ? clubs.find((c) => c.id === activeClubId) ?? null : null;
@@ -1499,6 +1507,7 @@ export const App: React.FC = () => {
         book={nowReadingBook}
         hidden={Boolean(previewBook)}
         onRead={(b) => setPreviewId(b.id)}
+        onFind={handleFindBook}
         onEdit={(b) => setEditingId(b.id)}
         onQuickUpdate={handleQuickUpdateBook}
         onSaveMarginalia={handleUpdateMarginalia}
