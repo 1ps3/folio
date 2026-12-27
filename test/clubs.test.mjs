@@ -832,6 +832,9 @@ describe('clubs lifecycle, privacy, spoiler redaction, polls, copies, leave clea
     assert.equal(pollA.options.length, 1);
     const optDune = pollA.options[0];
     assert.equal(optDune.cover_url, '/covers/montecristo.jpg');
+    assert.equal(optDune.nominated_by_name, alice.profile.display_name);
+    assert.equal(optDune.spine_color, '#6d371c');
+    assert.equal('download_url' in optDune, false);
 
     const nomRes = await reqJson(app, 'POST', `/api/clubs/${clubA.id}/polls/${pollA.id}/options`, {
       title: 'The Left Hand of Darkness',
@@ -843,6 +846,8 @@ describe('clubs lifecycle, privacy, spoiler redaction, polls, copies, leave clea
     assert.equal(nomRes.json().options.length, 2);
     const optLeguin = nomRes.json().options[1];
     assert.equal(optLeguin.cover_url, '');
+    assert.equal(optLeguin.nominated_by_name, bob.profile.display_name);
+    assert.equal(optLeguin.source_name, 'Standard Ebooks');
     assert.equal(db.prepare('SELECT nominated_by FROM club_poll_options WHERE id = ?').get(optLeguin.id).nominated_by, bob.profile.id);
     assert.equal(optLeguin.voted_by_me, false);
     assert.deepEqual(optLeguin.voter_ids, []);
@@ -1032,7 +1037,32 @@ describe('clubs lifecycle, privacy, spoiler redaction, polls, copies, leave clea
     assert.equal((await app.inject({ method: 'GET', url: `/api/clubs/${clubB.id}`, headers: eve.headers })).statusCode, 404);
   });
 
-  test('club detail, create, vote, repeated DELETE and close return the same canonical poll shape', async () => {
+  test('the Web poll leader must have votes and a unique lead', async (t) => {
+    // Load the actual TSX helper without opening a port or watching files.
+    const { createServer } = await import('vite');
+    const vite = await createServer({
+      configFile: false,
+      server: { middlewareMode: true, hmr: false, watch: null },
+      optimizeDeps: { noDiscovery: true }
+    });
+    t.after(() => vite.close());
+    const { leadingOptionOf } = await vite.ssrLoadModule('/src/views/ClubView.tsx');
+    const leader = (...counts) => {
+      const options = counts.map((vote_count, id) => ({ id, vote_count }));
+      return leadingOptionOf({ options });
+    };
+
+    assert.equal(leader(), null);
+    assert.equal(leader(0), null);
+    assert.equal(leader(0, 0), null);
+    assert.equal(leader(2, 1, 2), null);
+    assert.equal(leader(1, 1, 1), null);
+    assert.equal(leader(1).id, 0);
+    assert.equal(leader(1, 1, 2).id, 2);
+    assert.equal(leader(3, 1, 1).id, 0);
+  });
+
+  test('club detail, create, vote, repeated DELETE and close preserve poll fields and option metadata', async () => {
     const host = await createProfile(app, 'Contract Host');
     const member = await createProfile(app, 'Contract Voter');
     const club = (await app.inject({
@@ -1049,7 +1079,10 @@ describe('clubs lifecycle, privacy, spoiler redaction, polls, copies, leave clea
     });
     assert.equal(joined.statusCode, 200);
     const title = "Next month's club pick?";
-    const book = { title: 'Jane Eyre', author: 'Charlotte Brontë', cover_url: '/covers/janeeyre.jpg' };
+    const book = {
+      title: 'Jane Eyre', author: 'Charlotte Brontë', cover_url: '/covers/janeeyre.jpg',
+      source_name: 'Standard Ebooks', spine_color: '#114b70'
+    };
     const created = await request(host, 'POST', '/polls', { title, options: [book] }, 201);
     const optionId = created.options[0].id;
     const path = `/polls/${created.id}`;
@@ -1063,7 +1096,10 @@ describe('clubs lifecycle, privacy, spoiler redaction, polls, copies, leave clea
       my_vote_option_id: null,
       created_at: created.created_at,
       closes_at: null,
-      options: [{ id: optionId, ...book, vote_count: 0, voter_ids: [], voted_by_me: false }]
+      options: [{
+        id: optionId, ...book, nominated_by_name: host.profile.display_name,
+        vote_count: 0, voter_ids: [], voted_by_me: false
+      }]
     };
     assert.deepEqual(created, empty);
 
@@ -1071,7 +1107,7 @@ describe('clubs lifecycle, privacy, spoiler redaction, polls, copies, leave clea
     const hostVote = {
       ...empty,
       my_vote_option_id: optionId,
-      options: [{ id: optionId, ...book, vote_count: 1, voter_ids: [host.profile.id], voted_by_me: true }]
+      options: [{ ...empty.options[0], vote_count: 1, voter_ids: [host.profile.id], voted_by_me: true }]
     };
     assert.deepEqual(await request(host, 'POST', path + '/vote', vote), hostVote);
     const both = {

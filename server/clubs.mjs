@@ -672,10 +672,12 @@ function getMessageView(messageId) {
 
 function buildPoll(pollRow, callerId) {
   const options = db.prepare(`
-    SELECT o.id, o.title, o.author, o.cover_url,
+    SELECT o.id, o.title, o.author, o.cover_url, o.source_name, o.spine_color,
+      p.display_name AS nominated_by_name,
       (SELECT json_group_array(v.profile_id ORDER BY v.profile_id)
        FROM club_poll_votes v WHERE v.poll_id = o.poll_id AND v.option_id = o.id) AS voter_ids
     FROM club_poll_options o
+    LEFT JOIN club_profiles p ON p.id = o.nominated_by
     WHERE o.poll_id = ?
     ORDER BY o.created_at ASC, o.rowid ASC
   `).all(pollRow.id).map((o) => {
@@ -685,6 +687,9 @@ function buildPoll(pollRow, callerId) {
       title: o.title,
       author: o.author,
       cover_url: sanitizeLocalCoverUrl(o.cover_url),
+      nominated_by_name: o.nominated_by_name ?? undefined,
+      source_name: o.source_name || undefined,
+      spine_color: sanitizeColor(o.spine_color, '#7d1d1c'),
       vote_count: voterIds.length,
       voter_ids: voterIds,
       voted_by_me: voterIds.includes(callerId)

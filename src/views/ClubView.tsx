@@ -145,12 +145,11 @@ function statusLabel(status: ReadingStatus): string {
   return 'Unread';
 }
 
-function leadingOptionOf(poll: ClubPoll): ClubPollOption | null {
-  // Options arrive in nomination order, which breaks ties on the server.
-  return poll.options.reduce<ClubPollOption | null>(
-    (leader, option) => !leader || option.vote_count > leader.vote_count ? option : leader,
-    null
-  );
+export function leadingOptionOf(poll: ClubPoll): ClubPollOption | null {
+  const topVotes = Math.max(0, ...poll.options.map((option) => option.vote_count));
+  if (topVotes === 0) return null;
+  const leaders = poll.options.filter((option) => option.vote_count === topVotes);
+  return leaders.length === 1 ? leaders[0] : null;
 }
 
 export const ClubView: React.FC<ClubViewProps> = ({
@@ -2065,15 +2064,17 @@ export const ClubView: React.FC<ClubViewProps> = ({
                     </div>
                     {(() => {
                       const leader = leadingOptionOf(previewPoll);
+                      const total = totalPollVotes(previewPoll);
                       if (!leader) {
                         return (
                           <div className="font-serif-editorial italic text-[13px] text-[#8f887d]">
-                            Waiting for book nominations…
+                            {previewPoll.options.length === 0
+                              ? 'No books nominated'
+                              : total === 0 ? 'No votes cast' : 'Tied for first place'}
                           </div>
                         );
                       }
-                      const total = totalPollVotes(previewPoll);
-                      const pct = total > 0 ? Math.round((leader.vote_count / total) * 100) : 0;
+                      const pct = Math.round((leader.vote_count / total) * 100);
                       return (
                         <div className="p-2.5 rounded-xl bg-[#12110f]/75 border border-[#f4f1ea]/[0.07]">
                           <div className="font-serif-editorial italic text-[15px] text-[#f4f1ea] truncate">
@@ -2693,8 +2694,9 @@ export const ClubView: React.FC<ClubViewProps> = ({
                               {poll.options.map((opt) => {
                                 const pct = total > 0 ? Math.round((opt.vote_count / total) * 100) : 0;
                                 const isMyVote = opt.voted_by_me;
-                                const isLeader = leader?.id === opt.id && opt.vote_count > 0;
+                                const isLeader = leader?.id === opt.id;
                                 const coverFailed = opt.cover_url ? failedImages.has(opt.cover_url) : true;
+                                const cloth = opt.spine_color ? clothFrom(opt.spine_color) : null;
                                 const optPromoteKey = `${poll.id}:${opt.id}`;
 
                                 return (
@@ -2711,7 +2713,9 @@ export const ClubView: React.FC<ClubViewProps> = ({
                                       <div
                                         className="w-10 h-14 rounded-[3px] shrink-0 overflow-hidden border border-[#f4f1ea]/15"
                                         style={{
-                                          background: 'linear-gradient(155deg, #7d1d1c, #430d0c)'
+                                          background: cloth
+                                            ? `linear-gradient(155deg, ${opt.spine_color}, ${cloth[1]})`
+                                            : 'linear-gradient(155deg, #7d1d1c, #430d0c)'
                                         }}
                                       >
                                         {opt.cover_url && !coverFailed && (
@@ -2745,6 +2749,12 @@ export const ClubView: React.FC<ClubViewProps> = ({
                                             <div className="text-[12px] text-[#c9c4ba] truncate">
                                               {opt.author || 'Unknown author'}
                                             </div>
+                                            {opt.nominated_by_name && (
+                                              <div className="font-mono-editorial text-[9.5px] uppercase tracking-[0.06em] text-[#6f6a62] mt-0.5">
+                                                Nominated by {opt.nominated_by_name}
+                                                {opt.source_name ? ` · ${opt.source_name}` : ''}
+                                              </div>
+                                            )}
                                           </div>
 
                                           {/* Vote & Optional Per-Option Host Promote */}

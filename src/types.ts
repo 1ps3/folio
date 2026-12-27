@@ -308,6 +308,9 @@ export interface ClubPollOption {
   title: string;
   author: string;
   cover_url: string;
+  nominated_by_name?: string;
+  source_name?: string;
+  spine_color?: string;
   vote_count: number;
   voter_ids: string[];
   voted_by_me: boolean;
