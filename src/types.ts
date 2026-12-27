@@ -305,17 +305,12 @@ export interface ClubMessage {
 
 export interface ClubPollOption {
   id: string;
-  poll_id: string;
   title: string;
   author: string;
   cover_url: string;
-  source_name: string;
-  download_url: string;
-  spine_color: string;
-  nominated_by: string;
-  nominated_by_name: string;
   vote_count: number;
-  created_at: string;
+  voter_ids: string[];
+  voted_by_me: boolean;
 }
 
 export interface ClubPoll {
@@ -323,10 +318,10 @@ export interface ClubPoll {
   club_id: string;
   title: string;
   status: 'open' | 'closed';
-  created_by: string;
-  created_at: string;
+  is_closed: boolean;
   my_vote_option_id: string | null;
-  total_votes: number;
+  created_at: string;
+  closes_at: string | null;
   options: ClubPollOption[];
 }
 

@@ -672,41 +672,34 @@ function getMessageView(messageId) {
 
 function buildPoll(pollRow, callerId) {
   const options = db.prepare(`
-    SELECT
-      o.*,
-      COALESCE(p.display_name, 'Member') AS nominated_by_name,
-      (SELECT COUNT(*) FROM club_poll_votes v WHERE v.option_id = o.id) AS vote_count
+    SELECT o.id, o.title, o.author, o.cover_url,
+      (SELECT json_group_array(v.profile_id ORDER BY v.profile_id)
+       FROM club_poll_votes v WHERE v.poll_id = o.poll_id AND v.option_id = o.id) AS voter_ids
     FROM club_poll_options o
-    LEFT JOIN club_profiles p ON p.id = o.nominated_by
     WHERE o.poll_id = ?
     ORDER BY o.created_at ASC, o.rowid ASC
-  `).all(pollRow.id).map((o) => ({
-    id: o.id,
-    poll_id: o.poll_id,
-    title: o.title,
-    author: o.author,
-    cover_url: sanitizeLocalCoverUrl(o.cover_url),
-    source_name: o.source_name,
-    download_url: sanitizeDownloadUrl(o.download_url),
-    spine_color: sanitizeColor(o.spine_color, '#7d1d1c'),
-    nominated_by: o.nominated_by,
-    nominated_by_name: o.nominated_by_name,
-    vote_count: Number(o.vote_count || 0),
-    created_at: o.created_at
-  }));
-
-  const myVote = db.prepare('SELECT option_id FROM club_poll_votes WHERE poll_id = ? AND profile_id = ?').get(pollRow.id, callerId);
-  const totalVotes = options.reduce((sum, opt) => sum + opt.vote_count, 0);
+  `).all(pollRow.id).map((o) => {
+    const voterIds = JSON.parse(o.voter_ids);
+    return {
+      id: o.id,
+      title: o.title,
+      author: o.author,
+      cover_url: sanitizeLocalCoverUrl(o.cover_url),
+      vote_count: voterIds.length,
+      voter_ids: voterIds,
+      voted_by_me: voterIds.includes(callerId)
+    };
+  });
 
   return {
     id: pollRow.id,
     club_id: pollRow.club_id,
     title: pollRow.title,
-    status: pollRow.status === 'closed' ? 'closed' : 'open',
-    created_by: pollRow.created_by,
+    status: pollRow.status,
+    is_closed: pollRow.status !== 'open',
+    my_vote_option_id: options.find((o) => o.voted_by_me)?.id ?? null,
     created_at: pollRow.created_at,
-    my_vote_option_id: myVote?.option_id ?? null,
-    total_votes: totalVotes,
+    closes_at: null,
     options
   };
 }
@@ -804,10 +797,14 @@ export function registerClubRoutes(app, options = {}) {
     }
   }
 
+  function eventFrame(clubId, type, extra = {}) {
+    return `event: ${type}\ndata: ${JSON.stringify({ type, club_id: clubId, ...extra })}\n\n`;
+  }
+
   function emitClubEvent(clubId, type, extra = {}) {
     const clients = sseRooms.get(clubId);
     if (!clients || clients.size === 0) return;
-    const frame = `event: update\ndata: ${JSON.stringify({ type, ...extra })}\n\n`;
+    const frame = eventFrame(clubId, type, extra);
     for (const client of [...clients]) {
       writeSseFrame(client, frame);
     }
@@ -817,7 +814,7 @@ export function registerClubRoutes(app, options = {}) {
   function emitMemberEvent(clubId, profileId, type, extra = {}) {
     const clients = sseRooms.get(clubId);
     if (!clients || clients.size === 0) return;
-    const frame = `event: update\ndata: ${JSON.stringify({ type, ...extra })}\n\n`;
+    const frame = eventFrame(clubId, type, extra);
     for (const client of [...clients]) {
       if (client.profileId === profileId) {
         writeSseFrame(client, frame);
@@ -829,7 +826,7 @@ export function registerClubRoutes(app, options = {}) {
   function evictStream(client) {
     try {
       if (!client.res.writableEnded && !client.res.destroyed) {
-        client.res.write('event: evicted\ndata: {}\n\n');
+        client.res.write(eventFrame(client.clubId, 'evicted'));
       }
     } catch {
       // Socket already closed.
@@ -981,11 +978,11 @@ export function registerClubRoutes(app, options = {}) {
 
     // Broadcast profile name/color updates to every club this member belongs to.
     for (const cid of memberClubs) {
-      emitClubEvent(cid, 'member');
+      emitClubEvent(cid, 'member_updated');
     }
     if (copyChanges > 0) {
       for (const cid of borrowedClubs) {
-        emitClubEvent(cid, 'copy');
+        emitClubEvent(cid, 'copy_updated');
       }
     }
 
@@ -1093,7 +1090,7 @@ export function registerClubRoutes(app, options = {}) {
       }
     });
 
-    if (joinedNow) emitClubEvent(club.id, 'member');
+    if (joinedNow) emitClubEvent(club.id, 'member_updated');
     return buildClubDetail(club.id, profile.id);
   });
 
@@ -1171,7 +1168,8 @@ export function registerClubRoutes(app, options = {}) {
       if (hasPick && oldPick?.cover_url && oldPick.cover_url !== newPick?.cover_url) {
         dropUnusedCover(oldPick.cover_url);
       }
-      emitClubEvent(club.id, 'club');
+      if (hasPick) emitClubEvent(club.id, 'pick_updated');
+      emitClubEvent(club.id, 'club_updated');
     }
 
     return buildClubSummary(club.id, profile.id);
@@ -1224,10 +1222,10 @@ export function registerClubRoutes(app, options = {}) {
       for (const coverUrl of coversToCheck) dropUnusedCover(coverUrl);
     } else {
       closeMemberStreams(club.id, profile.id);
-      emitClubEvent(club.id, 'member');
-      if (promoted) emitClubEvent(club.id, 'club');
-      if (removedCopies > 0) emitClubEvent(club.id, 'copy');
-      if (removedVotes > 0) emitClubEvent(club.id, 'poll');
+      emitClubEvent(club.id, 'member_updated');
+      if (promoted) emitClubEvent(club.id, 'club_updated');
+      if (removedCopies > 0) emitClubEvent(club.id, 'copy_updated');
+      if (removedVotes > 0) emitClubEvent(club.id, 'poll_updated');
     }
     return { ok: true, deleted };
   });
@@ -1272,11 +1270,11 @@ export function registerClubRoutes(app, options = {}) {
       db.prepare(`UPDATE club_members SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE club_id = ? AND profile_id = ?`)
         .run(...keys.map((k) => changes[k]), club.id, profile.id);
       if (prevShare || nextShare) {
-        emitClubEvent(club.id, 'progress');
+        emitClubEvent(club.id, 'member_updated');
       } else {
         // Private-to-private progress update: notify ONLY the caller's own tabs so spoiler unlocks
         // sync live without leaking private activity timing to other clubmates.
-        emitMemberEvent(club.id, profile.id, 'progress');
+        emitMemberEvent(club.id, profile.id, 'member_updated');
       }
     }
 
@@ -1306,7 +1304,7 @@ export function registerClubRoutes(app, options = {}) {
       VALUES (?, ?, ?, ?, 0, ?, ?)
     `).run(threadId, club.id, title, minPct, profile.id, utcNow());
 
-    emitClubEvent(club.id, 'thread', { thread_id: threadId });
+    emitClubEvent(club.id, 'thread_created', { thread_id: threadId });
     return reply.code(201).send(getThreadView(club.id, threadId, member.reading_progress));
   });
 
@@ -1356,7 +1354,7 @@ export function registerClubRoutes(app, options = {}) {
         .run(now, club.id, profile.id);
     });
 
-    emitClubEvent(club.id, 'message', { thread_id: thread.id });
+    emitClubEvent(club.id, 'message_created', { thread_id: thread.id });
     return reply.code(201).send(getMessageView(messageId));
   });
 
@@ -1512,17 +1510,13 @@ export function registerClubRoutes(app, options = {}) {
     }
 
     const pollRow = db.prepare('SELECT * FROM club_polls WHERE id = ?').get(pollId);
-    emitClubEvent(club.id, 'poll', { poll_id: pollId });
+    emitClubEvent(club.id, 'poll_updated', { poll_id: pollId });
     return reply.code(201).send(buildPoll(pollRow, profile.id));
   });
 
   app.post('/api/clubs/:id/polls/:pollId/options', async (req, reply) => {
     const { profile, club } = requireMember(req, req.params.id);
-    const prePoll = db
-      .prepare('SELECT * FROM club_polls WHERE id = ? AND club_id = ?')
-      .get(req.params.pollId, club.id);
-    if (!prePoll) throw new UserError('Poll not found.', 404);
-    if (prePoll.status !== 'open') throw new UserError('This poll is already closed.', 409);
+    const prePoll = requireOpenPoll(club.id, req.params.pollId);
 
     const preCount = db
       .prepare('SELECT COUNT(*) AS c FROM club_poll_options WHERE poll_id = ?')
@@ -1544,11 +1538,7 @@ export function registerClubRoutes(app, options = {}) {
       transaction(() => {
         // Re-verify membership, poll openness, and MAX_POLL_OPTIONS inside the transaction after async I/O.
         checkMembership(club.id, profile.id);
-        freshPoll = db
-          .prepare('SELECT * FROM club_polls WHERE id = ? AND club_id = ?')
-          .get(prePoll.id, club.id);
-        if (!freshPoll) throw new UserError('Poll not found.', 404);
-        if (freshPoll.status !== 'open') throw new UserError('This poll is already closed.', 409);
+        freshPoll = requireOpenPoll(club.id, prePoll.id);
         const countNow = db
           .prepare('SELECT COUNT(*) AS c FROM club_poll_options WHERE poll_id = ?')
           .get(freshPoll.id).c;
@@ -1577,69 +1567,63 @@ export function registerClubRoutes(app, options = {}) {
       throw err;
     }
 
-    emitClubEvent(club.id, 'poll', { poll_id: freshPoll.id });
+    emitClubEvent(club.id, 'poll_updated', { poll_id: freshPoll.id });
     return reply.code(201).send(buildPoll(freshPoll, profile.id));
   });
 
-  app.post('/api/clubs/:id/polls/:pollId/vote', async (req) => {
-    const { profile, club } = requireMember(req, req.params.id);
-    const poll = db
-      .prepare('SELECT * FROM club_polls WHERE id = ? AND club_id = ?')
-      .get(req.params.pollId, club.id);
+  function requireOpenPoll(clubId, pollId) {
+    const poll = db.prepare('SELECT * FROM club_polls WHERE id = ? AND club_id = ?').get(pollId, clubId);
     if (!poll) throw new UserError('Poll not found.', 404);
     if (poll.status !== 'open') throw new UserError('This poll is already closed.', 409);
+    return poll;
+  }
 
-    const body = bodyOf(req);
-    const optionId = body.option_id;
-    if (optionId === null || optionId === '') {
-      db.prepare('DELETE FROM club_poll_votes WHERE poll_id = ? AND profile_id = ?')
-        .run(poll.id, profile.id);
-    } else {
-      if (typeof optionId !== 'string') throw new UserError('option_id must be a string or null.', 400);
-      transaction(() => {
-        const freshPoll = db
-          .prepare('SELECT status FROM club_polls WHERE id = ? AND club_id = ?')
-          .get(poll.id, club.id);
-        if (!freshPoll) throw new UserError('Poll not found.', 404);
-        if (freshPoll.status !== 'open') throw new UserError('This poll is already closed.', 409);
-
+  async function updatePollVote(req) {
+    const { profile, club } = requireMember(req, req.params.id);
+    const { poll, changed } = transaction(() => {
+      const poll = requireOpenPoll(club.id, req.params.pollId);
+      const optionId = req.method === 'DELETE' ? null : bodyOf(req).option_id;
+      const clearing = optionId === null || optionId === '';
+      if (!clearing) {
+        if (typeof optionId !== 'string') throw new UserError('option_id must be a string or null.', 400);
         const option = db
           .prepare('SELECT id FROM club_poll_options WHERE id = ? AND poll_id = ?')
           .get(optionId, poll.id);
         if (!option) throw new UserError('Poll option not found.', 404);
+      }
 
-        const existing = db
-          .prepare('SELECT option_id FROM club_poll_votes WHERE poll_id = ? AND profile_id = ?')
-          .get(poll.id, profile.id);
-        if (existing?.option_id === option.id) {
-          db.prepare('DELETE FROM club_poll_votes WHERE poll_id = ? AND profile_id = ?')
-            .run(poll.id, profile.id);
-        } else {
-          db.prepare(`
-            INSERT INTO club_poll_votes (poll_id, option_id, profile_id, created_at)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(poll_id, profile_id) DO UPDATE SET option_id = excluded.option_id, created_at = excluded.created_at
-          `).run(poll.id, option.id, profile.id, utcNow());
-        }
-      });
-    }
+      const existing = db
+        .prepare('SELECT option_id FROM club_poll_votes WHERE poll_id = ? AND profile_id = ?')
+        .get(poll.id, profile.id);
+      if (clearing || existing?.option_id === optionId) {
+        if (!existing) return { poll, changed: false };
+        db.prepare('DELETE FROM club_poll_votes WHERE poll_id = ? AND profile_id = ?')
+          .run(poll.id, profile.id);
+      } else {
+        db.prepare(`
+          INSERT INTO club_poll_votes (poll_id, option_id, profile_id, created_at)
+          VALUES (?, ?, ?, ?)
+          ON CONFLICT(poll_id, profile_id) DO UPDATE SET option_id = excluded.option_id, created_at = excluded.created_at
+        `).run(poll.id, optionId, profile.id, utcNow());
+      }
+      return { poll, changed: true };
+    });
 
-    emitClubEvent(club.id, 'poll', { poll_id: poll.id });
+    if (changed) emitClubEvent(club.id, 'poll_updated', { poll_id: poll.id });
     return buildPoll(poll, profile.id);
-  });
+  }
 
-  app.delete('/api/clubs/:id/polls/:pollId/vote', async (req) => {
-    const { profile, club } = requireMember(req, req.params.id);
-    const poll = db
-      .prepare('SELECT * FROM club_polls WHERE id = ? AND club_id = ?')
-      .get(req.params.pollId, club.id);
-    if (!poll) throw new UserError('Poll not found.', 404);
-    if (poll.status !== 'open') throw new UserError('This poll is already closed.', 409);
+  app.post('/api/clubs/:id/polls/:pollId/vote', updatePollVote);
+  app.delete('/api/clubs/:id/polls/:pollId/vote', updatePollVote);
 
-    db.prepare('DELETE FROM club_poll_votes WHERE poll_id = ? AND profile_id = ?')
-      .run(poll.id, profile.id);
-
-    emitClubEvent(club.id, 'poll', { poll_id: poll.id });
+  app.post('/api/clubs/:id/polls/:pollId/close', async (req) => {
+    const { profile, club } = requireHost(req, req.params.id);
+    const poll = transaction(() => {
+      const open = requireOpenPoll(club.id, req.params.pollId);
+      db.prepare("UPDATE club_polls SET status = 'closed' WHERE id = ? AND club_id = ?").run(open.id, club.id);
+      return { ...open, status: 'closed' };
+    });
+    emitClubEvent(club.id, 'poll_updated', { poll_id: poll.id });
     return buildPoll(poll, profile.id);
   });
 
@@ -1691,8 +1675,9 @@ export function registerClubRoutes(app, options = {}) {
     }
 
     const updatedPoll = db.prepare('SELECT * FROM club_polls WHERE id = ?').get(poll.id);
-    emitClubEvent(club.id, 'club');
-    emitClubEvent(club.id, 'poll', { poll_id: poll.id });
+    emitClubEvent(club.id, 'pick_updated');
+    emitClubEvent(club.id, 'club_updated');
+    emitClubEvent(club.id, 'poll_updated', { poll_id: poll.id });
     return {
       club: buildClubSummary(club.id, profile.id),
       poll: buildPoll(updatedPoll, profile.id)
@@ -1724,7 +1709,7 @@ export function registerClubRoutes(app, options = {}) {
       VALUES (?, ?, ?, ?, ?, ?, ?, 'available', '', '', ?)
     `).run(copyId, club.id, profile.id, bookId, title, author, conditionNote, utcNow());
 
-    emitClubEvent(club.id, 'copy', { copy_id: copyId });
+    emitClubEvent(club.id, 'copy_updated', { copy_id: copyId });
     return reply.code(201).send(getCopyView(copyId, profile.id));
   });
 
@@ -1799,7 +1784,7 @@ export function registerClubRoutes(app, options = {}) {
     if (keys.length > 0) {
       db.prepare(`UPDATE club_copies SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`)
         .run(...keys.map((k) => changes[k]), copy.id);
-      emitClubEvent(club.id, 'copy', { copy_id: copy.id });
+      emitClubEvent(club.id, 'copy_updated', { copy_id: copy.id });
     }
 
     return getCopyView(copy.id, profile.id);
@@ -1815,7 +1800,7 @@ export function registerClubRoutes(app, options = {}) {
       throw new UserError('Only the owner or club host can remove this copy.', 403);
     }
     db.prepare('DELETE FROM club_copies WHERE id = ?').run(copy.id);
-    emitClubEvent(club.id, 'copy', { copy_id: copy.id });
+    emitClubEvent(club.id, 'copy_updated', { copy_id: copy.id });
     return { ok: true };
   });
 }

@@ -27,6 +27,10 @@ const { parseTrustProxy } = await import('../server/auth.mjs');
 
 let app;
 
+function totalVotes(poll) {
+  return poll.options.reduce((sum, option) => sum + option.vote_count, 0);
+}
+
 function extractCookie(res, name = 'folio_club_profile') {
   const raw = res.headers['set-cookie'];
   const list = Array.isArray(raw) ? raw : raw ? [String(raw)] : [];
@@ -839,23 +843,25 @@ describe('clubs lifecycle, privacy, spoiler redaction, polls, copies, leave clea
     assert.equal(nomRes.json().options.length, 2);
     const optLeguin = nomRes.json().options[1];
     assert.equal(optLeguin.cover_url, '');
-    assert.equal(optLeguin.nominated_by_name, 'Bob');
+    assert.equal(db.prepare('SELECT nominated_by FROM club_poll_options WHERE id = ?').get(optLeguin.id).nominated_by, bob.profile.id);
+    assert.equal(optLeguin.voted_by_me, false);
+    assert.deepEqual(optLeguin.voter_ids, []);
 
     const v1 = await reqJson(app, 'POST', `/api/clubs/${clubA.id}/polls/${pollA.id}/vote`, { option_id: optDune.id }, alice.headers);
     assert.equal(v1.statusCode, 200);
     assert.equal(v1.json().my_vote_option_id, optDune.id);
-    assert.equal(v1.json().total_votes, 1);
+    assert.equal(totalVotes(v1.json()), 1);
 
     const v2 = await reqJson(app, 'POST', `/api/clubs/${clubA.id}/polls/${pollA.id}/vote`, { option_id: optLeguin.id }, alice.headers);
     assert.equal(v2.json().my_vote_option_id, optLeguin.id);
-    assert.equal(v2.json().total_votes, 1);
+    assert.equal(totalVotes(v2.json()), 1);
     assert.equal(v2.json().options.find((o) => o.id === optDune.id).vote_count, 0);
     assert.equal(v2.json().options.find((o) => o.id === optLeguin.id).vote_count, 1);
 
     await reqJson(app, 'POST', `/api/clubs/${clubA.id}/polls/${pollA.id}/vote`, { option_id: optLeguin.id }, bob.headers);
     const clearedVote = await reqJson(app, 'POST', `/api/clubs/${clubA.id}/polls/${pollA.id}/vote`, { option_id: null }, bob.headers);
     assert.equal(clearedVote.json().my_vote_option_id, null);
-    assert.equal(clearedVote.json().total_votes, 1);
+    assert.equal(totalVotes(clearedVote.json()), 1);
     await reqJson(app, 'POST', `/api/clubs/${clubA.id}/polls/${pollA.id}/vote`, { option_id: optLeguin.id }, bob.headers);
 
     assert.equal((await reqJson(app, 'POST', `/api/clubs/${clubA.id}/polls/${pollA.id}/promote`, {}, bob.headers)).statusCode, 403);
@@ -965,6 +971,7 @@ describe('clubs lifecycle, privacy, spoiler redaction, polls, copies, leave clea
       ['POST', `/api/clubs/${clubA.id}/polls/${openPollA.id}/options`, { title: 'Intrude' }],
       ['POST', `/api/clubs/${clubA.id}/polls/${openPollA.id}/vote`, { option_id: openPollA.options[0].id }],
       ['DELETE', `/api/clubs/${clubA.id}/polls/${openPollA.id}/vote`],
+      ['POST', `/api/clubs/${clubA.id}/polls/${openPollA.id}/close`, {}],
       ['POST', `/api/clubs/${clubA.id}/polls/${openPollA.id}/promote`, {}],
       ['GET', `/api/clubs/${clubA.id}/copies`],
       ['POST', `/api/clubs/${clubA.id}/copies`, { title: 'Intrude' }],
@@ -983,6 +990,7 @@ describe('clubs lifecycle, privacy, spoiler redaction, polls, copies, leave clea
     assert.equal((await reqJson(app, 'POST', `/api/clubs/${clubA.id}/polls/${pollB.id}/options`, { title: 'Cross' }, alice.headers)).statusCode, 404);
     assert.equal((await reqJson(app, 'POST', `/api/clubs/${clubA.id}/polls/${pollB.id}/vote`, { option_id: optB.id }, alice.headers)).statusCode, 404);
     assert.equal((await app.inject({ method: 'DELETE', url: `/api/clubs/${clubA.id}/polls/${pollB.id}/vote`, headers: alice.headers })).statusCode, 404);
+    assert.equal((await reqJson(app, 'POST', `/api/clubs/${clubA.id}/polls/${pollB.id}/close`, {}, alice.headers)).statusCode, 404);
     assert.equal((await reqJson(app, 'POST', `/api/clubs/${clubA.id}/polls/${openPollA.id}/vote`, { option_id: optB.id }, alice.headers)).statusCode, 404);
     assert.equal((await reqJson(app, 'POST', `/api/clubs/${clubA.id}/polls/${openPollA.id}/promote`, { option_id: optB.id }, alice.headers)).statusCode, 404);
     assert.equal((await reqJson(app, 'POST', `/api/clubs/${clubA.id}/polls/${pollB.id}/promote`, {}, alice.headers)).statusCode, 404);
@@ -998,7 +1006,7 @@ describe('clubs lifecycle, privacy, spoiler redaction, polls, copies, leave clea
     assert.equal(copiesAfterDave.some((c) => c.id === daveAvailCopy.id), false, 'departed member available copy deleted');
     assert.equal(copiesAfterDave.some((c) => c.id === daveLentCopy.id), true, 'departed member lent copy preserved until returned');
     const pollsAfterDave = (await app.inject({ method: 'GET', url: `/api/clubs/${clubA.id}/polls`, headers: alice.headers })).json();
-    assert.equal(pollsAfterDave.find((p) => p.id === openPollA.id).total_votes, 0, 'departed member open-poll vote removed');
+    assert.equal(totalVotes(pollsAfterDave.find((p) => p.id === openPollA.id)), 0, 'departed member open-poll vote removed');
 
     // Host Alice deletes Bob's copy cleanly
     assert.equal((await app.inject({ method: 'DELETE', url: `/api/clubs/${clubA.id}/copies/${copyA.id}`, headers: alice.headers })).statusCode, 200);
@@ -1011,7 +1019,7 @@ describe('clubs lifecycle, privacy, spoiler redaction, polls, copies, leave clea
     const bobAfterSuccession = (await app.inject({ method: 'GET', url: `/api/clubs/${clubA.id}`, headers: bob.headers })).json();
     assert.equal(bobAfterSuccession.club.role, 'host');
     // Closed poll retains Alice's historical vote
-    assert.equal(bobAfterSuccession.polls.find((p) => p.id === pollA.id).total_votes, 2);
+    assert.equal(totalVotes(bobAfterSuccession.polls.find((p) => p.id === pollA.id)), 2);
     assert.equal((await app.inject({ method: 'GET', url: `/api/clubs/${clubA.id}`, headers: alice.headers })).statusCode, 403);
 
     const bobDeletes = await app.inject({ method: 'DELETE', url: `/api/clubs/${clubA.id}`, headers: bob.headers });
@@ -1022,6 +1030,68 @@ describe('clubs lifecycle, privacy, spoiler redaction, polls, copies, leave clea
     assert.equal(eveLeaves.statusCode, 200);
     assert.deepEqual(eveLeaves.json(), { ok: true, deleted: true });
     assert.equal((await app.inject({ method: 'GET', url: `/api/clubs/${clubB.id}`, headers: eve.headers })).statusCode, 404);
+  });
+
+  test('club detail, create, vote, repeated DELETE and close return the same canonical poll shape', async () => {
+    const host = await createProfile(app, 'Contract Host');
+    const member = await createProfile(app, 'Contract Voter');
+    const club = (await app.inject({
+      method: 'POST', url: '/api/clubs', headers: host.headers, payload: { name: 'Contract Club' }
+    })).json().club;
+    const url = `/api/clubs/${club.id}`;
+    const request = async (user, method, path, payload, status = 200) => {
+      const res = await app.inject({ method, url: url + path, headers: user.headers, payload });
+      assert.equal(res.statusCode, status, res.body);
+      return res.json();
+    };
+    const joined = await app.inject({
+      method: 'POST', url: '/api/clubs/join', headers: member.headers, payload: { invite_code: club.invite_code }
+    });
+    assert.equal(joined.statusCode, 200);
+    const title = "Next month's club pick?";
+    const book = { title: 'Jane Eyre', author: 'Charlotte Brontë', cover_url: '/covers/janeeyre.jpg' };
+    const created = await request(host, 'POST', '/polls', { title, options: [book] }, 201);
+    const optionId = created.options[0].id;
+    const path = `/polls/${created.id}`;
+    assert.equal(new Date(created.created_at).toISOString(), created.created_at);
+    const empty = {
+      id: created.id,
+      club_id: club.id,
+      title,
+      status: 'open',
+      is_closed: false,
+      my_vote_option_id: null,
+      created_at: created.created_at,
+      closes_at: null,
+      options: [{ id: optionId, ...book, vote_count: 0, voter_ids: [], voted_by_me: false }]
+    };
+    assert.deepEqual(created, empty);
+
+    const vote = { option_id: optionId };
+    const hostVote = {
+      ...empty,
+      my_vote_option_id: optionId,
+      options: [{ id: optionId, ...book, vote_count: 1, voter_ids: [host.profile.id], voted_by_me: true }]
+    };
+    assert.deepEqual(await request(host, 'POST', path + '/vote', vote), hostVote);
+    const both = {
+      ...hostVote,
+      options: [{ ...hostVote.options[0], vote_count: 2, voter_ids: [host.profile.id, member.profile.id].sort() }]
+    };
+    assert.deepEqual(await request(member, 'POST', path + '/vote', vote), both);
+    assert.deepEqual((await request(host, 'GET', '')).polls, [both]);
+
+    const memberView = { ...empty, options: [{ ...hostVote.options[0], voted_by_me: false }] };
+    assert.deepEqual(await request(member, 'DELETE', path + '/vote'), memberView);
+    assert.deepEqual(await request(member, 'DELETE', path + '/vote'), memberView);
+    assert.deepEqual((await request(member, 'GET', '')).polls, [memberView]);
+    await request(member, 'POST', path + '/close', {}, 403);
+    await request(host, 'POST', '/polls/missing/close', {}, 404);
+    const closed = { ...hostVote, status: 'closed', is_closed: true };
+    assert.deepEqual(await request(host, 'POST', path + '/close', {}), closed);
+    assert.deepEqual((await request(host, 'GET', '')).polls, [closed]);
+    await request(host, 'POST', path + '/vote', vote, 409);
+    await request(member, 'DELETE', path + '/vote', undefined, 409);
   });
 
   test('poll vote toggle-off, switching, null/empty unvote, DELETE /vote idempotency, closed-poll 409, and access checks', async () => {
@@ -1053,41 +1123,41 @@ describe('clubs lifecycle, privacy, spoiler redaction, polls, copies, leave clea
       assert.equal(voteA.statusCode, 200);
       assert.equal(voteA.json().my_vote_option_id, optA.id);
       assert.equal(voteA.json().options.find((o) => o.id === optA.id).vote_count, 1);
-      assert.equal(voteA.json().total_votes, 1);
+      assert.equal(totalVotes(voteA.json()), 1);
 
       const toggleOff = await reqJson(app, 'POST', `/api/clubs/${club1.id}/polls/${poll.id}/vote`, { option_id: optA.id }, host.headers);
       assert.equal(toggleOff.statusCode, 200);
       assert.equal(toggleOff.json().my_vote_option_id, null);
       assert.equal(toggleOff.json().options.find((o) => o.id === optA.id).vote_count, 0);
       assert.equal(toggleOff.json().options.find((o) => o.id === optB.id).vote_count, 0);
-      assert.equal(toggleOff.json().total_votes, 0);
+      assert.equal(totalVotes(toggleOff.json()), 0);
 
       // 2. Re-vote optA, then switch cleanly to optB
       const revoteA = await reqJson(app, 'POST', `/api/clubs/${club1.id}/polls/${poll.id}/vote`, { option_id: optA.id }, host.headers);
       assert.equal(revoteA.statusCode, 200);
       assert.equal(revoteA.json().my_vote_option_id, optA.id);
-      assert.equal(revoteA.json().total_votes, 1);
+      assert.equal(totalVotes(revoteA.json()), 1);
 
       const switchB = await reqJson(app, 'POST', `/api/clubs/${club1.id}/polls/${poll.id}/vote`, { option_id: optB.id }, host.headers);
       assert.equal(switchB.statusCode, 200);
       assert.equal(switchB.json().my_vote_option_id, optB.id);
       assert.equal(switchB.json().options.find((o) => o.id === optA.id).vote_count, 0);
       assert.equal(switchB.json().options.find((o) => o.id === optB.id).vote_count, 1);
-      assert.equal(switchB.json().total_votes, 1);
+      assert.equal(totalVotes(switchB.json()), 1);
 
       // 3. Explicit unvote via POST { option_id: null } and POST { option_id: '' }
       const unvoteNull = await reqJson(app, 'POST', `/api/clubs/${club1.id}/polls/${poll.id}/vote`, { option_id: null }, host.headers);
       assert.equal(unvoteNull.statusCode, 200);
       assert.equal(unvoteNull.json().my_vote_option_id, null);
       assert.equal(unvoteNull.json().options.find((o) => o.id === optB.id).vote_count, 0);
-      assert.equal(unvoteNull.json().total_votes, 0);
+      assert.equal(totalVotes(unvoteNull.json()), 0);
 
       await reqJson(app, 'POST', `/api/clubs/${club1.id}/polls/${poll.id}/vote`, { option_id: optA.id }, host.headers);
       const unvoteEmpty = await reqJson(app, 'POST', `/api/clubs/${club1.id}/polls/${poll.id}/vote`, { option_id: '' }, host.headers);
       assert.equal(unvoteEmpty.statusCode, 200);
       assert.equal(unvoteEmpty.json().my_vote_option_id, null);
       assert.equal(unvoteEmpty.json().options.find((o) => o.id === optA.id).vote_count, 0);
-      assert.equal(unvoteEmpty.json().total_votes, 0);
+      assert.equal(totalVotes(unvoteEmpty.json()), 0);
 
       // 4. DELETE /api/clubs/:id/polls/:pollId/vote removes only caller's vote and is idempotent
       await reqJson(app, 'POST', `/api/clubs/${club1.id}/polls/${poll.id}/vote`, { option_id: optA.id }, host.headers);
@@ -1102,7 +1172,7 @@ describe('clubs lifecycle, privacy, spoiler redaction, polls, copies, leave clea
       assert.equal(delHost.json().my_vote_option_id, null);
       assert.equal(delHost.json().options.find((o) => o.id === optA.id).vote_count, 0);
       assert.equal(delHost.json().options.find((o) => o.id === optB.id).vote_count, 1);
-      assert.equal(delHost.json().total_votes, 1);
+      assert.equal(totalVotes(delHost.json()), 1);
 
       // Idempotent DELETE when caller has no vote
       const delHostAgain = await app.inject({
@@ -1113,7 +1183,7 @@ describe('clubs lifecycle, privacy, spoiler redaction, polls, copies, leave clea
       assert.equal(delHostAgain.statusCode, 200);
       assert.equal(delHostAgain.json().my_vote_option_id, null);
       assert.equal(delHostAgain.json().options.find((o) => o.id === optB.id).vote_count, 1);
-      assert.equal(delHostAgain.json().total_votes, 1);
+      assert.equal(totalVotes(delHostAgain.json()), 1);
 
       const delMember = await app.inject({
         method: 'DELETE',
@@ -1123,7 +1193,7 @@ describe('clubs lifecycle, privacy, spoiler redaction, polls, copies, leave clea
       assert.equal(delMember.statusCode, 200);
       assert.equal(delMember.json().my_vote_option_id, null);
       assert.equal(delMember.json().options.find((o) => o.id === optB.id).vote_count, 0);
-      assert.equal(delMember.json().total_votes, 0);
+      assert.equal(totalVotes(delMember.json()), 0);
 
       // 5. Auth & IDOR checks on DELETE /vote (unprofiled -> 403, non-member -> 403, cross-club / missing poll -> 404)
       const delUnprofiled = await app.inject({
@@ -1178,6 +1248,17 @@ describe('clubs lifecycle, privacy, spoiler redaction, polls, copies, leave clea
 });
 
 describe('SSE live stream hardening, auth/CSRF coverage, and service worker exclusion', () => {
+  function events(stream, type, clubId) {
+    return stream.data.split('\n\n').slice(0, -1)
+      .filter((frame) => frame.startsWith(`event: ${type}\n`))
+      .map((frame) => {
+        const data = JSON.parse(frame.split('\ndata: ')[1]);
+        assert.equal(data.type, type);
+        assert.equal(data.club_id, clubId);
+        return data;
+      });
+  }
+
   function openSse(port, clubId, cookie) {
     return new Promise((resolve, reject) => {
       const state = { data: '', ended: false, req: null };
@@ -1233,28 +1314,29 @@ describe('SSE live stream hardening, auth/CSRF coverage, and service worker excl
       const memberStream = await openSse(port, clubId, member.cookie);
       streams.push(hostStream, memberStream);
 
-      // 1. Private pacing (false -> false): clubmate gets ZERO 'progress', caller's own SSE DOES get 'progress' (R2B-4 / R2A-5)
+      // 1. Private pacing (false -> false) only updates the caller's own stream.
       await reqJson(liveApp, 'PUT', `/api/clubs/${clubId}/progress`, { share_progress: false, reading_progress: 10 }, member.headers);
-      await waitFor(() => hostStream.data.includes('"type":"progress"'), 3000, 'initial hide progress event');
-      const hostCountAfterHide = (hostStream.data.match(/"type":"progress"/g) || []).length;
-      const memberCountAfterHide = (memberStream.data.match(/"type":"progress"/g) || []).length;
+      const memberUpdates = (stream) => events(stream, 'member_updated', clubId).length;
+      await waitFor(() => memberUpdates(hostStream) && memberUpdates(memberStream), 3000, 'initial hide progress event');
+      const hostCountAfterHide = memberUpdates(hostStream);
+      const memberCountAfterHide = memberUpdates(memberStream);
 
       await reqJson(liveApp, 'PUT', `/api/clubs/${clubId}/progress`, { reading_progress: 55, reading_status: 'reading' }, member.headers);
-      await waitFor(() => (memberStream.data.match(/"type":"progress"/g) || []).length > memberCountAfterHide, 3000, 'caller receives self-only private progress event');
+      await waitFor(() => memberUpdates(memberStream) > memberCountAfterHide, 3000, 'caller receives self-only private progress event');
       // Send a message right after as a causal fence so we know the progress update finished processing
       await reqJson(liveApp, 'POST', `/api/clubs/${clubId}/threads/${threadId}/messages`, { body: 'Fence' }, host.headers);
-      await waitFor(() => hostStream.data.includes('"type":"message"'), 3000, 'fence message event');
-      const hostCountAfterPrivateUpdate = (hostStream.data.match(/"type":"progress"/g) || []).length;
+      await waitFor(() => events(hostStream, 'message_created', clubId).length, 3000, 'fence message event');
+      const hostCountAfterPrivateUpdate = memberUpdates(hostStream);
       assert.equal(hostCountAfterPrivateUpdate, hostCountAfterHide, 'clubmate receives zero SSE progress events for private-to-private update');
 
-      // 2. Profile rename/color broadcasts 'member' (and 'copy' when borrowing) to clubmates (R2B-8 / R2A-9)
-      const hostMembersBefore = (hostStream.data.match(/"type":"member"/g) || []).length;
-      const hostCopiesBefore = (hostStream.data.match(/"type":"copy"/g) || []).length;
+      // 2. Profile rename/color updates members and borrowed copies.
+      const hostMembersBefore = memberUpdates(hostStream);
+      const hostCopiesBefore = events(hostStream, 'copy_updated', clubId).length;
       await reqJson(liveApp, 'PUT', '/api/clubs/profile', { display_name: 'SSE Member Renamed', avatar_color: '#7fa886' }, member.headers);
       await waitFor(
         () =>
-          (hostStream.data.match(/"type":"member"/g) || []).length > hostMembersBefore &&
-          (hostStream.data.match(/"type":"copy"/g) || []).length > hostCopiesBefore,
+          memberUpdates(hostStream) > hostMembersBefore &&
+          events(hostStream, 'copy_updated', clubId).length > hostCopiesBefore,
         3000,
         'profile rename broadcasts member and copy SSE events'
       );
@@ -1264,7 +1346,7 @@ describe('SSE live stream hardening, auth/CSRF coverage, and service worker excl
       await waitFor(() => memberStream.ended, 3000, 'departing member SSE closed on leave');
       const dataAtLeave = memberStream.data;
       await reqJson(liveApp, 'POST', `/api/clubs/${clubId}/threads/${threadId}/messages`, { body: 'After leave secret' }, host.headers);
-      await waitFor(() => (hostStream.data.match(/"type":"message"/g) || []).length >= 2, 3000, 'host receives post-leave message');
+      await waitFor(() => events(hostStream, 'message_created', clubId).length >= 2, 3000, 'host receives post-leave message');
       assert.equal(memberStream.data, dataAtLeave, 'ex-member receives no events after leaving');
 
       // 4. Per-profile SSE cap (8): 9th stream sends explicit `event: evicted` before closing oldest (R2A-3)
@@ -1275,7 +1357,7 @@ describe('SSE live stream hardening, auth/CSRF coverage, and service worker excl
         streams.push(s);
       }
       await waitFor(() => capStreams[0].ended, 3000, 'oldest SSE stream evicted at per-profile cap (8)');
-      assert.match(capStreams[0].data, /event: evicted\ndata: \{\}\n\n/, 'evicted stream receives explicit evicted event');
+      assert.equal(events(capStreams[0], 'evicted', clubId).length, 1, 'evicted stream receives explicit evicted event');
       assert.equal(capStreams[capStreams.length - 1].ended, false, 'newest SSE stream stays open');
 
       // 5. Closing server with active SSE streams shuts down cleanly without hanging
@@ -1286,7 +1368,7 @@ describe('SSE live stream hardening, auth/CSRF coverage, and service worker excl
     }
   });
 
-  test('SSE broadcasts poll events on vote toggle-off and DELETE /vote', async () => {
+  test('SSE broadcasts poll_updated on vote, toggle-off, DELETE and close, skipping no-op unvotes', async () => {
     const liveApp = await buildApp({ logLevel: 'silent' });
     const address = await liveApp.listen({ port: 0, host: '127.0.0.1' });
     const { port } = new URL(address);
@@ -1310,7 +1392,7 @@ describe('SSE live stream hardening, auth/CSRF coverage, and service worker excl
       streams.push(hostStream);
 
       const countPollEvents = () =>
-        (hostStream.data.match(new RegExp(`"type":"poll","poll_id":"${poll.id}"`, 'g')) || []).length;
+        events(hostStream, 'poll_updated', clubId).filter((event) => event.poll_id === poll.id).length;
 
       // Vote on option
       const v1 = await reqJson(liveApp, 'POST', `/api/clubs/${clubId}/polls/${poll.id}/vote`, { option_id: optId }, member.headers);
@@ -1336,6 +1418,18 @@ describe('SSE live stream hardening, auth/CSRF coverage, and service worker excl
       assert.equal(del.statusCode, 200);
       assert.equal(del.json().my_vote_option_id, null);
       await waitFor(() => countPollEvents() >= 4, 3000, 'SSE poll event on DELETE /vote');
+      const noop = await liveApp.inject({
+        method: 'DELETE', url: `/api/clubs/${clubId}/polls/${poll.id}/vote`, headers: member.headers
+      });
+      assert.equal(noop.statusCode, 200);
+      assert.deepEqual(noop.json(), del.json());
+      await reqJson(liveApp, 'POST', `/api/clubs/${clubId}/polls/${poll.id}/close`, {}, host.headers);
+      await reqJson(liveApp, 'POST', `/api/clubs/${clubId}/threads`, { title: 'After closing' }, host.headers);
+      await waitFor(() => events(hostStream, 'thread_created', clubId).length, 3000, 'thread creation after close');
+      assert.equal(countPollEvents(), 5);
+      await reqJson(liveApp, 'PATCH', `/api/clubs/${clubId}`, { current_pick: { title: 'Ficciones' } }, host.headers);
+      await waitFor(() => events(hostStream, 'club_updated', clubId).length, 3000, 'club update after pick');
+      assert.equal(events(hostStream, 'pick_updated', clubId).length, 1);
     } finally {
       for (const s of streams) s.req?.destroy();
       if (clubId && host) {

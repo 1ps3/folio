@@ -10,7 +10,6 @@ import type {
   ClubMessage,
   ClubPick,
   ClubPoll,
-  ClubPollOption,
   ClubProfile,
   ClubSummary,
   ClubThread,
@@ -94,6 +93,24 @@ const bookFetch = async (url: string, init?: RequestInit) => complete(await json
 
 /** Makes a value safe to place in a URL path. */
 const enc = encodeURIComponent;
+
+export const clubEventTypes = [
+  'poll_updated', 'message_created', 'thread_created', 'pick_updated',
+  'member_updated', 'copy_updated', 'club_updated'
+] as const;
+
+export function totalPollVotes(poll: ClubPoll): number {
+  return poll.options.reduce((total, option) => total + option.vote_count, 0);
+}
+
+interface ClubPollNomination {
+  title: string;
+  author?: string;
+  cover_url?: string;
+  source_name?: string;
+  download_url?: string;
+  spine_color?: string;
+}
 
 export const api = {
   getHealth: () => jsonFetch<HealthInfo>('/api/health'),
@@ -304,7 +321,7 @@ export const api = {
   getClubPolls: (clubId: string) => jsonFetch<ClubPoll[]>(`/api/clubs/${enc(clubId)}/polls`),
   createClubPoll: (
     clubId: string,
-    payload: { title: string; options?: Array<Partial<ClubPollOption> & { title: string }> }
+    payload: { title: string; options?: ClubPollNomination[] }
   ) =>
     jsonFetch<ClubPoll>(`/api/clubs/${enc(clubId)}/polls`, {
       method: 'POST',
@@ -313,14 +330,7 @@ export const api = {
   addClubPollOption: (
     clubId: string,
     pollId: string,
-    payload: {
-      title: string;
-      author?: string;
-      cover_url?: string;
-      source_name?: string;
-      download_url?: string;
-      spine_color?: string;
-    }
+    payload: ClubPollNomination
   ) =>
     jsonFetch<ClubPoll>(`/api/clubs/${enc(clubId)}/polls/${enc(pollId)}/options`, {
       method: 'POST',
@@ -334,6 +344,11 @@ export const api = {
   unvoteClubPoll: (clubId: string, pollId: string) =>
     jsonFetch<ClubPoll>(`/api/clubs/${enc(clubId)}/polls/${enc(pollId)}/vote`, {
       method: 'DELETE'
+    }),
+  closeClubPoll: (clubId: string, pollId: string) =>
+    jsonFetch<ClubPoll>(`/api/clubs/${enc(clubId)}/polls/${enc(pollId)}/close`, {
+      method: 'POST',
+      body: '{}'
     }),
   promoteClubPoll: (clubId: string, pollId: string, option_id?: string) =>
     jsonFetch<{ club: ClubSummary; poll: ClubPoll }>(

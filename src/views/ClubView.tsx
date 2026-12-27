@@ -26,7 +26,7 @@ import {
   User,
   X
 } from '@phosphor-icons/react';
-import { ApiError, api } from '../api';
+import { ApiError, api, clubEventTypes, totalPollVotes } from '../api';
 import { Book3D } from '../components/Book3D';
 import { EditClubModal, NominateBookModal } from '../components/ClubModals';
 import { FolioSelect } from '../components/FolioSelect';
@@ -146,11 +146,11 @@ function statusLabel(status: ReadingStatus): string {
 }
 
 function leadingOptionOf(poll: ClubPoll): ClubPollOption | null {
-  if (poll.options.length === 0) return null;
-  return [...poll.options].sort((a, b) => {
-    if (b.vote_count !== a.vote_count) return b.vote_count - a.vote_count;
-    return a.created_at.localeCompare(b.created_at);
-  })[0];
+  // Options arrive in nomination order, which breaks ties on the server.
+  return poll.options.reduce<ClubPollOption | null>(
+    (leader, option) => !leader || option.vote_count > leader.vote_count ? option : leader,
+    null
+  );
 }
 
 export const ClubView: React.FC<ClubViewProps> = ({
@@ -700,20 +700,22 @@ export const ClubView: React.FC<ClubViewProps> = ({
           stopPolling();
           setLiveMode('live');
         });
-        es.addEventListener('update', (ev) => {
+        const onClubEvent = (ev: Event) => {
           if (closed) return;
-          let payload: { type?: string; thread_id?: string } = {};
+          let payload: { type: string; club_id: string; thread_id?: string };
           try {
-            payload = JSON.parse((ev as MessageEvent<string>).data || '{}');
+            payload = JSON.parse((ev as MessageEvent<string>).data);
           } catch {
-            payload = {};
+            return;
           }
-          const isMsgEvent = payload.type === 'message';
-          const isMemberEvent = payload.type === 'member';
+          if (payload?.club_id !== clubId || payload.type !== ev.type) return;
+          const isMsgEvent = payload.type === 'message_created';
+          const isMemberEvent = payload.type === 'member_updated';
           const matchesActiveThread =
             !payload.thread_id || payload.thread_id === selectedThreadIdRef.current;
           scheduleRefresh((isMsgEvent && matchesActiveThread) || isMemberEvent);
-        });
+        };
+        for (const type of clubEventTypes) es.addEventListener(type, onClubEvent);
         es.addEventListener('evicted', () => {
           if (closed) return;
           if (es) {
@@ -2070,10 +2072,8 @@ export const ClubView: React.FC<ClubViewProps> = ({
                           </div>
                         );
                       }
-                      const pct =
-                        previewPoll.total_votes > 0
-                          ? Math.round((leader.vote_count / previewPoll.total_votes) * 100)
-                          : 0;
+                      const total = totalPollVotes(previewPoll);
+                      const pct = total > 0 ? Math.round((leader.vote_count / total) * 100) : 0;
                       return (
                         <div className="p-2.5 rounded-xl bg-[#12110f]/75 border border-[#f4f1ea]/[0.07]">
                           <div className="font-serif-editorial italic text-[15px] text-[#f4f1ea] truncate">
@@ -2089,7 +2089,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                               {leader.vote_count} {leader.vote_count === 1 ? 'vote' : 'votes'}
                             </span>
                             <span>
-                              {previewPoll.total_votes} total · {pct}%
+                              {total} total · {pct}%
                             </span>
                           </div>
                           <div className="mt-1 h-1 rounded-full bg-[#f4f1ea]/10 overflow-hidden">
@@ -2633,6 +2633,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
 
                     {list.map((poll) => {
                       const isOpen = poll.status === 'open';
+                      const total = totalPollVotes(poll);
                       const voting = votingPollIds.has(poll.id);
                       const promoting = promotingPollId === poll.id;
                       const leader = leadingOptionOf(poll);
@@ -2661,7 +2662,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                                   {isOpen ? 'Open' : 'Closed'}
                                 </span>
                                 <span className="font-mono-editorial text-[10.5px] text-[#8f887d] tabular-nums">
-                                  {poll.total_votes} {poll.total_votes === 1 ? 'vote' : 'votes'}
+                                  {total} {total === 1 ? 'vote' : 'votes'}
                                 </span>
                               </div>
                               <h3 className="font-serif-editorial italic font-normal text-[23px] leading-snug text-[#f4f1ea] m-0">
@@ -2690,15 +2691,10 @@ export const ClubView: React.FC<ClubViewProps> = ({
                           ) : (
                             <div className="flex flex-col gap-2.5">
                               {poll.options.map((opt) => {
-                                const pct =
-                                  poll.total_votes > 0
-                                    ? Math.round((opt.vote_count / poll.total_votes) * 100)
-                                    : 0;
-                                const isMyVote = poll.my_vote_option_id === opt.id;
-                                const isLeader =
-                                  poll.total_votes > 0 && leader?.id === opt.id && opt.vote_count > 0;
+                                const pct = total > 0 ? Math.round((opt.vote_count / total) * 100) : 0;
+                                const isMyVote = opt.voted_by_me;
+                                const isLeader = leader?.id === opt.id && opt.vote_count > 0;
                                 const coverFailed = opt.cover_url ? failedImages.has(opt.cover_url) : true;
-                                const optDark = clothFrom(opt.spine_color)?.[1] || '#2b1e1a';
                                 const optPromoteKey = `${poll.id}:${opt.id}`;
 
                                 return (
@@ -2715,7 +2711,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                                       <div
                                         className="w-10 h-14 rounded-[3px] shrink-0 overflow-hidden border border-[#f4f1ea]/15"
                                         style={{
-                                          background: `linear-gradient(155deg, ${opt.spine_color || '#7d1d1c'}, ${optDark})`
+                                          background: 'linear-gradient(155deg, #7d1d1c, #430d0c)'
                                         }}
                                       >
                                         {opt.cover_url && !coverFailed && (
@@ -2748,10 +2744,6 @@ export const ClubView: React.FC<ClubViewProps> = ({
                                             </div>
                                             <div className="text-[12px] text-[#c9c4ba] truncate">
                                               {opt.author || 'Unknown author'}
-                                            </div>
-                                            <div className="font-mono-editorial text-[9.5px] uppercase tracking-[0.06em] text-[#6f6a62] mt-0.5">
-                                              Nominated by {opt.nominated_by_name}
-                                              {opt.source_name ? ` · ${opt.source_name}` : ''}
                                             </div>
                                           </div>
 

@@ -12,7 +12,7 @@ import {
   UsersThree,
   X
 } from '@phosphor-icons/react';
-import { api } from '../api';
+import { api, totalPollVotes } from '../api';
 import { Book3D } from '../components/Book3D';
 import { BookPeek } from '../components/BookPeek';
 import { DigTabs } from '../components/DigTabs';
@@ -337,6 +337,7 @@ const NominateDialog: React.FC<NominateDialogProps> = ({ result, clubs, onNomina
             <div className="flex flex-col gap-1.5 max-h-[220px] overflow-y-auto">
               {polls.map((poll) => {
                 const adding = submittingId === poll.id;
+                const total = totalPollVotes(poll);
                 return (
                   <button
                     key={poll.id}
@@ -348,8 +349,8 @@ const NominateDialog: React.FC<NominateDialogProps> = ({ result, clubs, onNomina
                     <div className="min-w-0 flex-1">
                       <div className="text-[13px] font-medium text-[#f4f1ea] truncate">{poll.title}</div>
                       <div className="font-mono-editorial text-[10px] text-[#8f887d]">
-                        {poll.options.length} {poll.options.length === 1 ? 'nominee' : 'nominees'} · {poll.total_votes}{' '}
-                        {poll.total_votes === 1 ? 'vote' : 'votes'}
+                        {poll.options.length} {poll.options.length === 1 ? 'nominee' : 'nominees'} · {total}{' '}
+                        {total === 1 ? 'vote' : 'votes'}
                       </div>
                     </div>
                     <span className="shrink-0 font-mono-editorial text-[10.5px] text-[#e2729b] whitespace-nowrap">
