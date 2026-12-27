@@ -8,8 +8,7 @@ import {
   PlugsConnected,
   Barcode,
   SpeakerHigh,
-  SpeakerSlash,
-  Timer
+  SpeakerSlash
 } from '@phosphor-icons/react';
 import { api } from './api';
 import { AddBookModal } from './components/AddBookModal';
@@ -17,7 +16,12 @@ import { CommandPalette } from './components/CommandPalette';
 import { LibrarySlip } from './components/LibrarySlip';
 import { EditBookSheet } from './components/EditBookSheet';
 import { isActiveJob } from './components/DownloadBar';
-import { ReadingTimerChip, ReadingTimerDialog, useReadingTimer } from './components/ReadingTimer';
+import {
+  ReadingTimerChip,
+  ReadingTimerDialog,
+  SidebarReadingStatus,
+  useReadingTimer
+} from './components/ReadingTimer';
 import { requestKey } from './components/ResultActions';
 import type { Desk } from './components/ResultActions';
 import { ReaderSheet } from './components/ReaderSheet';
@@ -33,7 +37,6 @@ import { isSameBook } from './duplicates';
 import { playShelfSlide, useFoley } from './foley';
 import { errorText, fileKind, isOnKindle } from './format';
 import type { CommandItem } from './lib/commandSearch';
-import { formatDurationQuiet } from './lib/readingSessions';
 import { receiptRows, storeReceipt, storedReceipt } from './receipt';
 import type { ReceiptEntry } from './receipt';
 import { startOffline, useOffline } from './offline';
@@ -57,6 +60,13 @@ function viewFromHash(): ViewId {
   // The Add page took the place of the slip page; old bookmarks still lead somewhere.
   if (name === 'slip') return 'add';
   return (VIEW_IDS as readonly string[]).includes(name) ? (name as ViewId) : 'journal';
+}
+
+function isApplePlatform(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+  const platform = nav.userAgentData?.platform || navigator.platform || navigator.userAgent || '';
+  return /mac|iphone|ipad|ipod/i.test(platform);
 }
 
 startOffline();
@@ -243,6 +253,8 @@ export const App: React.FC = () => {
     setTimerOpen(false);
   }, []);
   const timer = useReadingTimer(previewBook || activeBook, notify);
+  const isMac = isApplePlatform();
+  const shortcutLabel = isMac ? '⌘K' : 'Ctrl+K';
 
   // Global ⌘K / Ctrl+K bookshop command palette shortcut.
   useEffect(() => {
@@ -258,13 +270,20 @@ export const App: React.FC = () => {
       ) {
         return;
       }
+      // On macOS, keep Ctrl+K available inside editable text inputs (kill-to-end-of-line).
+      const isEditable =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        (target instanceof HTMLElement && target.isContentEditable);
+      if (isMac && e.ctrlKey && !e.metaKey && isEditable) return;
+
       e.preventDefault();
       if (e.repeat) return;
       setPaletteOpen((open) => !open);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [isMac]);
 
   /** What was asked for since the page was opened, mapped to its job id (null while the POST is in flight). */
   const [requested, setRequested] = useState<ReadonlyMap<string, string | null>>(() => new Map());
@@ -669,7 +688,10 @@ export const App: React.FC = () => {
     setTimerOpen(false);
     setActiveBookId(pick.id);
     if (view === 'library') {
-      if (selectedShelfId === 'kindle' || (selectedShelfId !== 'all' && selectedShelfId !== pick.shelf_id)) {
+      const hiddenByKindle = selectedShelfId === 'kindle' && !isOnKindle(pick);
+      const hiddenByShelf =
+        selectedShelfId !== 'all' && selectedShelfId !== 'kindle' && selectedShelfId !== pick.shelf_id;
+      if (hiddenByKindle || hiddenByShelf) {
         setSelectedShelfId(pick.shelf_id || 'all');
       }
     } else {
@@ -704,24 +726,29 @@ export const App: React.FC = () => {
       setAddOpen(false);
       setActiveBookId(target.id);
       setTimerOpen(false);
+      const alignLibraryShelf = () => {
+        const hiddenByKindle = selectedShelfId === 'kindle' && !isOnKindle(target);
+        const hiddenByShelf =
+          selectedShelfId !== 'all' && selectedShelfId !== 'kindle' && selectedShelfId !== target.shelf_id;
+        if (hiddenByKindle || hiddenByShelf) {
+          setSelectedShelfId(target.shelf_id || 'all');
+        }
+      };
       if (target.epub_path && fileKind(target) === 'EPUB') {
+        if (view === 'library') alignLibraryShelf();
         setPreviewId(target.id);
         return;
       }
       if (target.epub_path && fileKind(target) === 'PDF') {
         setPreviewId(null);
         window.open(api.fileUrl(target.id, true), '_blank', 'noopener,noreferrer');
-        if (view !== 'journal' && view !== 'library') goToView('journal');
+        if (view === 'library') alignLibraryShelf();
+        else if (view !== 'journal') goToView('journal');
         return;
       }
       setPreviewId(null);
-      if (view === 'library') {
-        if (selectedShelfId === 'kindle' || (selectedShelfId !== 'all' && selectedShelfId !== target.shelf_id)) {
-          setSelectedShelfId(target.shelf_id || 'all');
-        }
-      } else {
-        goToView('journal');
-      }
+      if (view === 'library') alignLibraryShelf();
+      else goToView('journal');
       return;
     }
 
@@ -738,8 +765,13 @@ export const App: React.FC = () => {
           setTimerOpen(false);
           setPreviewId(activeBook.id);
         } else if (activeBook.epub_path && fileKind(activeBook) === 'PDF') {
+          setTimerOpen(false);
           window.open(api.fileUrl(activeBook.id, true), '_blank', 'noopener,noreferrer');
         } else {
+          setEditingId(null);
+          setAddOpen(false);
+          setPreviewId(null);
+          setTimerOpen(false);
           goToView('dig', activeBook.title);
           notify(`No file attached to “${activeBook.title}” yet — searching catalogs`);
         }
@@ -779,17 +811,17 @@ export const App: React.FC = () => {
   return (
     <div className="min-h-screen bg-[#171614] text-[#f4f1ea]">
       {/* Mobile Sticky Header (below 768px) */}
-      <header className="md:hidden sticky top-0 z-40 flex items-center justify-between px-4 py-3 bg-[#171614]/90 backdrop-blur-md border-b border-[#f4f1ea]/10">
-        <div className="flex items-center gap-2 font-semibold text-[15px] tracking-[-0.025em]">
+      <header className="md:hidden sticky top-0 z-40 flex items-center justify-between gap-2 px-4 py-3 bg-[#171614]/90 backdrop-blur-md border-b border-[#f4f1ea]/10">
+        <div className="shrink-0 flex items-center gap-2 font-semibold text-[15px] tracking-[-0.025em]">
           <span className="w-5 h-5 rounded-[4px] bg-[#f4f1ea] text-[#12110f] grid place-items-center">
             <BookOpen size={12} weight="bold" />
           </span>
           folio
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="min-w-0 flex items-center gap-1.5">
           {offline && (
-            <span className="font-mono-editorial text-[10px] uppercase tracking-[0.08em] text-[#8f887d] whitespace-nowrap">
+            <span className="min-w-0 truncate font-mono-editorial text-[10px] uppercase tracking-[0.08em] text-[#8f887d]">
               {offlineLabel}
             </span>
           )}
@@ -800,8 +832,8 @@ export const App: React.FC = () => {
             type="button"
             onClick={() => setPaletteOpen(true)}
             aria-label="Open command palette"
-            title="Command palette (⌘K)"
-            className="w-8 h-8 grid place-items-center rounded-md bg-transparent border-0 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer"
+            title={`Command palette (${shortcutLabel})`}
+            className="shrink-0 w-8 h-8 grid place-items-center rounded-md bg-transparent border-0 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer"
           >
             <MagnifyingGlass size={15} />
           </button>
@@ -811,7 +843,7 @@ export const App: React.FC = () => {
             aria-pressed={soundOn}
             aria-label={soundOn ? 'Mute bookshop sounds' : 'Unmute bookshop sounds'}
             title={soundOn ? 'Sound on' : 'Sound muted'}
-            className="w-8 h-8 grid place-items-center rounded-md bg-transparent border-0 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer"
+            className="shrink-0 w-8 h-8 grid place-items-center rounded-md bg-transparent border-0 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer"
           >
             {soundOn ? <SpeakerHigh size={15} /> : <SpeakerSlash size={15} />}
           </button>
@@ -847,7 +879,7 @@ export const App: React.FC = () => {
               type="button"
               onClick={() => setPaletteOpen(true)}
               aria-label="Open bookshop command palette"
-              title="Command palette (⌘K / Ctrl+K)"
+              title={`Command palette (${shortcutLabel})`}
               className="w-full mb-3 flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[7px] bg-[#171614] hover:bg-[#1e1d1b] border border-[#f4f1ea]/10 hover:border-[#e2729b]/45 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer transition-colors"
             >
               <span className="inline-flex items-center gap-2 text-[12px] truncate">
@@ -855,7 +887,7 @@ export const App: React.FC = () => {
                 <span>Jump to…</span>
               </span>
               <kbd className="font-mono-editorial text-[10px] tracking-[0.04em] px-1.5 py-0.5 rounded bg-[#12110f] border border-[#f4f1ea]/12 text-[#8f887d] shrink-0">
-                ⌘K
+                {shortcutLabel}
               </kbd>
             </button>
 
@@ -973,39 +1005,7 @@ export const App: React.FC = () => {
           </div>
 
           <div className="flex flex-col gap-2">
-            {(timer.active || timer.cadence.todayMinutes > 0) && (
-              <button
-                type="button"
-                onClick={() => setTimerOpen(true)}
-                aria-label="Open reading desk timer"
-                className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-left cursor-pointer transition-colors ${
-                  timer.active
-                    ? 'bg-[#1e1d1b] border-[#e2729b]/35 hover:border-[#e2729b]/65'
-                    : 'bg-[#f4f1ea]/[0.025] border-[#f4f1ea]/10 hover:bg-[#1e1d1b]'
-                }`}
-              >
-                <div className="min-w-0 flex items-center gap-2">
-                  {timer.active ? (
-                    <span
-                      aria-hidden="true"
-                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                        timer.isRunning ? 'bg-[#e2729b]' : 'bg-[#d4b47c]'
-                      }`}
-                    />
-                  ) : (
-                    <Timer size={13} className="shrink-0 text-[#e4cfa5]" />
-                  )}
-                  <div className="min-w-0">
-                    <div className="font-mono-editorial text-[10.5px] tabular-nums text-[#f4f1ea] leading-tight">
-                      {timer.active ? timer.displayClock : formatDurationQuiet(timer.cadence.todayMs)}
-                    </div>
-                    <div className="font-serif-editorial italic text-[11px] text-[#8f887d] truncate leading-tight">
-                      {timer.active ? timer.linkedBookTitle : 'Read today'}
-                    </div>
-                  </div>
-                </div>
-              </button>
-            )}
+            <SidebarReadingStatus timer={timer} onClick={() => setTimerOpen(true)} />
 
             <div className="flex items-center gap-2.5 p-2.5 rounded-lg bg-[#f4f1ea]/[0.03] border border-[#f4f1ea]/10">
               <div className="w-6 h-6 rounded-full bg-gradient-to-br from-[#3a312c] to-[#1e1a18] border border-[#f4f1ea]/15 grid place-items-center font-serif-editorial italic text-[12px]">
@@ -1102,6 +1102,7 @@ export const App: React.FC = () => {
               directories={directories}
               onOpenDirectories={() => goToView('directories')}
               onOpenScanner={() => setAddOpen(true)}
+              modalSuspended={paletteOpen || timerOpen || Boolean(previewBook)}
             />
           )}
 
@@ -1111,6 +1112,7 @@ export const App: React.FC = () => {
               onOpenTab={openDigTab}
               onFind={(item) => goToView('dig', item.title)}
               onRemove={(item) => handleToggleTbr(item, item)}
+              modalSuspended={paletteOpen || timerOpen || Boolean(previewBook)}
             />
           )}
 
@@ -1229,7 +1231,7 @@ export const App: React.FC = () => {
           shelves={shelves}
           activeBook={previewBook || activeBook}
           readerOpen={Boolean(previewBook)}
-          timerSummary={timer.commandSummary}
+          timer={timer}
           onSelectItem={handleCommandSelect}
           onDigQuery={(q) => {
             setEditingId(null);

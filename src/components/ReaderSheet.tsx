@@ -9,7 +9,6 @@ import {
   ListBullets,
   MagnifyingGlass,
   TextAa,
-  Timer,
   X
 } from '@phosphor-icons/react';
 import { api } from '../api';
@@ -18,7 +17,7 @@ import { playBookOpen, playPageTurn, useFoley } from '../foley';
 import { errorText } from '../format';
 import type { Book, BookPreview, PreviewChapter, ReadingPlace } from '../types';
 import { PAPER, SEPIA, TextBlock, languageTag } from './BookText';
-import { ReadingTimerPanel } from './ReadingTimer';
+import { ReaderTimerHudButton, ReadingTimerPanel } from './ReadingTimer';
 import type { ReadingTimerController } from './ReadingTimer';
 
 interface ReaderSheetProps {
@@ -106,6 +105,8 @@ const DARK = {
   '--r-text': '#cfc9be',
   '--r-muted': '#8f887d',
   '--r-accent': '#e2729b',
+  '--r-brass': '#e4cfa5',
+  '--r-brass-deep': '#b49359',
   '--r-rule': 'rgba(244, 241, 234, 0.13)',
   '--r-chip': '#201f1c',
   '--r-chip-hover': '#292723',
@@ -164,6 +165,8 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
   const stageRef = useRef<HTMLDivElement>(null);
   const articleRef = useRef<HTMLElement>(null);
   const activeTocRef = useRef<HTMLButtonElement>(null);
+  const timerPopoverRef = useRef<HTMLDivElement>(null);
+  const timerBtnRef = useRef<HTMLButtonElement>(null);
   const pendingEnd = useRef<number | null>(null);
   const wheelLock = useRef(0);
   const touchStart = useRef<{ x: number; y: number } | null>(null);
@@ -333,6 +336,24 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
       setTocFilter('');
     }
   }, [tocOpen]);
+
+  // Opening the timer (including via ⌘K) dismisses Typography/TOC and focuses the timer popover.
+  const wasTimerOpenRef = useRef(false);
+  useEffect(() => {
+    if (timerOpen) {
+      setPrefsOpen(false);
+      setTocOpen(false);
+      if (!suspended) {
+        requestAnimationFrame(() => timerPopoverRef.current?.focus({ preventScroll: true }));
+      }
+    } else if (wasTimerOpenRef.current) {
+      const activeEl = document.activeElement;
+      if (!activeEl || activeEl === document.body || timerPopoverRef.current?.contains(activeEl)) {
+        timerBtnRef.current?.focus({ preventScroll: true });
+      }
+    }
+    wasTimerOpenRef.current = timerOpen;
+  }, [timerOpen, suspended]);
 
   const handleScroll = () => {
     if (isPages) return;
@@ -601,12 +622,15 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
   };
 
   const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (!isPages || e.touches.length !== 1) return;
+    if (!isPages || tocOpen || prefsOpen || timerOpen || e.touches.length !== 1) return;
     touchStart.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
   };
 
   const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (!isPages || !touchStart.current || e.changedTouches.length !== 1) return;
+    if (!isPages || tocOpen || prefsOpen || timerOpen || !touchStart.current || e.changedTouches.length !== 1) {
+      touchStart.current = null;
+      return;
+    }
     const dx = e.changedTouches[0].clientX - touchStart.current.x;
     const dy = e.changedTouches[0].clientY - touchStart.current.y;
     touchStart.current = null;
@@ -767,44 +791,17 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
 
           <div className="shrink-0 flex items-center gap-1">
             {timer && (
-              <button
-                type="button"
+              <ReaderTimerHudButton
+                timer={timer}
+                timerOpen={timerOpen}
+                buttonRef={timerBtnRef}
+                iconBtnClassName={iconBtn}
                 onClick={() => {
                   setTocOpen(false);
                   setPrefsOpen(false);
                   onToggleTimer?.(!timerOpen);
                 }}
-                aria-expanded={timerOpen}
-                aria-label={
-                  timer.active
-                    ? `Reading desk timer (${timer.isRunning ? 'running' : 'paused'}, ${timer.displayClock})`
-                    : 'Reading desk timer'
-                }
-                title="Reading desk timer"
-                className={
-                  timer.active
-                    ? `shrink-0 h-8 px-2.5 inline-flex items-center gap-1.5 rounded-lg border font-mono-editorial text-[11px] tabular-nums cursor-pointer transition-colors ${
-                        timerOpen
-                          ? 'bg-[var(--r-chip)] border-[var(--r-accent)] text-[var(--r-ink)]'
-                          : 'bg-[var(--r-chip)] hover:bg-[var(--r-chip-hover)] border-[var(--r-rule)] text-[var(--r-ink)]'
-                      }`
-                    : `${iconBtn} ${timerOpen ? 'bg-[var(--r-chip)] border-[var(--r-rule)] text-[var(--r-accent)]' : ''}`
-                }
-              >
-                {timer.active ? (
-                  <>
-                    <span
-                      aria-hidden="true"
-                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                        timer.isRunning ? 'bg-[var(--r-accent)]' : 'bg-[#d4b47c]'
-                      }`}
-                    />
-                    <span>{timer.displayClock}</span>
-                  </>
-                ) : (
-                  <Timer size={17} />
-                )}
-              </button>
+              />
             )}
             <button
               type="button"
@@ -847,9 +844,11 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
           {/* Quiet Reading Desk Timer Popover */}
           {timer && timerOpen && (
             <div
+              ref={timerPopoverRef}
               role="region"
               aria-label="Reading desk timer"
-              className="absolute right-3 sm:right-5 top-2 z-30 w-[312px] max-w-[calc(100%-24px)] max-h-[calc(100%-16px)] overflow-y-auto rounded-xl bg-[var(--r-page)] border border-[var(--r-rule)] shadow-2xl p-4"
+              tabIndex={-1}
+              className="absolute right-3 sm:right-5 top-2 z-30 w-[312px] max-w-[calc(100%-24px)] max-h-[calc(100%-16px)] overflow-y-auto overscroll-contain rounded-xl bg-[var(--r-page)] border border-[var(--r-rule)] shadow-2xl p-4 focus:outline-none"
               onMouseDown={(e) => e.stopPropagation()}
             >
               <ReadingTimerPanel
@@ -1237,6 +1236,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
                   type="button"
                   onClick={() => {
                     setPrefsOpen(false);
+                    onToggleTimer?.(false);
                     setTocOpen((v) => !v);
                   }}
                   className="bg-transparent border-0 px-1.5 py-1 rounded-md hover:bg-[var(--r-chip)] text-[var(--r-text)] cursor-pointer font-mono-editorial text-[10.5px] truncate"

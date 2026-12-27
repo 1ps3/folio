@@ -5,6 +5,8 @@ export const READING_SESSIONS_STORAGE_KEY = 'folio-reading-sessions-v1';
 export const MAX_STORED_SESSIONS = 200;
 /** Minimum reading duration (30s) required to log an early-stopped session into history. */
 export const MIN_SESSION_MS = 30_000;
+/** Hard upper ceiling (24 hours) for any single reading session duration, accumulated time, or target. */
+export const MAX_SESSION_DURATION_MS = 24 * 60 * 60_000;
 
 export type TimerMode = 'countdown' | 'stopwatch';
 export type TimerPresetId = '15m' | '25m' | '45m' | 'open';
@@ -91,8 +93,35 @@ const MAX_TITLE_LEN = 240;
 /** Valid JS Date epoch ceiling (~8.64e15 ms), rejecting out-of-range corrupt timestamps. */
 const MAX_VALID_EPOCH_MS = 8.64e15;
 
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
 function isValidTimestamp(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 && value < MAX_VALID_EPOCH_MS;
+}
+
+function isValidPositiveDuration(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value > 0 &&
+    value <= MAX_SESSION_DURATION_MS
+  );
+}
+
+function isValidAccumulated(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value >= 0 &&
+    value <= MAX_SESSION_DURATION_MS
+  );
+}
+
+function clampDuration(ms: number): number {
+  if (!Number.isFinite(ms) || ms <= 0) return 0;
+  return Math.min(MAX_SESSION_DURATION_MS, ms);
 }
 
 export function emptyReadingStore(): ReadingSessionStore {
@@ -105,7 +134,8 @@ export function presetById(id: TimerPresetId): TimerPreset {
 
 /** Local calendar date YYYY-MM-DD for an epoch timestamp. */
 export function localDateKey(timestampMs: number): string {
-  const d = new Date(timestampMs);
+  const safe = isValidTimestamp(timestampMs) ? timestampMs : Date.now();
+  const d = new Date(safe);
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
@@ -118,26 +148,37 @@ export function msToMinutes(ms: number): number {
   return Math.round(ms / 60_000);
 }
 
-/** Unclamped wall-clock elapsed reading time (excludes paused intervals). */
+/** Unclamped-by-target wall-clock elapsed reading time (excludes paused intervals, capped at 24h). */
 export function getRawElapsedMs(session: ActiveReadingSession, now = Date.now()): number {
-  const acc = Number.isFinite(session.accumulatedMs) ? Math.max(0, session.accumulatedMs) : 0;
-  if (session.runningSince === null || !Number.isFinite(session.runningSince)) return acc;
-  return acc + Math.max(0, now - session.runningSince);
+  const acc = clampDuration(session.accumulatedMs);
+  if (
+    session.runningSince === null ||
+    !Number.isFinite(session.runningSince) ||
+    !Number.isFinite(now)
+  ) {
+    return acc;
+  }
+  const live = Math.max(0, now - session.runningSince);
+  return clampDuration(acc + live);
 }
 
 /** Effective elapsed reading time; countdown timers clamp cleanly at targetMs across tab sleep. */
 export function getElapsedMs(session: ActiveReadingSession, now = Date.now()): number {
   const raw = getRawElapsedMs(session, now);
-  if (session.mode === 'countdown' && session.targetMs !== null) {
-    return Math.min(raw, session.targetMs);
+  if (session.mode === 'countdown' && session.targetMs !== null && Number.isFinite(session.targetMs)) {
+    const cap = clampDuration(session.targetMs);
+    return Math.min(raw, cap);
   }
   return raw;
 }
 
 /** Remaining milliseconds for countdown timers, or null for open stopwatch. */
 export function getRemainingMs(session: ActiveReadingSession, now = Date.now()): number | null {
-  if (session.mode !== 'countdown' || session.targetMs === null) return null;
-  return Math.max(0, session.targetMs - getRawElapsedMs(session, now));
+  if (session.mode !== 'countdown' || session.targetMs === null || !Number.isFinite(session.targetMs)) {
+    return null;
+  }
+  const cap = clampDuration(session.targetMs);
+  return Math.max(0, cap - getRawElapsedMs(session, now));
 }
 
 /** True when a countdown session has reached or passed its target duration. */
@@ -145,39 +186,76 @@ export function isSessionComplete(session: ActiveReadingSession, now = Date.now(
   return (
     session.mode === 'countdown' &&
     session.targetMs !== null &&
-    getRawElapsedMs(session, now) >= session.targetMs
+    Number.isFinite(session.targetMs) &&
+    session.targetMs > 0 &&
+    getRawElapsedMs(session, now) >= clampDuration(session.targetMs)
   );
 }
 
-/** Exact wall-clock timestamp when a countdown session reached its target. */
+/** Exact wall-clock timestamp when a countdown session reached its target, clamped >= startedAt. */
 export function getCompletionTimestamp(session: ActiveReadingSession, now = Date.now()): number {
+  const safeStart = isValidTimestamp(session.startedAt) ? session.startedAt : 0;
+  const safeNow = isValidTimestamp(now) ? now : safeStart;
+  const clampedNow = Math.max(safeStart, safeNow);
+
   if (
     session.mode === 'countdown' &&
     session.targetMs !== null &&
+    Number.isFinite(session.targetMs) &&
     session.runningSince !== null &&
     Number.isFinite(session.runningSince)
   ) {
-    const needed = Math.max(0, session.targetMs - Math.max(0, session.accumulatedMs));
+    const acc = clampDuration(session.accumulatedMs);
+    const target = clampDuration(session.targetMs);
+    const needed = Math.max(0, target - acc);
     const exactEnd = session.runningSince + needed;
-    return Math.min(now, Math.max(session.startedAt, exactEnd));
+    return Math.max(safeStart, Math.min(clampedNow, exactEnd));
   }
-  return now;
+  return clampedNow;
 }
 
-/** Keeps the most recent MAX_STORED_SESSIONS completed sessions ordered oldest -> newest. */
+/**
+ * Deduplicates completed sessions by `id` (keeping the latest/longest version) and retains
+ * the most recent MAX_STORED_SESSIONS ordered oldest -> newest.
+ */
 export function boundHistory(
-  history: CompletedReadingSession[],
+  history: readonly CompletedReadingSession[],
   maxCount = MAX_STORED_SESSIONS
 ): CompletedReadingSession[] {
   const cap = Math.max(0, Math.floor(maxCount));
   if (cap === 0) return [];
-  const sorted = [...history].sort((a, b) => a.endedAt - b.endedAt || a.startedAt - b.startedAt);
+
+  const byId = new Map<string, CompletedReadingSession>();
+  for (const entry of history) {
+    if (!entry || typeof entry.id !== 'string' || !entry.id) continue;
+    const prev = byId.get(entry.id);
+    if (
+      !prev ||
+      entry.endedAt > prev.endedAt ||
+      (entry.endedAt === prev.endedAt && entry.durationMs >= prev.durationMs)
+    ) {
+      byId.set(entry.id, entry);
+    }
+  }
+
+  const sorted = [...byId.values()].sort(
+    (a, b) => a.endedAt - b.endedAt || a.startedAt - b.startedAt
+  );
   return sorted.length > cap ? sorted.slice(sorted.length - cap) : sorted;
+}
+
+/** Unions two history arrays safely across tabs, deduplicating by `id` and enforcing bounds. */
+export function mergeReadingHistory(
+  primary: readonly CompletedReadingSession[],
+  secondary: readonly CompletedReadingSession[],
+  maxCount = MAX_STORED_SESSIONS
+): CompletedReadingSession[] {
+  return boundHistory([...primary, ...secondary], maxCount);
 }
 
 function makeSessionId(now: number): string {
   const rand = Math.random().toString(36).slice(2, 8);
-  return `rs-${now.toString(36)}-${rand}`;
+  return `rs-${Math.max(0, Math.floor(now)).toString(36)}-${rand}`;
 }
 
 function cleanBookTitle(title: string | null | undefined): string {
@@ -202,9 +280,10 @@ export function finishSession(
   const active = store.active;
   if (!active) return { store, recorded: null };
 
+  const safeNow = isValidTimestamp(now) ? now : active.startedAt;
   const threshold = options.minRecordMs ?? MIN_SESSION_MS;
-  const durationMs = getElapsedMs(active, now);
-  const reachedTarget = isSessionComplete(active, now);
+  const durationMs = getElapsedMs(active, safeNow);
+  const reachedTarget = isSessionComplete(active, safeNow);
 
   if (!reachedTarget && durationMs < threshold) {
     return {
@@ -213,7 +292,8 @@ export function finishSession(
     };
   }
 
-  const endedAt = reachedTarget ? getCompletionTimestamp(active, now) : now;
+  const rawEndedAt = reachedTarget ? getCompletionTimestamp(active, safeNow) : safeNow;
+  const endedAt = Math.max(active.startedAt, rawEndedAt);
   const recorded: CompletedReadingSession = {
     id: active.id,
     bookId: active.bookId,
@@ -256,18 +336,19 @@ export function startSession(
   },
   now = Date.now()
 ): { store: ReadingSessionStore; settledPrevious: CompletedReadingSession | null } {
-  const settled = store.active ? finishSession(store, now) : { store, recorded: null };
+  const safeNow = isValidTimestamp(now) ? now : Date.now();
+  const settled = store.active ? finishSession(store, safeNow) : { store, recorded: null };
   const preset = presetById(options.presetId);
   const active: ActiveReadingSession = {
-    id: makeSessionId(now),
+    id: makeSessionId(safeNow),
     bookId: options.bookId ?? null,
     bookTitle: cleanBookTitle(options.bookTitle),
     mode: preset.mode,
     presetId: preset.id,
     targetMs: preset.targetMs,
-    startedAt: now,
+    startedAt: safeNow,
     accumulatedMs: 0,
-    runningSince: now
+    runningSince: safeNow
   };
 
   return {
@@ -284,10 +365,11 @@ export function startSession(
 export function pauseSession(store: ReadingSessionStore, now = Date.now()): SettleResult {
   const active = store.active;
   if (!active) return { store, recorded: null };
-  if (isSessionComplete(active, now)) return finishSession(store, now);
+  const safeNow = isValidTimestamp(now) ? now : active.startedAt;
+  if (isSessionComplete(active, safeNow)) return finishSession(store, safeNow);
   if (active.runningSince === null) return { store, recorded: null };
 
-  const elapsed = getElapsedMs(active, now);
+  const elapsed = getElapsedMs(active, safeNow);
   return {
     store: {
       version: 1,
@@ -306,7 +388,8 @@ export function pauseSession(store: ReadingSessionStore, now = Date.now()): Sett
 export function resumeSession(store: ReadingSessionStore, now = Date.now()): SettleResult {
   const active = store.active;
   if (!active) return { store, recorded: null };
-  if (isSessionComplete(active, now)) return finishSession(store, now);
+  const safeNow = isValidTimestamp(now) ? now : Date.now();
+  if (isSessionComplete(active, safeNow)) return finishSession(store, safeNow);
   if (active.runningSince !== null) return { store, recorded: null };
 
   return {
@@ -314,7 +397,7 @@ export function resumeSession(store: ReadingSessionStore, now = Date.now()): Set
       version: 1,
       active: {
         ...active,
-        runningSince: now
+        runningSince: safeNow
       },
       history: store.history
     },
@@ -358,8 +441,9 @@ export function computeReadingCadence(
   now = Date.now(),
   dayCount = 7
 ): ReadingCadenceSummary {
+  const safeNow = isValidTimestamp(now) ? now : Date.now();
   const count = Math.max(1, Math.floor(dayCount));
-  const todayDate = new Date(now);
+  const todayDate = new Date(safeNow);
   const year = todayDate.getFullYear();
   const month = todayDate.getMonth();
   const date = todayDate.getDate();
@@ -383,7 +467,7 @@ export function computeReadingCadence(
   }
 
   for (const session of history) {
-    if (!session || !Number.isFinite(session.durationMs) || session.durationMs <= 0) continue;
+    if (!session || !isValidPositiveDuration(session.durationMs)) continue;
     const key = DATE_KEY_RE.test(session.dateKey) ? session.dateKey : localDateKey(session.endedAt);
     const bucket = bucketMap.get(key);
     if (!bucket) continue;
@@ -391,9 +475,9 @@ export function computeReadingCadence(
     bucket.sessionCount += 1;
   }
 
-  const todayKey = localDateKey(now);
+  const todayKey = localDateKey(safeNow);
   if (active) {
-    const activeMs = getElapsedMs(active, now);
+    const activeMs = getElapsedMs(active, safeNow);
     const todayBucket = bucketMap.get(todayKey);
     if (todayBucket && activeMs > 0) {
       todayBucket.totalMs += activeMs;
@@ -446,38 +530,38 @@ export function formatDurationQuiet(ms: number): string {
 function sanitizeActive(raw: unknown): ActiveReadingSession | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
-  const mode = typeof obj.mode === 'string' && VALID_MODES.has(obj.mode) ? (obj.mode as TimerMode) : null;
+  const rawMode = own(obj, 'mode');
+  const rawPreset = own(obj, 'presetId');
+  const mode = typeof rawMode === 'string' && VALID_MODES.has(rawMode) ? (rawMode as TimerMode) : null;
   const presetId =
-    typeof obj.presetId === 'string' && VALID_PRESETS.has(obj.presetId)
-      ? (obj.presetId as TimerPresetId)
+    typeof rawPreset === 'string' && VALID_PRESETS.has(rawPreset)
+      ? (rawPreset as TimerPresetId)
       : null;
-  if (!mode || !presetId) return null;
+  if (!mode || !presetId || presetById(presetId).mode !== mode) return null;
 
-  const startedAt = isValidTimestamp(obj.startedAt) ? obj.startedAt : null;
-  const accumulatedMs =
-    typeof obj.accumulatedMs === 'number' && Number.isFinite(obj.accumulatedMs) && obj.accumulatedMs >= 0
-      ? obj.accumulatedMs
-      : null;
+  const rawStarted = own(obj, 'startedAt');
+  const rawAcc = own(obj, 'accumulatedMs');
+  const rawRunning = own(obj, 'runningSince');
+  const rawTarget = own(obj, 'targetMs');
+
+  const startedAt = isValidTimestamp(rawStarted) ? rawStarted : null;
+  const accumulatedMs = isValidAccumulated(rawAcc) ? rawAcc : null;
   const runningSince =
-    obj.runningSince === null
-      ? null
-      : isValidTimestamp(obj.runningSince)
-        ? obj.runningSince
-        : undefined;
+    rawRunning === null ? null : isValidTimestamp(rawRunning) ? rawRunning : undefined;
   const targetMs =
-    mode === 'stopwatch'
-      ? null
-      : typeof obj.targetMs === 'number' && Number.isFinite(obj.targetMs) && obj.targetMs > 0
-        ? obj.targetMs
-        : null;
+    mode === 'stopwatch' ? null : isValidPositiveDuration(rawTarget) ? rawTarget : null;
 
   if (startedAt === null || accumulatedMs === null || runningSince === undefined) return null;
   if (mode === 'countdown' && targetMs === null) return null;
 
+  const rawId = own(obj, 'id');
+  const rawBookId = own(obj, 'bookId');
+  const rawTitle = own(obj, 'bookTitle');
+
   return {
-    id: typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim().slice(0, 80) : makeSessionId(startedAt),
-    bookId: typeof obj.bookId === 'string' && obj.bookId.trim() ? obj.bookId.trim().slice(0, 120) : null,
-    bookTitle: cleanBookTitle(typeof obj.bookTitle === 'string' ? obj.bookTitle : ''),
+    id: typeof rawId === 'string' && rawId.trim() ? rawId.trim().slice(0, 80) : makeSessionId(startedAt),
+    bookId: typeof rawBookId === 'string' && rawBookId.trim() ? rawBookId.trim().slice(0, 120) : null,
+    bookTitle: cleanBookTitle(typeof rawTitle === 'string' ? rawTitle : ''),
     mode,
     presetId,
     targetMs,
@@ -490,36 +574,45 @@ function sanitizeActive(raw: unknown): ActiveReadingSession | null {
 function sanitizeCompleted(raw: unknown): CompletedReadingSession | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
-  const mode = typeof obj.mode === 'string' && VALID_MODES.has(obj.mode) ? (obj.mode as TimerMode) : null;
+  const rawMode = own(obj, 'mode');
+  const rawPreset = own(obj, 'presetId');
+  const mode = typeof rawMode === 'string' && VALID_MODES.has(rawMode) ? (rawMode as TimerMode) : null;
   const presetId =
-    typeof obj.presetId === 'string' && VALID_PRESETS.has(obj.presetId)
-      ? (obj.presetId as TimerPresetId)
+    typeof rawPreset === 'string' && VALID_PRESETS.has(rawPreset)
+      ? (rawPreset as TimerPresetId)
       : null;
-  if (!mode || !presetId) return null;
+  if (!mode || !presetId || presetById(presetId).mode !== mode) return null;
 
-  const startedAt = isValidTimestamp(obj.startedAt) ? obj.startedAt : null;
-  const endedAt = isValidTimestamp(obj.endedAt) ? obj.endedAt : null;
-  const durationMs =
-    typeof obj.durationMs === 'number' && Number.isFinite(obj.durationMs) && obj.durationMs > 0
-      ? obj.durationMs
-      : null;
-  if (startedAt === null || endedAt === null || durationMs === null) return null;
+  const rawStarted = own(obj, 'startedAt');
+  const rawEnded = own(obj, 'endedAt');
+  const rawDuration = own(obj, 'durationMs');
+  const rawTarget = own(obj, 'targetMs');
+
+  const startedAt = isValidTimestamp(rawStarted) ? rawStarted : null;
+  const rawEndedAt = isValidTimestamp(rawEnded) ? rawEnded : null;
+  const durationMs = isValidPositiveDuration(rawDuration) ? rawDuration : null;
+  if (startedAt === null || rawEndedAt === null || durationMs === null) return null;
 
   const targetMs =
-    mode === 'stopwatch'
-      ? null
-      : typeof obj.targetMs === 'number' && Number.isFinite(obj.targetMs) && obj.targetMs > 0
-        ? obj.targetMs
-        : null;
+    mode === 'stopwatch' ? null : isValidPositiveDuration(rawTarget) ? rawTarget : null;
+  if (mode === 'countdown' && targetMs === null) return null;
+
+  const endedAt = Math.max(startedAt, rawEndedAt);
+  const rawDateKey = own(obj, 'dateKey');
   const dateKey =
-    typeof obj.dateKey === 'string' && DATE_KEY_RE.test(obj.dateKey)
-      ? obj.dateKey
+    typeof rawDateKey === 'string' && DATE_KEY_RE.test(rawDateKey)
+      ? rawDateKey
       : localDateKey(endedAt);
 
+  const rawId = own(obj, 'id');
+  const rawBookId = own(obj, 'bookId');
+  const rawTitle = own(obj, 'bookTitle');
+  const rawCompleted = own(obj, 'completed');
+
   return {
-    id: typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim().slice(0, 80) : makeSessionId(endedAt),
-    bookId: typeof obj.bookId === 'string' && obj.bookId.trim() ? obj.bookId.trim().slice(0, 120) : null,
-    bookTitle: cleanBookTitle(typeof obj.bookTitle === 'string' ? obj.bookTitle : ''),
+    id: typeof rawId === 'string' && rawId.trim() ? rawId.trim().slice(0, 80) : makeSessionId(endedAt),
+    bookId: typeof rawBookId === 'string' && rawBookId.trim() ? rawBookId.trim().slice(0, 120) : null,
+    bookTitle: cleanBookTitle(typeof rawTitle === 'string' ? rawTitle : ''),
     mode,
     presetId,
     targetMs,
@@ -527,7 +620,7 @@ function sanitizeCompleted(raw: unknown): CompletedReadingSession | null {
     endedAt,
     durationMs,
     dateKey,
-    completed: Boolean(obj.completed)
+    completed: Boolean(rawCompleted)
   };
 }
 
@@ -544,8 +637,9 @@ export function parseReadingStore(raw: string | null): ReadingSessionStore {
     return emptyReadingStore();
   }
   const obj = parsed as Record<string, unknown>;
-  const active = sanitizeActive(obj.active);
-  const rawHistory = Array.isArray(obj.history) ? obj.history : [];
+  const active = sanitizeActive(own(obj, 'active'));
+  const rawHistoryVal = own(obj, 'history');
+  const rawHistory = Array.isArray(rawHistoryVal) ? rawHistoryVal : [];
   const validHistory: CompletedReadingSession[] = [];
   for (const item of rawHistory) {
     const clean = sanitizeCompleted(item);

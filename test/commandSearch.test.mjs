@@ -305,4 +305,120 @@ describe('commandSearch fuzzy ranking, subsequence scoring, and field filtering'
     assert.equal(searchCommands(items, 'pull one')[0]?.item.id, 'action:pull-random');
     assert.equal(searchCommands(items, 'toggle reader')[0]?.item.id, 'action:toggle-reader');
   });
+
+  test('gates ISBN matching to genuine ISBN queries and prevents false positives on non-ISBN numbers', () => {
+    const extraBooks = [
+      ...BOOKS,
+      makeBook({
+        id: 'bk-isbn-trap',
+        title: 'The Quiet Garden',
+        author: 'A. Botanist',
+        year: '2012',
+        isbn: '978-0-2001-1984-0',
+        catalog_no: 'No. 0099'
+      }),
+      makeBook({
+        id: 'bk-cat-0104',
+        title: 'Winter Almanac',
+        author: 'C. Chronicler',
+        year: '1999',
+        isbn: '9780140440003',
+        catalog_no: 'No. 0104'
+      })
+    ];
+    const catalog = buildCommandItems({ books: extraBooks, shelves: SHELVES });
+
+    // Non-ISBN numeric queries must NEVER match unrelated ISBNs
+    assert.equal(
+      searchCommands(catalog, '2001: A Space Odyssey').some((r) => r.item.id === 'book:bk-isbn-trap'),
+      false,
+      '2001 title query should not match ISBN containing 2001'
+    );
+    assert.equal(
+      searchCommands(catalog, '1984 Orwell').some((r) => r.item.id === 'book:bk-isbn-trap'),
+      false,
+      '1984 Orwell query should not match ISBN containing 1984'
+    );
+    assert.equal(
+      searchCommands(catalog, '1943').some((r) => r.item.id === 'book:bk-miserables'),
+      false,
+      '4-digit year 1943 should not match Les Misérables ISBN 9780451419439'
+    );
+    const catSearch = searchCommands(catalog, 'No. 0104');
+    assert.equal(catSearch[0]?.item.id, 'book:bk-cat-0104');
+    assert.equal(
+      catSearch.some((r) => r.item.id === 'book:bk-monte'),
+      false,
+      'catalog number query should not match unrelated ISBN digits'
+    );
+
+    // Genuine ISBN queries (formatted, unformatted, prefix, and >=7-digit partial) still match
+    assert.equal(searchCommands(catalog, 'isbn13: 978-0-14-044926-6')[0]?.item.id, 'book:bk-monte');
+    assert.equal(searchCommands(catalog, 'isbn:9780140449266')[0]?.item.id, 'book:bk-monte');
+    assert.equal(searchCommands(catalog, '0449266')[0]?.item.id, 'book:bk-monte');
+  });
+
+  test('handles missing/null fields, duplicate kindle shelf IDs, and multi-token hybrid fallback safely', () => {
+    const messyShelves = [
+      { id: 'kindle', name: 'Kindle Cabinet', room: null, color: undefined, sort_order: 1, book_count: 1 },
+      { id: 'study', name: null, room: 'Study', color: '#e2729b', sort_order: 2, book_count: 1 }
+    ];
+    const messyBooks = [
+      {
+        id: 'bk-nulls',
+        title: null,
+        author: undefined,
+        year: null,
+        isbn: null,
+        pages: 100,
+        shelf_id: 'kindle',
+        shelf_name: null,
+        shelf_room: null,
+        slot_index: 0,
+        cover_url: '',
+        spine_color: null,
+        spine_dark: null,
+        epub_path: 'sent.epub',
+        file_size_bytes: 100,
+        source_name: null,
+        marginalia: null,
+        kindle_status: 'sent',
+        reading_progress: 0,
+        reading_status: null,
+        finished_at: null,
+        lent_to: null,
+        lent_at: null,
+        edition_label: null,
+        catalog_no: null,
+        series: null,
+        series_no: null,
+        tags: null,
+        created_at: ''
+      },
+      makeBook({
+        id: 'bk-hybrid',
+        title: 'The Shadow of the Wind',
+        author: 'Carlos Ruiz Zafón',
+        shelf_id: 'study',
+        shelf_name: 'Study',
+        shelf_room: 'Study'
+      })
+    ];
+
+    const catalog = buildCommandItems({ books: messyBooks, shelves: messyShelves, activeBook: messyBooks[0] });
+
+    // Real shelf with id 'kindle' must NOT be duplicated by virtual 'shelf:kindle'
+    const kindleShelves = catalog.filter((i) => i.id === 'shelf:kindle');
+    assert.equal(kindleShelves.length, 1);
+    assert.equal(kindleShelves[0].title, 'Kindle Cabinet');
+    assert.equal(kindleShelves[0].virtual, undefined);
+
+    // Searching across messy null/undefined fields does not throw
+    assert.doesNotThrow(() => searchCommands(catalog, 'kindle'));
+    assert.doesNotThrow(() => searchCommands(catalog, 'study'));
+
+    // Multi-token hybrid fallback runs even when a single field might produce a weak <60 subsequence hit
+    const hybrid = searchCommands(catalog, 'shdw zafon');
+    assert.equal(hybrid[0]?.item.id, 'book:bk-hybrid');
+  });
 });

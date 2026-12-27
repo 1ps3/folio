@@ -15,10 +15,17 @@ interface TbrViewProps {
   /** Looks for a copy in the directories; for an entry that came without a download link. */
   onFind: (item: TbrItem) => void;
   onRemove: (item: TbrItem) => void;
+  modalSuspended?: boolean;
 }
 
 /** Books to be read: saved from a search, fetched whenever their turn comes. */
-export const TbrView: React.FC<TbrViewProps> = ({ desk, onOpenTab, onFind, onRemove }) => {
+export const TbrView: React.FC<TbrViewProps> = ({
+  desk,
+  onOpenTab,
+  onFind,
+  onRemove,
+  modalSuspended = false
+}) => {
   const { tbr: items, queue } = desk;
   const [query, setQuery] = useState('');
   /** The book that was picked up to look inside. */
@@ -199,7 +206,14 @@ export const TbrView: React.FC<TbrViewProps> = ({ desk, onOpenTab, onFind, onRem
       )}
 
       {held && (
-        <BookPeek key={held.item.id} versions={[held.item]} origin={held.origin} desk={desk} onClose={putBack} />
+        <BookPeek
+          key={held.item.id}
+          versions={[held.item]}
+          origin={held.origin}
+          desk={desk}
+          onClose={putBack}
+          suspended={modalSuspended}
+        />
       )}
     </section>
   );

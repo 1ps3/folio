@@ -14,6 +14,7 @@ import {
   TIMER_PRESETS,
   computeReadingCadence,
   discardSession,
+  emptyReadingStore,
   finishSession,
   formatClock,
   formatDurationQuiet,
@@ -21,6 +22,8 @@ import {
   getRemainingMs,
   linkActiveBook,
   loadReadingStore,
+  mergeReadingHistory,
+  parseReadingStore,
   pauseSession,
   presetById,
   reconcileStore,
@@ -31,7 +34,6 @@ import {
 import type {
   ActiveReadingSession,
   CompletedReadingSession,
-  ReadingCadenceSummary,
   ReadingSessionStore,
   TimerPresetId
 } from '../lib/readingSessions';
@@ -44,27 +46,106 @@ export interface ReadingTimerController {
   isPaused: boolean;
   selectedPreset: TimerPresetId;
   setSelectedPreset: (preset: TimerPresetId) => void;
-  displayClock: string;
-  elapsedMs: number;
-  progressRatio: number;
-  cadence: ReadingCadenceSummary;
   linkedBookTitle: string;
   canSwitchBook: boolean;
   switchBookTitle: string;
-  commandSummary: string;
   lastNotice: string;
+  clearNotice: () => void;
   start: (presetId?: TimerPresetId) => void;
   pause: () => void;
   resume: () => void;
   finish: () => void;
   discard: () => void;
   switchBook: () => void;
-  refreshNow: () => void;
+  reconcileNow: () => void;
+}
+
+/**
+ * Leaf-scoped live clock timestamp. Only mounted leaf timer widgets subscribe to 500ms ticks
+ * while a session is running, preventing root-level App re-renders.
+ */
+export function useLiveNow(running: boolean): number {
+  const [now, setNow] = useState<number>(() => Date.now());
+  useEffect(() => {
+    setNow(Date.now());
+    if (!running) return;
+    const id = window.setInterval(() => setNow(Date.now()), 500);
+    return () => window.clearInterval(id);
+  }, [running]);
+  return now;
+}
+
+/** Computes formatted MM:SS / H:MM:SS display clock for a given instant. */
+export function formatSessionClock(
+  active: ActiveReadingSession | null,
+  selectedPreset: TimerPresetId,
+  now: number
+): string {
+  if (!active) {
+    const preset = presetById(selectedPreset);
+    return preset.targetMs !== null
+      ? formatClock(preset.targetMs, { ceilSeconds: true })
+      : '00:00';
+  }
+  if (active.mode === 'countdown') {
+    const remaining = getRemainingMs(active, now);
+    if (remaining !== null) return formatClock(remaining, { ceilSeconds: true });
+  }
+  return formatClock(getElapsedMs(active, now), { ceilSeconds: false });
+}
+
+/** Concise status string for the Command Palette's Open Reading Desk Timer row. */
+export function formatCommandTimerSummary(
+  store: ReadingSessionStore,
+  selectedPreset: TimerPresetId,
+  now: number
+): string {
+  const active = store.active;
+  if (active) {
+    const running = active.runningSince !== null;
+    const clock = formatSessionClock(active, selectedPreset, now);
+    const detail = active.mode === 'countdown' ? `${clock} remaining` : `${clock} elapsed`;
+    return `${running ? 'Running' : 'Paused'} · ${detail} · ${active.bookTitle}`;
+  }
+  const cadence = computeReadingCadence(store.history, null, now, 7);
+  if (cadence.todayMinutes > 0) {
+    return `Today · ${formatDurationQuiet(cadence.todayMs)}`;
+  }
+  return '';
+}
+
+/**
+ * Reads the latest localStorage snapshot if accessible, falling back to the in-memory store
+ * when storage is disabled or throws. Distinguishes "unreadable" from "cleared / absent".
+ */
+function readLatestFromStorage(fallback: ReadingSessionStore): {
+  disk: ReadingSessionStore | null;
+  mergedHistory: CompletedReadingSession[];
+} {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return { disk: null, mergedHistory: fallback.history };
+    }
+    const raw = window.localStorage.getItem(READING_SESSIONS_STORAGE_KEY);
+    if (raw === null) {
+      return { disk: null, mergedHistory: fallback.history };
+    }
+    const disk = parseReadingStore(raw);
+    return {
+      disk,
+      mergedHistory: mergeReadingHistory(disk.history, fallback.history)
+    };
+  } catch {
+    return { disk: null, mergedHistory: fallback.history };
+  }
 }
 
 /**
  * Wall-clock reading session controller shared across the Reader HUD, Journal desk,
  * sidebar indicator, and Command Palette.
+ *
+ * Updates root state ONLY on state transitions (start/pause/resume/finish/discard/storage/
+ * exact countdown target completion) — never on a 500ms interval.
  */
 export function useReadingTimer(
   activeBook: Book | null,
@@ -77,69 +158,132 @@ export function useReadingTimer(
     return reconciled;
   });
   const [selectedPreset, setSelectedPreset] = useState<TimerPresetId>('25m');
-  const [now, setNow] = useState<number>(() => Date.now());
   const [lastNotice, setLastNotice] = useState('');
 
   const notifyRef = useRef(onQuietNotice);
   notifyRef.current = onQuietNotice;
   const storeRef = useRef(store);
   storeRef.current = store;
+  const noticeTimerRef = useRef<number | undefined>(undefined);
+
+  const clearNotice = useCallback(() => {
+    window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = undefined;
+    setLastNotice('');
+  }, []);
+
+  const showNotice = useCallback((msg: string, alsoToast = false) => {
+    window.clearTimeout(noticeTimerRef.current);
+    setLastNotice(msg);
+    noticeTimerRef.current = window.setTimeout(() => {
+      setLastNotice('');
+      noticeTimerRef.current = undefined;
+    }, 6000);
+    if (alsoToast) notifyRef.current?.(msg);
+  }, []);
+
+  useEffect(() => () => window.clearTimeout(noticeTimerRef.current), []);
 
   const commit = useCallback((next: ReadingSessionStore) => {
+    if (next === storeRef.current) return;
     storeRef.current = next;
     saveReadingStore(next);
     setStore(next);
   }, []);
 
-  const announceLogged = useCallback((recorded: CompletedReadingSession | null) => {
-    if (!recorded) return;
-    const msg = `Logged ${formatDurationQuiet(recorded.durationMs)} · ${recorded.bookTitle}`;
-    setLastNotice(msg);
-    notifyRef.current?.(msg);
-  }, []);
+  const announceLogged = useCallback(
+    (recorded: CompletedReadingSession | null) => {
+      if (!recorded) return;
+      showNotice(`Logged ${formatDurationQuiet(recorded.durationMs)} · ${recorded.bookTitle}`, true);
+    },
+    [showNotice]
+  );
 
-  const reconcileNow = useCallback(
+  /**
+   * Reconciles a completed countdown while deduplicating across tabs:
+   * if another tab already settled `active.id` in storage, sync quietly without re-announcing.
+   */
+  const reconcileAt = useCallback(
     (current: number) => {
-      setNow(current);
-      const prev = storeRef.current;
-      const { store: reconciled, recorded } = reconcileStore(prev, current);
-      if (reconciled === prev) return;
+      const local = storeRef.current;
+      const { disk, mergedHistory } = readLatestFromStorage(local);
+
+      if (disk && local.active) {
+        const settledElsewhere =
+          disk.history.some((h) => h.id === local.active!.id) ||
+          disk.active?.id !== local.active.id;
+        if (settledElsewhere) {
+          const synced: ReadingSessionStore = {
+            version: 1,
+            active: disk.active,
+            history: mergedHistory
+          };
+          storeRef.current = synced;
+          setStore(synced);
+          return;
+        }
+      }
+
+      const base: ReadingSessionStore =
+        mergedHistory === local.history
+          ? local
+          : { version: 1, active: local.active, history: mergedHistory };
+
+      const { store: reconciled, recorded } = reconcileStore(base, current);
+      if (reconciled === base) {
+        if (base !== local) {
+          storeRef.current = base;
+          setStore(base);
+        }
+        return;
+      }
       commit(reconciled);
       if (recorded) announceLogged(recorded);
     },
     [commit, announceLogged]
   );
 
+  const reconcileNow = useCallback(() => reconcileAt(Date.now()), [reconcileAt]);
+
   const active = store.active;
   const isRunning = Boolean(active && active.runningSince !== null);
   const isPaused = Boolean(active && active.runningSince === null);
 
-  // Tick every 500ms only while a session is actively running, using Date.now() for zero drift.
+  // Schedule a single precise one-shot timeout for active countdowns instead of polling at 500ms.
   useEffect(() => {
-    if (!isRunning) return;
-    const tick = () => reconcileNow(Date.now());
-    tick();
-    const timer = window.setInterval(tick, 500);
-    return () => window.clearInterval(timer);
-  }, [isRunning, reconcileNow]);
+    if (!active || active.runningSince === null || active.mode !== 'countdown') return;
+    const now = Date.now();
+    const remaining = getRemainingMs(active, now);
+    if (remaining === null) return;
+    if (remaining <= 0) {
+      reconcileAt(now);
+      return;
+    }
+    const id = window.setTimeout(() => reconcileAt(Date.now()), remaining + 40);
+    return () => window.clearTimeout(id);
+  }, [active, reconcileAt]);
 
   // Reconcile immediately when returning from tab sleep or device lock.
   useEffect(() => {
     const onVisible = () => {
       if (document.visibilityState !== 'visible') return;
-      reconcileNow(Date.now());
+      reconcileAt(Date.now());
     };
     document.addEventListener('visibilitychange', onVisible);
     return () => document.removeEventListener('visibilitychange', onVisible);
-  }, [reconcileNow]);
+  }, [reconcileAt]);
 
-  // Keep open tabs synchronized if the reading timer changes in another tab.
+  // Keep open tabs synchronized on storage updates AND localStorage.clear() (e.key === null).
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
-      if (e.key !== READING_SESSIONS_STORAGE_KEY) return;
+      try {
+        if (e.storageArea && e.storageArea !== window.localStorage) return;
+      } catch {
+        return;
+      }
+      if (e.key !== null && e.key !== READING_SESSIONS_STORAGE_KEY) return;
       const current = Date.now();
-      setNow(current);
-      const loaded = loadReadingStore();
+      const loaded = e.key === null ? emptyReadingStore() : loadReadingStore();
       const { store: reconciled } = reconcileStore(loaded, current);
       storeRef.current = reconciled;
       setStore(reconciled);
@@ -148,112 +292,131 @@ export function useReadingTimer(
     return () => window.removeEventListener('storage', onStorage);
   }, []);
 
+  /** Builds a fresh merged base store before mutating so concurrent tabs never lose history or resurrect settled sessions. */
+  const latestBase = (): ReadingSessionStore => {
+    const local = storeRef.current;
+    const { disk, mergedHistory } = readLatestFromStorage(local);
+    if (!disk) return local;
+    return {
+      version: 1,
+      active: disk.active,
+      history: mergedHistory
+    };
+  };
+
   const start = useCallback(
     (presetOverride?: TimerPresetId) => {
       const preset = presetOverride ?? selectedPreset;
       setSelectedPreset(preset);
-      const current = Date.now();
-      setNow(current);
-      setLastNotice('');
+      clearNotice();
+      const base = latestBase();
       const { store: next, settledPrevious } = startSession(
-        storeRef.current,
+        base,
         {
           presetId: preset,
           bookId: activeBook?.id ?? null,
           bookTitle: activeBook?.title ?? 'Quiet reading'
         },
-        current
+        Date.now()
       );
       commit(next);
       if (settledPrevious) announceLogged(settledPrevious);
     },
-    [selectedPreset, activeBook, commit, announceLogged]
+    [selectedPreset, activeBook, commit, announceLogged, clearNotice]
   );
 
   const pause = useCallback(() => {
-    const current = Date.now();
-    setNow(current);
-    const { store: next, recorded } = pauseSession(storeRef.current, current);
+    const local = storeRef.current;
+    if (!local.active) return;
+    const base = latestBase();
+    if (!base.active) {
+      storeRef.current = base;
+      setStore(base);
+      return;
+    }
+    const { store: next, recorded } = pauseSession(base, Date.now());
+    if (next === base && base === local) return;
     commit(next);
     if (recorded) announceLogged(recorded);
   }, [commit, announceLogged]);
 
   const resume = useCallback(() => {
-    const current = Date.now();
-    setNow(current);
-    const { store: next, recorded } = resumeSession(storeRef.current, current);
+    const local = storeRef.current;
+    if (!local.active) return;
+    const base = latestBase();
+    if (!base.active) {
+      storeRef.current = base;
+      setStore(base);
+      return;
+    }
+    const { store: next, recorded } = resumeSession(base, Date.now());
+    if (next === base && base === local) return;
     commit(next);
     if (recorded) announceLogged(recorded);
   }, [commit, announceLogged]);
 
   const finish = useCallback(() => {
-    const current = Date.now();
-    setNow(current);
-    const { store: next, recorded } = finishSession(storeRef.current, current);
+    const local = storeRef.current;
+    if (!local.active) return;
+    const { disk, mergedHistory } = readLatestFromStorage(local);
+    if (disk && (disk.history.some((h) => h.id === local.active!.id) || disk.active?.id !== local.active.id)) {
+      const synced: ReadingSessionStore = {
+        version: 1,
+        active: disk.active,
+        history: mergedHistory
+      };
+      storeRef.current = synced;
+      setStore(synced);
+      return;
+    }
+    const base: ReadingSessionStore = {
+      version: 1,
+      active: local.active,
+      history: mergedHistory
+    };
+    const { store: next, recorded } = finishSession(base, Date.now());
     commit(next);
     if (recorded) {
       announceLogged(recorded);
     } else {
-      setLastNotice('Session under 30s cleared without logging.');
+      showNotice('Session under 30s cleared without logging.', false);
     }
-  }, [commit, announceLogged]);
+  }, [commit, announceLogged, showNotice]);
 
   const discard = useCallback(() => {
-    setNow(Date.now());
-    setLastNotice('');
-    commit(discardSession(storeRef.current));
-  }, [commit]);
+    const local = storeRef.current;
+    if (!local.active) return;
+    clearNotice();
+    const { disk, mergedHistory } = readLatestFromStorage(local);
+    if (disk && (disk.history.some((h) => h.id === local.active!.id) || disk.active?.id !== local.active.id)) {
+      const synced: ReadingSessionStore = {
+        version: 1,
+        active: disk.active,
+        history: mergedHistory
+      };
+      storeRef.current = synced;
+      setStore(synced);
+      return;
+    }
+    const base: ReadingSessionStore = {
+      version: 1,
+      active: local.active,
+      history: mergedHistory
+    };
+    commit(discardSession(base));
+  }, [commit, clearNotice]);
 
   const switchBook = useCallback(() => {
-    if (!activeBook) return;
-    commit(linkActiveBook(storeRef.current, activeBook.id, activeBook.title));
+    if (!activeBook || !storeRef.current.active) return;
+    const base = latestBase();
+    const next = linkActiveBook(base, activeBook.id, activeBook.title);
+    if (next === base) return;
+    commit(next);
   }, [activeBook, commit]);
-
-  const refreshNow = useCallback(() => {
-    reconcileNow(Date.now());
-  }, [reconcileNow]);
-
-  const elapsedMs = active ? getElapsedMs(active, now) : 0;
-  const remainingMs = active ? getRemainingMs(active, now) : null;
-
-  const displayClock = useMemo(() => {
-    if (!active) {
-      const preset = presetById(selectedPreset);
-      return preset.targetMs !== null
-        ? formatClock(preset.targetMs, { ceilSeconds: true })
-        : '00:00';
-    }
-    if (active.mode === 'countdown' && remainingMs !== null) {
-      return formatClock(remainingMs, { ceilSeconds: true });
-    }
-    return formatClock(elapsedMs, { ceilSeconds: false });
-  }, [active, selectedPreset, remainingMs, elapsedMs]);
-
-  const progressRatio = useMemo(() => {
-    if (!active || active.mode !== 'countdown' || !active.targetMs) return 0;
-    return Math.min(1, Math.max(0, elapsedMs / active.targetMs));
-  }, [active, elapsedMs]);
-
-  const cadence = useMemo(
-    () => computeReadingCadence(store.history, active, now, 7),
-    [store.history, active, now]
-  );
 
   const linkedBookTitle = active?.bookTitle || activeBook?.title || 'Quiet reading';
   const canSwitchBook = Boolean(active && activeBook && active.bookId !== activeBook.id);
   const switchBookTitle = activeBook?.title ?? '';
-
-  const commandSummary = useMemo(() => {
-    if (active) {
-      const state = isRunning ? 'Running' : 'Paused';
-      const detail = active.mode === 'countdown' ? `${displayClock} remaining` : `${displayClock} elapsed`;
-      return `${state} · ${detail} · ${active.bookTitle}`;
-    }
-    if (cadence.todayMinutes > 0) {
-      return `Today · ${formatDurationQuiet(cadence.todayMs)}`;
-    }
-    return '';
-  }, [active, isRunning, displayClock, cadence.todayMinutes, cadence.todayMs]);
 
   return {
     store,
@@ -262,23 +425,28 @@ export function useReadingTimer(
     isPaused,
     selectedPreset,
     setSelectedPreset,
-    displayClock,
-    elapsedMs,
-    progressRatio,
-    cadence,
     linkedBookTitle,
     canSwitchBook,
     switchBookTitle,
-    commandSummary,
     lastNotice,
+    clearNotice,
     start,
     pause,
     resume,
     finish,
     discard,
     switchBook,
-    refreshNow
+    reconcileNow
   };
+}
+
+function cadenceBarAriaLabel(label: string, dateKey: string, totalMs: number, minutes: number): string {
+  if (totalMs <= 0) return `${label} (${dateKey}): 0 minutes`;
+  if (minutes === 0) {
+    const secs = Math.max(1, Math.floor(totalMs / 1000));
+    return `${label} (${dateKey}): <1 min (${secs}s)`;
+  }
+  return `${label} (${dateKey}): ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`;
 }
 
 interface ReadingTimerPanelProps {
@@ -289,7 +457,8 @@ interface ReadingTimerPanelProps {
 
 /**
  * Quiet editorial reading desk timer & 7-day cadence popover body.
- * Supports both the espresso desk palette (`desk`) and Reader theme variables (`reader`).
+ * Supports both the espresso desk palette (`desk`) and Reader theme variables (`reader`)
+ * with full WCAG contrast across Espresso, Sepia, and Paper themes.
  */
 export const ReadingTimerPanel: React.FC<ReadingTimerPanelProps> = ({
   timer,
@@ -298,32 +467,57 @@ export const ReadingTimerPanel: React.FC<ReadingTimerPanelProps> = ({
 }) => {
   const isReader = variant === 'reader';
   const {
+    store,
     active,
     isRunning,
     isPaused,
     selectedPreset,
     setSelectedPreset,
-    displayClock,
-    elapsedMs,
-    progressRatio,
-    cadence,
     linkedBookTitle,
     canSwitchBook,
     switchBookTitle,
     lastNotice,
+    clearNotice,
     start,
     pause,
     resume,
     finish,
     discard,
     switchBook,
-    refreshNow,
-    store
+    reconcileNow
   } = timer;
 
+  const now = useLiveNow(isRunning);
+  const primaryBtnRef = useRef<HTMLButtonElement>(null);
+  const [focusNonce, setFocusNonce] = useState(0);
+
+  // Reconcile on mount and clear any stale notice on unmount so reopening starts clean.
   useEffect(() => {
-    refreshNow();
-  }, [refreshNow]);
+    reconcileNow();
+    return () => clearNotice();
+  }, [reconcileNow, clearNotice]);
+
+  // Preserve keyboard focus onto the replacement primary button when Begin/Pause/Resume/Log swaps DOM nodes.
+  useEffect(() => {
+    if (focusNonce === 0) return;
+    primaryBtnRef.current?.focus({ preventScroll: true });
+  }, [focusNonce]);
+
+  const runActionAndKeepFocus = (fn: () => void) => {
+    fn();
+    setFocusNonce((n) => n + 1);
+  };
+
+  const elapsedMs = active ? getElapsedMs(active, now) : 0;
+  const displayClock = formatSessionClock(active, selectedPreset, now);
+  const progressRatio =
+    active && active.mode === 'countdown' && active.targetMs
+      ? Math.min(1, Math.max(0, elapsedMs / active.targetMs))
+      : 0;
+  const cadence = useMemo(
+    () => computeReadingCadence(store.history, active, now, 7),
+    [store.history, active, now]
+  );
 
   const recentSessions = useMemo(
     () => [...store.history].slice(-2).reverse(),
@@ -335,14 +529,17 @@ export const ReadingTimerPanel: React.FC<ReadingTimerPanelProps> = ({
   const textInk = isReader ? 'text-[var(--r-ink)]' : 'text-[#f4f1ea]';
   const hoverTextInk = isReader ? 'hover:text-[var(--r-ink)]' : 'hover:text-[#f4f1ea]';
   const textBody = isReader ? 'text-[var(--r-text)]' : 'text-[#c9c4ba]';
-  const textMuted = isReader ? 'text-[var(--r-muted)]' : 'text-[#8f887d]';
+  const textMuted = isReader ? 'text-[var(--r-muted)]' : 'text-[#968f84]';
   const textAccent = isReader ? 'text-[var(--r-accent)]' : 'text-[#e2729b]';
+  const hoverTextAccent = isReader ? 'hover:text-[var(--r-accent)]' : 'hover:text-[#e2729b]';
   const borderRule = isReader ? 'border-[var(--r-rule)]' : 'border-[#f4f1ea]/10';
   const trackBg = isReader ? 'bg-[var(--r-rule)]' : 'bg-[#f4f1ea]/10';
   const chipBg = isReader ? 'bg-[var(--r-chip)]' : 'bg-[#12110f]';
   const chipHover = isReader ? 'hover:bg-[var(--r-chip-hover)]' : 'hover:bg-[#1e1d1b]';
   const activeTabBg = isReader ? 'bg-[var(--r-page)]' : 'bg-[#262421]';
   const logAccent = isReader ? 'text-[var(--r-accent)]' : 'text-[#e4cfa5]';
+  const accentDotBg = isReader ? 'bg-[var(--r-accent)]' : 'bg-[#e2729b]';
+  const pausedDotBg = isReader ? 'bg-[var(--r-brass)]' : 'bg-[#d4b47c]';
 
   return (
     <div className="flex flex-col gap-3.5">
@@ -362,7 +559,7 @@ export const ReadingTimerPanel: React.FC<ReadingTimerPanelProps> = ({
             <button
               type="button"
               onClick={switchBook}
-              className={`mt-1 bg-transparent border-0 p-0 font-mono-editorial text-[9.5px] tracking-[0.04em] ${textMuted} hover:text-[#e2729b] cursor-pointer text-left truncate max-w-full transition-colors`}
+              className={`mt-1 bg-transparent border-0 p-0 font-mono-editorial text-[9.5px] tracking-[0.04em] ${textMuted} ${hoverTextAccent} cursor-pointer text-left truncate max-w-full transition-colors`}
             >
               Link to “{switchBookTitle}”
             </button>
@@ -393,9 +590,7 @@ export const ReadingTimerPanel: React.FC<ReadingTimerPanelProps> = ({
             <span className="inline-flex items-center gap-1.5">
               <span
                 aria-hidden="true"
-                className={`w-1.5 h-1.5 rounded-full ${
-                  isRunning ? 'bg-[#e2729b]' : 'bg-[#d4b47c]'
-                }`}
+                className={`w-1.5 h-1.5 rounded-full ${isRunning ? accentDotBg : pausedDotBg}`}
               />
               {isRunning
                 ? active.mode === 'countdown'
@@ -416,7 +611,7 @@ export const ReadingTimerPanel: React.FC<ReadingTimerPanelProps> = ({
         {active && active.mode === 'countdown' && (
           <div className={`mt-3 h-[2px] w-full rounded-full ${trackBg} overflow-hidden`} aria-hidden="true">
             <div
-              className="h-full bg-[#e2729b] transition-[width] duration-300"
+              className={`h-full ${accentDotBg} transition-[width] duration-300`}
               style={{ width: `${Math.round(progressRatio * 100)}%` }}
             />
           </div>
@@ -455,8 +650,9 @@ export const ReadingTimerPanel: React.FC<ReadingTimerPanelProps> = ({
       <div className="flex items-center gap-2">
         {!active ? (
           <button
+            ref={primaryBtnRef}
             type="button"
-            onClick={() => start()}
+            onClick={() => runActionAndKeepFocus(() => start())}
             className="flex-1 h-9 inline-flex items-center justify-center gap-2 rounded-lg bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12.5px] font-medium border-0 cursor-pointer transition-colors"
           >
             <Play size={13} weight="fill" />
@@ -466,8 +662,9 @@ export const ReadingTimerPanel: React.FC<ReadingTimerPanelProps> = ({
           <>
             {isRunning ? (
               <button
+                ref={primaryBtnRef}
                 type="button"
-                onClick={pause}
+                onClick={() => runActionAndKeepFocus(pause)}
                 className={`flex-1 h-9 inline-flex items-center justify-center gap-1.5 rounded-lg ${chipBg} ${chipHover} border ${borderRule} ${textInk} text-[12.5px] font-medium cursor-pointer transition-colors`}
               >
                 <Pause size={13} weight="fill" />
@@ -475,8 +672,9 @@ export const ReadingTimerPanel: React.FC<ReadingTimerPanelProps> = ({
               </button>
             ) : (
               <button
+                ref={primaryBtnRef}
                 type="button"
-                onClick={resume}
+                onClick={() => runActionAndKeepFocus(resume)}
                 className="flex-1 h-9 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12.5px] font-medium border-0 cursor-pointer transition-colors"
               >
                 <Play size={13} weight="fill" />
@@ -485,7 +683,7 @@ export const ReadingTimerPanel: React.FC<ReadingTimerPanelProps> = ({
             )}
             <button
               type="button"
-              onClick={finish}
+              onClick={() => runActionAndKeepFocus(finish)}
               title={canLogOnFinish ? 'Finish and log session' : 'Stop session'}
               className={`h-9 px-3 inline-flex items-center justify-center gap-1.5 rounded-lg ${chipBg} ${chipHover} border ${borderRule} ${
                 canLogOnFinish ? logAccent : textMuted
@@ -497,7 +695,7 @@ export const ReadingTimerPanel: React.FC<ReadingTimerPanelProps> = ({
             {isPaused && (
               <button
                 type="button"
-                onClick={discard}
+                onClick={() => runActionAndKeepFocus(discard)}
                 aria-label="Discard session"
                 title="Discard without logging"
                 className={`w-9 h-9 grid place-items-center rounded-lg ${chipBg} ${chipHover} border ${borderRule} ${textMuted} cursor-pointer transition-colors`}
@@ -509,11 +707,15 @@ export const ReadingTimerPanel: React.FC<ReadingTimerPanelProps> = ({
         )}
       </div>
 
-      {lastNotice && (
-        <p className={`m-0 font-serif-editorial italic text-[12.5px] ${textMuted} text-center`}>
-          {lastNotice}
-        </p>
-      )}
+      <p
+        role="status"
+        aria-live="polite"
+        className={`m-0 font-serif-editorial italic text-[12.5px] ${textMuted} text-center ${
+          lastNotice ? '' : 'sr-only'
+        }`}
+      >
+        {lastNotice}
+      </p>
 
       {/* Calm Today Summary Pill & 7-Day Quiet Reading Cadence */}
       <div className={`pt-3 border-t ${borderRule}`}>
@@ -521,7 +723,7 @@ export const ReadingTimerPanel: React.FC<ReadingTimerPanelProps> = ({
           <span
             className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 ${chipBg} border ${borderRule} font-mono-editorial text-[10px] tracking-[0.06em] ${textInk}`}
           >
-            <span className="w-1.5 h-1.5 rounded-full bg-[#e2729b]" aria-hidden="true" />
+            <span className={`w-1.5 h-1.5 rounded-full ${accentDotBg}`} aria-hidden="true" />
             Today · {formatDurationQuiet(cadence.todayMs)}
           </span>
           <span className={`font-mono-editorial text-[10px] tracking-[0.06em] ${textMuted}`}>
@@ -529,23 +731,24 @@ export const ReadingTimerPanel: React.FC<ReadingTimerPanelProps> = ({
           </span>
         </div>
 
-        <div
-          role="group"
+        <ul
+          role="list"
           aria-label="7-day reading cadence"
-          className="grid grid-cols-7 gap-1.5 items-end pt-1"
+          className="list-none m-0 p-0 grid grid-cols-7 gap-1.5 items-end pt-1"
         >
           {cadence.days.map((day) => {
             const scaleBase = Math.max(cadence.maxDayMs, 15 * 60_000);
             const pct = day.totalMs > 0 ? Math.max(12, Math.round((day.totalMs / scaleBase) * 100)) : 0;
-            const label = `${day.label} (${day.dateKey}): ${day.minutes} ${day.minutes === 1 ? 'minute' : 'minutes'}`;
+            const label = cadenceBarAriaLabel(day.label, day.dateKey, day.totalMs, day.minutes);
             return (
-              <div
+              <li
                 key={day.dateKey}
                 title={label}
                 aria-label={label}
                 className="flex flex-col items-center gap-1"
               >
                 <div
+                  aria-hidden="true"
                   className={`w-full h-11 rounded-[4px] ${chipBg} border ${borderRule} flex items-end overflow-hidden p-[2px]`}
                 >
                   {pct > 0 && (
@@ -554,23 +757,28 @@ export const ReadingTimerPanel: React.FC<ReadingTimerPanelProps> = ({
                       style={{
                         height: `${pct}%`,
                         background: day.isToday
-                          ? 'linear-gradient(180deg, #e2729b, #a8385f)'
-                          : 'linear-gradient(180deg, #e4cfa5, #b49359)'
+                          ? isReader
+                            ? 'linear-gradient(180deg, var(--r-accent), #832546)'
+                            : 'linear-gradient(180deg, #e2729b, #a8385f)'
+                          : isReader
+                            ? 'linear-gradient(180deg, var(--r-brass), var(--r-brass-deep))'
+                            : 'linear-gradient(180deg, #e4cfa5, #b49359)'
                       }}
                     />
                   )}
                 </div>
                 <span
+                  aria-hidden="true"
                   className={`font-mono-editorial text-[9.5px] tracking-[0.04em] ${
                     day.isToday ? `${textAccent} font-medium` : textMuted
                   }`}
                 >
                   {day.label.slice(0, 2)}
                 </span>
-              </div>
+              </li>
             );
           })}
-        </div>
+        </ul>
       </div>
 
       {/* Quiet Recent Sessions Ledger */}
@@ -601,7 +809,7 @@ export const ReadingTimerPanel: React.FC<ReadingTimerPanelProps> = ({
 interface ReadingTimerDialogProps {
   timer: ReadingTimerController;
   onClose: () => void;
-  /** Suspends Escape handling while a higher modal (e.g. Command Palette) is open above it. */
+  /** Suspends Escape & Tab trapping while a higher modal (e.g. Command Palette) is open above it. */
   suspended?: boolean;
 }
 
@@ -612,20 +820,51 @@ export const ReadingTimerDialog: React.FC<ReadingTimerDialogProps> = ({
   suspended = false
 }) => {
   const dialogRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useDialogFocus(dialogRef);
 
   useEffect(() => {
     if (suspended) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        onClose();
+        onCloseRef.current();
+        return;
+      }
+      if (e.key === 'Tab' && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(
+            'input:not([disabled]), button:not([disabled]), a[href], select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        );
+        if (focusables.length === 0) {
+          e.preventDefault();
+          dialogRef.current.focus({ preventScroll: true });
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const activeEl = document.activeElement;
+        const inside = activeEl instanceof Node && dialogRef.current.contains(activeEl);
+        if (!inside) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus({ preventScroll: true });
+        } else if (e.shiftKey && (activeEl === first || activeEl === dialogRef.current)) {
+          e.preventDefault();
+          last.focus({ preventScroll: true });
+        } else if (!e.shiftKey && activeEl === last) {
+          e.preventDefault();
+          first.focus({ preventScroll: true });
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [onClose, suspended]);
+  }, [suspended]);
 
   return (
     <div
@@ -633,7 +872,7 @@ export const ReadingTimerDialog: React.FC<ReadingTimerDialogProps> = ({
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) {
           e.preventDefault();
-          onClose();
+          onCloseRef.current();
         }
       }}
     >
@@ -643,7 +882,7 @@ export const ReadingTimerDialog: React.FC<ReadingTimerDialogProps> = ({
         aria-modal="true"
         aria-label="Reading desk timer"
         tabIndex={-1}
-        className="w-full sm:max-w-[348px] max-h-[88dvh] overflow-y-auto bg-[#171614] border border-[#f4f1ea]/15 rounded-t-2xl sm:rounded-2xl p-4 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] sm:pb-4 shadow-2xl focus:outline-none"
+        className="w-full sm:max-w-[348px] max-h-[88dvh] overflow-y-auto overscroll-contain bg-[#171614] border border-[#f4f1ea]/15 rounded-t-2xl sm:rounded-2xl p-4 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] sm:pb-4 shadow-2xl focus:outline-none"
       >
         <ReadingTimerPanel timer={timer} variant="desk" onClose={onClose} />
       </div>
@@ -663,9 +902,16 @@ export const ReadingTimerChip: React.FC<ReadingTimerChipProps> = ({
   onClick,
   compact = false
 }) => {
-  const { active, isRunning, displayClock, cadence } = timer;
+  const { store, active, isRunning, selectedPreset } = timer;
+  const now = useLiveNow(isRunning);
+  const displayClock = formatSessionClock(active, selectedPreset, now);
+  const cadence = useMemo(
+    () => computeReadingCadence(store.history, active, now, 7),
+    [store.history, active, now]
+  );
+
   const label = active
-    ? `${displayClock}`
+    ? displayClock
     : cadence.todayMinutes > 0
       ? `Desk · ${formatDurationQuiet(cadence.todayMs)}`
       : 'Desk timer';
@@ -679,7 +925,7 @@ export const ReadingTimerChip: React.FC<ReadingTimerChipProps> = ({
           ? `Reading desk timer (${isRunning ? 'running' : 'paused'}, ${displayClock})`
           : `Open reading desk timer (${cadence.todayMinutes} minutes today)`
       }
-      className={`inline-flex items-center gap-1.5 rounded-full border font-mono-editorial text-[10.5px] tracking-[0.06em] cursor-pointer transition-colors ${
+      className={`shrink-0 inline-flex items-center gap-1.5 rounded-full border font-mono-editorial text-[10.5px] tracking-[0.06em] cursor-pointer transition-colors ${
         active
           ? 'bg-[#1e1d1b] border-[#e2729b]/50 text-[#f4f1ea] hover:border-[#e2729b]'
           : 'bg-transparent hover:bg-[#1e1d1b] border-[#f4f1ea]/15 hover:border-[#e2729b]/60 text-[#c9c4ba] hover:text-[#f4f1ea]'
@@ -696,6 +942,120 @@ export const ReadingTimerChip: React.FC<ReadingTimerChipProps> = ({
         <Timer size={12} className="text-[#e4cfa5] shrink-0" />
       )}
       <span className="tabular-nums whitespace-nowrap">{label}</span>
+    </button>
+  );
+};
+
+interface SidebarReadingStatusProps {
+  timer: ReadingTimerController;
+  onClick: () => void;
+}
+
+/** Leaf-scoped sidebar status bar so live 500ms ticks never re-render the App shell. */
+export const SidebarReadingStatus: React.FC<SidebarReadingStatusProps> = ({ timer, onClick }) => {
+  const { store, active, isRunning, selectedPreset, linkedBookTitle } = timer;
+  const now = useLiveNow(isRunning);
+  const cadence = useMemo(
+    () => computeReadingCadence(store.history, active, now, 7),
+    [store.history, active, now]
+  );
+
+  if (!active && cadence.todayMinutes <= 0) return null;
+
+  const displayClock = formatSessionClock(active, selectedPreset, now);
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label="Open reading desk timer"
+      className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-left cursor-pointer transition-colors ${
+        active
+          ? 'bg-[#1e1d1b] border-[#e2729b]/35 hover:border-[#e2729b]/65'
+          : 'bg-[#f4f1ea]/[0.025] border-[#f4f1ea]/10 hover:bg-[#1e1d1b]'
+      }`}
+    >
+      <div className="min-w-0 flex items-center gap-2">
+        {active ? (
+          <span
+            aria-hidden="true"
+            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+              isRunning ? 'bg-[#e2729b]' : 'bg-[#d4b47c]'
+            }`}
+          />
+        ) : (
+          <Timer size={13} className="shrink-0 text-[#e4cfa5]" />
+        )}
+        <div className="min-w-0">
+          <div className="font-mono-editorial text-[10.5px] tabular-nums text-[#f4f1ea] leading-tight">
+            {active ? displayClock : formatDurationQuiet(cadence.todayMs)}
+          </div>
+          <div className="font-serif-editorial italic text-[11px] text-[#8f887d] truncate leading-tight">
+            {active ? linkedBookTitle : 'Read today'}
+          </div>
+        </div>
+      </div>
+    </button>
+  );
+};
+
+interface ReaderTimerHudButtonProps {
+  timer: ReadingTimerController;
+  timerOpen: boolean;
+  onClick: () => void;
+  buttonRef?: React.Ref<HTMLButtonElement>;
+  iconBtnClassName: string;
+}
+
+/** Leaf-scoped Reader HUD trigger button/pill so live clock ticks stay isolated from ReaderSheet. */
+export const ReaderTimerHudButton: React.FC<ReaderTimerHudButtonProps> = ({
+  timer,
+  timerOpen,
+  onClick,
+  buttonRef,
+  iconBtnClassName
+}) => {
+  const { active, isRunning, selectedPreset } = timer;
+  const now = useLiveNow(isRunning);
+  const displayClock = formatSessionClock(active, selectedPreset, now);
+
+  return (
+    <button
+      ref={buttonRef}
+      type="button"
+      onClick={onClick}
+      aria-expanded={timerOpen}
+      aria-label={
+        active
+          ? `Reading desk timer (${isRunning ? 'running' : 'paused'}, ${displayClock})`
+          : 'Reading desk timer'
+      }
+      title="Reading desk timer"
+      className={
+        active
+          ? `shrink-0 h-8 px-2.5 inline-flex items-center gap-1.5 rounded-lg border font-mono-editorial text-[11px] tabular-nums cursor-pointer transition-colors ${
+              timerOpen
+                ? 'bg-[var(--r-chip)] border-[var(--r-accent)] text-[var(--r-ink)]'
+                : 'bg-[var(--r-chip)] hover:bg-[var(--r-chip-hover)] border-[var(--r-rule)] text-[var(--r-ink)]'
+            }`
+          : `${iconBtnClassName} ${
+              timerOpen ? 'bg-[var(--r-chip)] border-[var(--r-rule)] text-[var(--r-accent)]' : ''
+            }`
+      }
+    >
+      {active ? (
+        <>
+          <span
+            aria-hidden="true"
+            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+              isRunning ? 'bg-[var(--r-accent)]' : 'bg-[var(--r-brass)]'
+            }`}
+          />
+          <span>{displayClock}</span>
+        </>
+      ) : (
+        <Timer size={17} />
+      )}
     </button>
   );
 };

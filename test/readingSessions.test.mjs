@@ -5,6 +5,7 @@ import { describe, test } from 'node:test';
 import { loadTsModule } from './helpers.mjs';
 
 const {
+  MAX_SESSION_DURATION_MS,
   MAX_STORED_SESSIONS,
   MIN_SESSION_MS,
   READING_SESSIONS_STORAGE_KEY,
@@ -18,11 +19,13 @@ const {
   formatDurationQuiet,
   getCompletionTimestamp,
   getElapsedMs,
+  getRawElapsedMs,
   getRemainingMs,
   isSessionComplete,
   linkActiveBook,
   loadReadingStore,
   localDateKey,
+  mergeReadingHistory,
   parseReadingStore,
   pauseSession,
   reconcileStore,
@@ -398,5 +401,144 @@ describe('readingSessions corrupt storage recovery and bounded retention', () =>
     const parsed = parseReadingStore(JSON.stringify({ version: 1, active: null, history: many }));
     assert.equal(parsed.history.length, MAX_STORED_SESSIONS);
     assert.equal(parsed.history[0].id, 's-45');
+  });
+
+  test('enforces 24h duration caps (1e308 overflow), NaN guards, and backward clock endedAt >= startedAt', () => {
+    const t0 = new Date(2026, 11, 22, 10, 0, 0).getTime();
+
+    // Open stopwatch elapsed and logged duration cap cleanly at MAX_SESSION_DURATION_MS (24h)
+    const { store: openRun } = startSession(
+      emptyReadingStore(),
+      { presetId: 'open', bookId: 'bk-1', bookTitle: 'War and Peace' },
+      t0
+    );
+    const wayLater = t0 + 1e308;
+    assert.equal(getRawElapsedMs(openRun.active, wayLater), MAX_SESSION_DURATION_MS);
+    assert.equal(getElapsedMs(openRun.active, wayLater), MAX_SESSION_DURATION_MS);
+
+    const threeDaysLater = t0 + 72 * 60 * MIN;
+    assert.equal(getElapsedMs(openRun.active, threeDaysLater), MAX_SESSION_DURATION_MS);
+    const { recorded: cappedRecord } = finishSession(openRun, threeDaysLater);
+    assert.equal(cappedRecord.durationMs, MAX_SESSION_DURATION_MS);
+
+    // NaN inputs never yield NaN durations or timestamps
+    const nanActive = { ...openRun.active, accumulatedMs: Number.NaN };
+    assert.equal(getRawElapsedMs(nanActive, Number.NaN), 0);
+    assert.equal(getElapsedMs(nanActive, Number.NaN), 0);
+    assert.equal(getCompletionTimestamp(nanActive, Number.NaN), t0);
+    assert.equal(Number.isFinite(pauseSession(openRun, Number.NaN).store.active.accumulatedMs), true);
+
+    // Backward clock jump before startedAt clamps endedAt >= startedAt
+    const { store: run15 } = startSession(
+      emptyReadingStore(),
+      { presetId: '15m', bookId: 'bk-1', bookTitle: 'Piranesi' },
+      t0
+    );
+    const paused = pauseSession(run15, t0 + 2 * MIN).store;
+    const backwardNow = t0 - 30 * MIN;
+    assert.ok(getCompletionTimestamp(paused.active, backwardNow) >= paused.active.startedAt);
+    const { recorded: backRecorded } = finishSession(paused, backwardNow);
+    assert.ok(backRecorded);
+    assert.equal(backRecorded.durationMs, 2 * MIN);
+    assert.ok(backRecorded.endedAt >= backRecorded.startedAt);
+
+    // Sanitizers reject >24h / 1e308 durations, accumulatedMs, and targetMs
+    const overflowJson = JSON.stringify({
+      version: 1,
+      active: {
+        id: 'overflow-active',
+        bookId: 'bk-1',
+        bookTitle: 'Overflow',
+        mode: 'countdown',
+        presetId: '25m',
+        targetMs: 1e308,
+        startedAt: t0,
+        accumulatedMs: 1e308,
+        runningSince: t0
+      },
+      history: [
+        {
+          id: 'overflow-hist',
+          bookId: 'bk-1',
+          bookTitle: 'Overflow',
+          mode: 'stopwatch',
+          presetId: 'open',
+          targetMs: null,
+          startedAt: t0,
+          endedAt: t0 + 10 * MIN,
+          durationMs: 1e308,
+          dateKey: localDateKey(t0),
+          completed: true
+        }
+      ]
+    });
+    assert.deepEqual(parseReadingStore(overflowJson), emptyReadingStore());
+  });
+
+  test('rejects mode/presetId mismatches, deduplicates duplicate IDs, and resists prototype pollution', () => {
+    const t0 = new Date(2026, 11, 22, 12, 0, 0).getTime();
+
+    // mode/presetId mismatches in both active and history are dropped
+    const mismatchJson = JSON.stringify({
+      version: 1,
+      active: {
+        id: 'm1',
+        bookId: 'bk-1',
+        bookTitle: 'Mismatch Active',
+        mode: 'stopwatch',
+        presetId: '25m',
+        targetMs: null,
+        startedAt: t0,
+        accumulatedMs: 1000,
+        runningSince: null
+      },
+      history: [
+        {
+          id: 'm2',
+          bookId: 'bk-1',
+          bookTitle: 'Mismatch History',
+          mode: 'countdown',
+          presetId: 'open',
+          targetMs: 15 * MIN,
+          startedAt: t0,
+          endedAt: t0 + 15 * MIN,
+          durationMs: 15 * MIN,
+          dateKey: localDateKey(t0),
+          completed: true
+        }
+      ]
+    });
+    assert.deepEqual(parseReadingStore(mismatchJson), emptyReadingStore());
+
+    // Duplicate ID deduplication in boundHistory & mergeReadingHistory
+    const dupA = {
+      id: 'same-session',
+      bookId: 'bk-1',
+      bookTitle: 'Piranesi',
+      mode: 'countdown',
+      presetId: '25m',
+      targetMs: 25 * MIN,
+      startedAt: t0,
+      endedAt: t0 + 25 * MIN,
+      durationMs: 25 * MIN,
+      dateKey: localDateKey(t0),
+      completed: true
+    };
+    const dupB = { ...dupA, endedAt: t0 + 25 * MIN + 1000 };
+    const deduped = boundHistory([dupA, dupB]);
+    assert.equal(deduped.length, 1);
+    assert.equal(deduped[0].endedAt, dupB.endedAt);
+
+    const merged = mergeReadingHistory([dupA], [dupB]);
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].endedAt, dupB.endedAt);
+
+    // Prototype pollution JSON payload does not pollute Object.prototype or spoof fields
+    const pollutedJson =
+      '{"__proto__":{"folioPolluted":true},"version":1,"active":{"__proto__":{"mode":"stopwatch","presetId":"open","startedAt":1700000000000,"accumulatedMs":0,"runningSince":null}},"history":[{"__proto__":{"id":"p","mode":"stopwatch","presetId":"open","startedAt":1700000000000,"endedAt":1700000060000,"durationMs":60000}}]}';
+    const parsed = parseReadingStore(pollutedJson);
+    assert.equal(({}).folioPolluted, undefined);
+    assert.equal(parsed.active, null);
+    assert.equal(parsed.history.length, 0);
   });
 });

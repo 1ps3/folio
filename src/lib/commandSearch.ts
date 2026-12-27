@@ -1,4 +1,4 @@
-import { cleanIsbn, matchTokenInField, plain, scoreQueryAgainstFields, words } from '../fuzzy';
+import { cleanIsbn, matchTokenInField, plain, words } from '../fuzzy';
 import type { WeightedField } from '../fuzzy';
 import { fileKind, isOnKindle } from '../format';
 import type { Book, Shelf, ViewId } from '../types';
@@ -6,13 +6,22 @@ import type { Book, Shelf, ViewId } from '../types';
 export type CommandCategory = 'action' | 'view' | 'shelf' | 'book';
 export type CommandActionId = 'pull-random' | 'open-timer' | 'toggle-reader';
 
+export interface PreparedSearchField {
+  raw: string;
+  plain: string;
+  words: string[];
+  weight: number;
+}
+
 interface BaseCommandItem {
   id: string;
   category: CommandCategory;
   title: string;
+  titlePlain: string;
   subtitle: string;
   badge?: string;
   searchFields: WeightedField[];
+  preparedFields: PreparedSearchField[];
   isbnDigits?: string;
   defaultOrder: number;
 }
@@ -62,6 +71,14 @@ export interface ScoredCommand {
   score: number;
 }
 
+interface PreparedQuery {
+  trimmed: string;
+  qPlain: string;
+  qTokens: string[];
+  qIsbn: string;
+  compactNeedle: string;
+}
+
 const CATEGORY_RANK: Record<CommandCategory, number> = {
   action: 0,
   view: 1,
@@ -71,11 +88,34 @@ const CATEGORY_RANK: Record<CommandCategory, number> = {
 
 const MAX_SUBSEQ_HAYSTACK = 160;
 const MAX_SUBSEQ_NEEDLE = 40;
+const MAX_SUBSEQ_SCORE = 68;
+const ISBN_PREFIX_RE = /^isbn(?:10|13)?[:\s-]*/i;
+const ISBN_QUERY_RE = /^(?:isbn(?:10|13)?[:\s-]*)?[\d\s-]+x?$/i;
+
+function str(value: unknown): string {
+  return typeof value === 'string' ? value : value == null ? '' : String(value);
+}
+
+function prepareFields(weightedFields: WeightedField[]): PreparedSearchField[] {
+  const prepared: PreparedSearchField[] = [];
+  for (const field of weightedFields) {
+    const raw = str(field.value);
+    if (!raw) continue;
+    const p = plain(raw);
+    if (!p) continue;
+    prepared.push({
+      raw,
+      plain: p,
+      words: words(raw),
+      weight: field.weight ?? 1
+    });
+  }
+  return prepared;
+}
 
 function isWordBoundary(text: string, index: number): boolean {
   if (index <= 0) return true;
   const prev = text.charCodeAt(index - 1);
-  // Treat whitespace, punctuation, and separators as word boundaries.
   const isAsciiAlnum =
     (prev >= 48 && prev <= 57) ||
     (prev >= 65 && prev <= 90) ||
@@ -84,18 +124,9 @@ function isWordBoundary(text: string, index: number): boolean {
   return !/[\p{L}\p{N}]/u.test(text[index - 1]);
 }
 
-/**
- * Computes a globally optimal ordered subsequence score in (0, 68] (or 0 for no match).
- * Uses `plain()` from `src/fuzzy.ts` so diacritics and casing match cleanly while
- * rewarding word-start acronyms ("lhd" -> "Left Hand of Darkness") and tight runs
- * ("frnk" -> "Frankenstein"), and rejecting sparse accidental character hits.
- */
-export function subsequenceScore(query: string, candidate: string): number {
-  const qPlain = plain(query);
-  const needle = qPlain.replace(/\s+/g, '');
+function subsequenceScoreNormalized(needle: string, hayPlain: string): number {
   if (!needle || needle.length > MAX_SUBSEQ_NEEDLE) return 0;
-
-  const hay = plain(candidate).slice(0, MAX_SUBSEQ_HAYSTACK);
+  const hay = hayPlain.length > MAX_SUBSEQ_HAYSTACK ? hayPlain.slice(0, MAX_SUBSEQ_HAYSTACK) : hayPlain;
   if (!hay || needle.length > hay.length) return 0;
 
   if (needle.length === 1) {
@@ -117,8 +148,6 @@ export function subsequenceScore(query: string, candidate: string): number {
   if (scan < n) return 0;
 
   const NEG_INF = -1e9;
-
-  // dp[i][j] = best score matching needle[0..i] ending exactly at hay[j].
   const dp = Array.from({ length: n }, () => new Float64Array(m).fill(NEG_INF));
   const parent = Array.from({ length: n }, () => new Int16Array(m).fill(-1));
 
@@ -166,7 +195,6 @@ export function subsequenceScore(query: string, candidate: string): number {
   }
   if (bestEnd < 0) return 0;
 
-  // Reconstruct matched indices to enforce compactness and acronym quality gates.
   const positions = new Int16Array(n);
   let cur = bestEnd;
   for (let i = n - 1; i >= 0; i--) {
@@ -196,41 +224,65 @@ export function subsequenceScore(query: string, candidate: string): number {
 
   if (!pureAcronym && !compactEnough && !strongEnough) return 0;
 
-  // Normalize into (12, 68] so subsequence stays cleanly below exact/prefix/substring scores.
   const density = n / span;
   const boundaryRatio = boundaryHits / n;
   const startBonus = firstPos === 0 ? 8 : startsAtWord ? 4 : 0;
   const acronymBonus = pureAcronym ? 12 : 0;
   const scaled = 22 + density * 24 + boundaryRatio * 12 + startBonus + acronymBonus;
-  return Math.min(68, Math.max(12, Math.round(scaled * 10) / 10));
+  return Math.min(MAX_SUBSEQ_SCORE, Math.max(12, Math.round(scaled * 10) / 10));
 }
 
-function statusTermsForBook(book: Book): string {
-  const parts: string[] = [book.reading_status || 'unread'];
-  if (book.reading_status === 'reading') parts.push('currently reading', 'in progress');
-  if (book.reading_status === 'finished') parts.push('read', 'done', 'completed');
-  if (book.lent_to) parts.push('lent', 'borrowed', book.lent_to);
-  if (isOnKindle(book)) parts.push('kindle', 'on kindle');
-  if (book.epub_path) parts.push(fileKind(book).toLowerCase(), 'readable');
+/**
+ * Computes a globally optimal ordered subsequence score in (0, 68] (or 0 for no match).
+ * Uses `plain()` from `src/fuzzy.ts` so diacritics and casing match cleanly while
+ * rewarding word-start acronyms ("lhd" -> "Left Hand of Darkness") and tight runs
+ * ("frnk" -> "Frankenstein"), and rejecting sparse accidental character hits.
+ */
+export function subsequenceScore(query: string, candidate: string): number {
+  const needle = plain(str(query)).replace(/\s+/g, '');
+  if (!needle) return 0;
+  return subsequenceScoreNormalized(needle, plain(str(candidate)));
+}
+
+function statusTermsForBook(book: Book, epubPath: string): string {
+  const status = str(book.reading_status) || 'unread';
+  const lentTo = str(book.lent_to).trim();
+  const parts: string[] = [status];
+  if (status === 'reading') parts.push('currently reading', 'in progress');
+  if (status === 'finished') parts.push('read', 'done', 'completed');
+  if (lentTo) parts.push('lent', 'borrowed', lentTo);
+  if (isOnKindle({ epub_path: epubPath, kindle_status: book.kindle_status })) {
+    parts.push('kindle', 'on kindle');
+  }
+  if (epubPath) parts.push(fileKind({ epub_path: epubPath }).toLowerCase(), 'readable');
   return parts.join(' ');
 }
 
 function statusLabelForBook(book: Book): string {
-  if (book.lent_to) return `Lent · ${book.lent_to}`;
+  const lentTo = str(book.lent_to).trim();
+  if (lentTo) return `Lent · ${lentTo}`;
   if (book.reading_status === 'reading') return 'Reading';
   if (book.reading_status === 'finished') return 'Finished';
   return 'Unread';
 }
 
-function formatShelfSubtitle(shelf: Shelf, count: number): string {
+function formatShelfSubtitle(name: string, room: string, count: number): string {
   const vol = `${count} ${count === 1 ? 'volume' : 'volumes'}`;
-  const room = shelf.room?.trim();
-  if (!room || plain(shelf.name).includes(plain(room))) return vol;
-  return `${room} · ${vol}`;
+  const trimmedRoom = room.trim();
+  if (!trimmedRoom || plain(name).includes(plain(trimmedRoom))) return vol;
+  return `${trimmedRoom} · ${vol}`;
+}
+
+function makeItemFields(searchFields: WeightedField[]) {
+  return {
+    searchFields,
+    preparedFields: prepareFields(searchFields)
+  };
 }
 
 /**
  * Builds the full searchable catalog of Quick Actions, Views, Rooms & Shelves, and Books.
+ * Precomputes per-shelf book counts in one O(B) pass and normalizes search fields upfront.
  */
 export function buildCommandItems({
   books,
@@ -242,63 +294,86 @@ export function buildCommandItems({
   const items: CommandItem[] = [];
   let order = 0;
 
+  // Single O(B) pass for shelf counts and Kindle count.
+  const shelfCounts = new Map<string, number>();
+  let kindleCount = 0;
+  for (const b of books) {
+    const sid = str(b.shelf_id);
+    if (sid) shelfCounts.set(sid, (shelfCounts.get(sid) ?? 0) + 1);
+    const epubPath = str(b.epub_path);
+    if (isOnKindle({ epub_path: epubPath, kindle_status: b.kindle_status })) {
+      kindleCount += 1;
+    }
+  }
+
   // 1. Quick Actions
   if (books.length > 0) {
+    const title = 'Pull one for me';
     items.push({
       id: 'action:pull-random',
       category: 'action',
       actionId: 'pull-random',
-      title: 'Pull one for me',
+      title,
+      titlePlain: plain(title),
       subtitle: 'Draw a random unread volume from your shelves',
       badge: 'Action',
-      searchFields: [
-        { value: 'Pull one for me', weight: 1.42 },
+      ...makeItemFields([
+        { value: title, weight: 1.42 },
         { value: 'random roulette shuffle pick surprise draw book', weight: 1.0 },
         { value: 'Draw a random unread volume from your shelves', weight: 0.55 }
-      ],
+      ]),
       defaultOrder: order++
     });
   }
 
-  items.push({
-    id: 'action:open-timer',
-    category: 'action',
-    actionId: 'open-timer',
-    title: 'Open Reading Desk Timer',
-    subtitle: timerSummary || 'Quiet 15 / 25 / 45 min presets or open stopwatch',
-    badge: timerSummary ? 'Active' : 'Desk',
-    searchFields: [
-      { value: 'Open Reading Desk Timer', weight: 1.42 },
-      { value: 'reading desk timer clock stopwatch session focus cadence pomodoro', weight: 1.0 },
-      { value: 'Quiet 15 25 45 min presets or open stopwatch', weight: 0.55 }
-    ],
-    defaultOrder: order++
-  });
+  {
+    const title = 'Open Reading Desk Timer';
+    const summary = str(timerSummary).trim();
+    items.push({
+      id: 'action:open-timer',
+      category: 'action',
+      actionId: 'open-timer',
+      title,
+      titlePlain: plain(title),
+      subtitle: summary || 'Quiet 15 / 25 / 45 min presets or open stopwatch',
+      badge: summary ? 'Active' : 'Desk',
+      ...makeItemFields([
+        { value: title, weight: 1.42 },
+        { value: 'reading desk timer clock stopwatch session focus cadence pomodoro', weight: 1.0 },
+        { value: 'Quiet 15 25 45 min presets or open stopwatch', weight: 0.55 }
+      ]),
+      defaultOrder: order++
+    });
+  }
 
   if (activeBook) {
-    const hasFile = Boolean(activeBook.epub_path);
-    const kind = hasFile ? fileKind(activeBook) : null;
+    const activeTitle = str(activeBook.title) || 'Untitled';
+    const epubPath = str(activeBook.epub_path);
+    const hasFile = Boolean(epubPath);
+    const kind = hasFile ? fileKind({ epub_path: epubPath }) : null;
     const subtitle = readerOpen
-      ? `Close “${activeBook.title}”`
+      ? `Close “${activeTitle}”`
       : kind === 'EPUB'
-        ? `Open “${activeBook.title}” in Reader`
+        ? `Open “${activeTitle}” in Reader`
         : kind === 'PDF'
-          ? `Open PDF · “${activeBook.title}”`
-          : `No file attached to “${activeBook.title}” — search Dig Next`;
+          ? `Open PDF · “${activeTitle}”`
+          : `No file attached to “${activeTitle}” — search Dig Next`;
 
+    const title = 'Toggle Reader';
     items.push({
       id: 'action:toggle-reader',
       category: 'action',
       actionId: 'toggle-reader',
-      title: 'Toggle Reader',
+      title,
+      titlePlain: plain(title),
       subtitle,
       badge: readerOpen ? 'Close' : kind || 'Reader',
-      searchFields: [
-        { value: 'Toggle Reader', weight: 1.42 },
+      ...makeItemFields([
+        { value: title, weight: 1.42 },
         { value: readerOpen ? 'close reader exit book' : 'open reader read book', weight: 1.0 },
-        { value: activeBook.title, weight: 0.7 },
+        { value: activeTitle, weight: 0.7 },
         { value: subtitle, weight: 0.5 }
-      ],
+      ]),
       defaultOrder: order++
     });
   }
@@ -360,13 +435,14 @@ export function buildCommandItems({
       category: 'view',
       viewId: def.viewId,
       title: def.title,
+      titlePlain: plain(def.title),
       subtitle: def.subtitle,
       badge: 'View',
-      searchFields: [
+      ...makeItemFields([
         { value: def.title, weight: 1.4 },
         { value: def.keywords, weight: 0.95 },
         { value: def.subtitle, weight: 0.55 }
-      ],
+      ]),
       defaultOrder: order++
     });
   }
@@ -374,32 +450,37 @@ export function buildCommandItems({
   // 3. Rooms & Shelves
   const shelfMap = new Map<string, Shelf>();
   const sortedShelves = [...shelves].sort(
-    (a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name)
+    (a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || str(a.name).localeCompare(str(b.name))
   );
   for (const shelf of sortedShelves) {
-    shelfMap.set(shelf.id, shelf);
-    const count = books.filter((b) => b.shelf_id === shelf.id).length;
+    const sid = str(shelf.id);
+    if (!sid || shelfMap.has(sid)) continue;
+    shelfMap.set(sid, shelf);
+    const name = str(shelf.name) || sid;
+    const room = str(shelf.room) || name;
+    const count = shelfCounts.get(sid) ?? 0;
     items.push({
-      id: `shelf:${shelf.id}`,
+      id: `shelf:${sid}`,
       category: 'shelf',
-      shelfId: shelf.id,
-      room: shelf.room || shelf.name,
-      color: shelf.color || '#e2729b',
+      shelfId: sid,
+      room,
+      color: str(shelf.color) || '#e2729b',
       bookCount: count,
-      title: shelf.name,
-      subtitle: formatShelfSubtitle(shelf, count),
+      title: name,
+      titlePlain: plain(name),
+      subtitle: formatShelfSubtitle(name, room, count),
       badge: 'Shelf',
-      searchFields: [
-        { value: shelf.name, weight: 1.4 },
-        { value: shelf.room || '', weight: 1.35 },
+      ...makeItemFields([
+        { value: name, weight: 1.4 },
+        { value: room, weight: 1.35 },
         { value: 'shelf room bookcase', weight: 0.45 }
-      ],
+      ]),
       defaultOrder: order++
     });
   }
 
-  const kindleCount = books.filter(isOnKindle).length;
-  if (kindleCount > 0) {
+  if (kindleCount > 0 && !shelfMap.has('kindle')) {
+    const title = 'On Kindle';
     items.push({
       id: 'shelf:kindle',
       category: 'shelf',
@@ -408,13 +489,14 @@ export function buildCommandItems({
       color: '#86efac',
       bookCount: kindleCount,
       virtual: true,
-      title: 'On Kindle',
+      title,
+      titlePlain: plain(title),
       subtitle: `${kindleCount} ${kindleCount === 1 ? 'volume' : 'volumes'} delivered`,
       badge: 'Shelf',
-      searchFields: [
-        { value: 'On Kindle', weight: 1.35 },
+      ...makeItemFields([
+        { value: title, weight: 1.35 },
         { value: 'kindle delivered ereader shelf', weight: 0.95 }
-      ],
+      ]),
       defaultOrder: order++
     });
   }
@@ -431,40 +513,48 @@ export function buildCommandItems({
   });
 
   for (const book of sortedBooks) {
-    const shelfObj = book.shelf_id ? shelfMap.get(book.shelf_id) : undefined;
-    const shelfName = book.shelf_name || shelfObj?.name || '';
-    const roomName = book.shelf_room || shelfObj?.room || '';
-    const hasFile = Boolean(book.epub_path);
-    const kind = hasFile ? fileKind(book) : null;
-    const isbnDigits = cleanIsbn(book.isbn || '');
-    const statusTerms = statusTermsForBook(book);
-    const subtitleParts = [book.author];
+    const bookId = str(book.id);
+    const title = str(book.title) || 'Untitled';
+    const author = str(book.author);
+    const shelfId = str(book.shelf_id);
+    const shelfObj = shelfId ? shelfMap.get(shelfId) : undefined;
+    const shelfName = str(book.shelf_name) || str(shelfObj?.name);
+    const roomName = str(book.shelf_room) || str(shelfObj?.room);
+    const epubPath = str(book.epub_path);
+    const hasFile = Boolean(epubPath);
+    const kind = hasFile ? fileKind({ epub_path: epubPath }) : null;
+    const isbnDigits = cleanIsbn(str(book.isbn));
+    const series = str(book.series);
+    const seriesNo = str(book.series_no);
+    const statusTerms = statusTermsForBook(book, epubPath);
+    const subtitleParts = [author];
     if (shelfName) subtitleParts.push(shelfName);
     subtitleParts.push(statusLabelForBook(book));
 
+    // Note: ISBN is intentionally matched exclusively via the gated isbnDigits path so
+    // non-ISBN numeric queries ("1943", "No. 0104", "1984 Orwell") never hit unrelated ISBNs.
     items.push({
-      id: `book:${book.id}`,
+      id: `book:${bookId}`,
       category: 'book',
       book,
       readable: hasFile,
       bookFileKind: kind,
-      title: book.title,
+      title,
+      titlePlain: plain(title),
       subtitle: subtitleParts.filter(Boolean).join(' · '),
       badge: kind === 'EPUB' ? 'Read' : kind === 'PDF' ? 'PDF' : 'Focus',
       isbnDigits: isbnDigits || undefined,
-      searchFields: [
-        { value: book.title, weight: 1.45 },
-        { value: book.author, weight: 1.25 },
-        { value: book.isbn || '', weight: 1.35 },
-        { value: isbnDigits, weight: 1.35 },
-        { value: book.series ? `${book.series} ${book.series_no || ''}`.trim() : '', weight: 0.9 },
+      ...makeItemFields([
+        { value: title, weight: 1.45 },
+        { value: author, weight: 1.25 },
+        { value: series ? `${series} ${seriesNo}`.trim() : '', weight: 0.9 },
         { value: shelfName, weight: 0.8 },
         { value: roomName, weight: 0.8 },
         { value: statusTerms, weight: 0.75 },
-        { value: book.tags || '', weight: 0.7 },
-        { value: book.year || '', weight: 0.65 },
-        { value: book.catalog_no || '', weight: 0.6 }
-      ],
+        { value: str(book.tags), weight: 0.7 },
+        { value: str(book.year), weight: 0.65 },
+        { value: str(book.catalog_no), weight: 0.6 }
+      ]),
       defaultOrder: order++
     });
   }
@@ -472,62 +562,109 @@ export function buildCommandItems({
   return items;
 }
 
-/**
- * Scores a single command item against a user query by combining `src/fuzzy.ts`
- * multi-token weighted scoring, normalized ISBN matching, and subsequence ranking.
- */
-export function scoreCommandItem(item: CommandItem, query: string): number {
-  const trimmed = query.trim();
-  if (!trimmed) return 1;
-
+function prepareQuery(raw: string): PreparedQuery {
+  const trimmed = str(raw).trim();
   const qPlain = plain(trimmed);
-  if (!qPlain) return 0;
-
   const qTokens = words(trimmed);
-  if (qTokens.length === 0) {
-    // Punctuation-only query: only match literal normalized substring.
-    return item.searchFields.some((f) => f.value && plain(f.value).includes(qPlain)) ? 40 : 0;
+  const qIsbn = ISBN_QUERY_RE.test(trimmed)
+    ? cleanIsbn(trimmed.replace(ISBN_PREFIX_RE, ''))
+    : '';
+  return {
+    trimmed,
+    qPlain,
+    qTokens,
+    qIsbn,
+    compactNeedle: qPlain.replace(/\s+/g, '')
+  };
+}
+
+/**
+ * Evaluates pre-normalized fields using `matchTokenInField` from `src/fuzzy.ts`
+ * with the same multi-token and phrase-bonus weighting as `scoreQueryAgainstFields`.
+ */
+function scorePreparedFuzzy(qPlain: string, qTokens: string[], prepared: PreparedSearchField[]): number {
+  if (qTokens.length === 0) return 1;
+  if (prepared.length === 0) return 0;
+
+  let total = 0;
+  for (const token of qTokens) {
+    let best = 0;
+    for (const field of prepared) {
+      const weighted = matchTokenInField(token, field.plain, field.words).score * field.weight;
+      if (weighted > best) best = weighted;
+    }
+    if (best === 0) return 0;
+    total += best;
   }
 
-  // 1. Primary multi-token fuzzy score from src/fuzzy.ts
-  const fuzzy = scoreQueryAgainstFields(trimmed, item.searchFields);
+  if (qTokens.length > 1) {
+    for (const field of prepared) {
+      if (field.plain === qPlain) {
+        total += 45 * field.weight;
+        break;
+      }
+      if (field.plain.includes(qPlain)) {
+        total += 25 * field.weight;
+        break;
+      }
+    }
+  } else {
+    for (const field of prepared) {
+      if (field.plain === qPlain) {
+        total += 35 * field.weight;
+        break;
+      }
+    }
+  }
 
-  // 2. Direct normalized ISBN match (strips dashes/spaces via src/fuzzy.ts cleanIsbn)
+  return total / qTokens.length;
+}
+
+function scoreCommandItemPrepared(item: CommandItem, query: PreparedQuery): number {
+  const { trimmed, qPlain, qTokens, qIsbn, compactNeedle } = query;
+  if (!trimmed) return 1;
+  if (!qPlain) return 0;
+
+  const prepared = item.preparedFields;
+
+  if (qTokens.length === 0) {
+    // Punctuation-only query: only match literal normalized substring.
+    return prepared.some((f) => f.plain.includes(qPlain)) ? 40 : 0;
+  }
+
+  // 1. Primary multi-token fuzzy score using src/fuzzy.ts matchTokenInField on precomputed fields
+  const fuzzy = scorePreparedFuzzy(qPlain, qTokens, prepared);
+
+  // 2. Gated ISBN match: only triggers on ISBN-shaped queries with >= 7 digits/X
   let isbnScore = 0;
-  const qIsbn = cleanIsbn(trimmed);
-  if (item.isbnDigits && qIsbn.length >= 4 && item.isbnDigits.includes(qIsbn)) {
+  if (item.isbnDigits && qIsbn.length >= 7 && item.isbnDigits.includes(qIsbn)) {
     isbnScore = item.isbnDigits === qIsbn ? 210 : 155;
   }
 
-  // 3. Fast ordered subsequence score across fields (handles acronyms & consonant shorthands)
+  let bestSoFar = Math.max(fuzzy, isbnScore);
+
+  // 3. Fast ordered subsequence score across fields, skipping fields that cannot beat bestSoFar
   let subseqBest = 0;
-  for (const field of item.searchFields) {
-    if (!field.value) continue;
-    const s = subsequenceScore(trimmed, field.value) * (field.weight ?? 1);
+  for (const field of prepared) {
+    if (MAX_SUBSEQ_SCORE * field.weight <= Math.max(bestSoFar, subseqBest)) continue;
+    const s = subsequenceScoreNormalized(compactNeedle, field.plain) * field.weight;
     if (s > subseqBest) subseqBest = s;
   }
+  if (subseqBest > bestSoFar) bestSoFar = subseqBest;
 
   // 4. Hybrid multi-token fallback (e.g. "frnk shelley" where one token is a subsequence)
   let hybrid = 0;
-  if (fuzzy === 0 && isbnScore === 0 && subseqBest === 0 && qTokens.length > 1) {
+  if (fuzzy === 0 && isbnScore === 0 && subseqBest < 60 && qTokens.length > 1) {
     let total = 0;
     let allMatched = true;
-    const prepared = item.searchFields
-      .filter((f) => Boolean(f.value))
-      .map((f) => ({
-        raw: f.value,
-        weight: f.weight ?? 1,
-        plain: plain(f.value),
-        words: words(f.value)
-      }));
 
     for (const token of qTokens) {
       let bestToken = 0;
       for (const field of prepared) {
         const direct = matchTokenInField(token, field.plain, field.words).score * field.weight;
         if (direct > bestToken) bestToken = direct;
-        if (bestToken < 50 && token.length >= 2) {
-          const sub = subsequenceScore(token, field.raw) * field.weight;
+        if (token.length >= 2 && MAX_SUBSEQ_SCORE * field.weight > bestToken) {
+          const sub = subsequenceScoreNormalized(token, field.plain) * field.weight;
           if (sub > bestToken) bestToken = sub;
         }
       }
@@ -540,15 +677,22 @@ export function scoreCommandItem(item: CommandItem, query: string): number {
     if (allMatched) hybrid = total / qTokens.length;
   }
 
-  let best = Math.max(fuzzy, isbnScore, subseqBest, hybrid);
+  let best = Math.max(bestSoFar, hybrid);
   if (best <= 0) return 0;
 
   // Reward exact or leading matches on the primary display title.
-  const titlePlain = plain(item.title);
-  if (titlePlain === qPlain) best += 50;
-  else if (titlePlain.startsWith(qPlain)) best += 20;
+  if (item.titlePlain === qPlain) best += 50;
+  else if (item.titlePlain.startsWith(qPlain)) best += 20;
 
   return Math.round(best * 100) / 100;
+}
+
+/**
+ * Scores a single command item against a user query by combining `src/fuzzy.ts`
+ * multi-token weighted scoring, gated ISBN matching, and subsequence ranking.
+ */
+export function scoreCommandItem(item: CommandItem, query: string): number {
+  return scoreCommandItemPrepared(item, prepareQuery(query));
 }
 
 /**
@@ -556,7 +700,8 @@ export function scoreCommandItem(item: CommandItem, query: string): number {
  * Empty or whitespace-only queries return the curated default ordering.
  */
 export function searchCommands(items: CommandItem[], query: string): ScoredCommand[] {
-  if (!query.trim()) {
+  const preparedQuery = prepareQuery(query);
+  if (!preparedQuery.trimmed) {
     return [...items]
       .sort(
         (a, b) =>
@@ -568,7 +713,7 @@ export function searchCommands(items: CommandItem[], query: string): ScoredComma
 
   const scored: ScoredCommand[] = [];
   for (const item of items) {
-    const score = scoreCommandItem(item, query);
+    const score = scoreCommandItemPrepared(item, preparedQuery);
     if (score > 0) scored.push({ item, score });
   }
 

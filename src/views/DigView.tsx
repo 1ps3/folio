@@ -22,6 +22,7 @@ interface DigViewProps {
   directories: DirectorySource[];
   onOpenDirectories: () => void;
   onOpenScanner: () => void;
+  modalSuspended?: boolean;
 }
 
 const formatWord = (format: string) => (/pdf/i.test(format) ? 'PDF' : 'EPUB');
@@ -55,7 +56,8 @@ export const DigView: React.FC<DigViewProps> = ({
   desk,
   directories,
   onOpenDirectories,
-  onOpenScanner
+  onOpenScanner,
+  modalSuspended = false
 }) => {
   const [query, setQuery] = useState(initialQuery);
   const [scope, setScope] = useState<SearchScope>('all');
@@ -444,6 +446,7 @@ export const DigView: React.FC<DigViewProps> = ({
           origin={held.origin}
           desk={desk}
           onClose={putBack}
+          suspended={modalSuspended}
         />
       )}
 

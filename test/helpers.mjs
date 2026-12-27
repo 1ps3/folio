@@ -9,7 +9,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
-import ts from 'typescript';
 
 /** Creates a throwaway data folder and points the server at it. Call before importing server modules. */
 export function useTempDataDir(env = {}) {
@@ -268,12 +267,22 @@ export async function waitFor(fn, timeoutMs = 5000, label = 'condition') {
  * on Node 22.13+ without requiring native TS flags.
  */
 export async function loadTsModule(relPath) {
+  const { default: ts } = await import('typescript');
   const repoRoot = path.resolve(import.meta.dirname, '..');
   const outRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'folio-ts-'));
   const visited = new Set();
 
-  const compileOne = (absPath) => {
+  const resolveInRepo = (absPath) => {
     const normalized = path.resolve(absPath);
+    const rel = path.relative(repoRoot, normalized);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+      throw new Error(`Refusing to load TS module outside repository root: ${absPath}`);
+    }
+    return { normalized, rel };
+  };
+
+  const compileOne = (absPath) => {
+    const { normalized, rel } = resolveInRepo(absPath);
     if (visited.has(normalized)) return;
     visited.add(normalized);
 
@@ -300,16 +309,15 @@ export async function loadTsModule(relPath) {
       }
     );
 
-    const rel = path.relative(repoRoot, normalized).replace(/\.tsx?$/, '.mjs');
-    const outPath = path.join(outRoot, rel);
+    const outPath = path.join(outRoot, rel.replace(/\.tsx?$/, '.mjs'));
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
     fs.writeFileSync(outPath, rewritten, 'utf8');
   };
 
-  const entryAbs = path.resolve(repoRoot, relPath);
-  compileOne(entryAbs);
-  const entryOut = path.join(outRoot, path.relative(repoRoot, entryAbs).replace(/\.tsx?$/, '.mjs'));
   try {
+    const { normalized: entryAbs, rel: entryRel } = resolveInRepo(path.resolve(repoRoot, relPath));
+    compileOne(entryAbs);
+    const entryOut = path.join(outRoot, entryRel.replace(/\.tsx?$/, '.mjs'));
     return await import(pathToFileURL(entryOut).href);
   } finally {
     removeDir(outRoot);
