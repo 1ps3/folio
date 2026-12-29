@@ -1,3 +1,5 @@
+import { safeCover, jackets } from './roomValidator.mjs';
+export { safeCover };
 import type { Book, Shelf } from '../types';
 import type { api } from '../api';
 import { binding, isStandInJacket } from '../cover.ts';
@@ -136,31 +138,6 @@ export function validateDesign(value: unknown): ShelfDesign {
     engraving: d.engraving === null ? null : engraving(d.engraving),
     stickers
   };
-}
-
-// Only shipped jackets travel. Cached artwork and catalog proxy URLs belong to the source library.
-const jackets = new Set([
-  'dalloway', 'doriangray', 'dracula', 'frankenstein', 'gatsby', 'janeeyre', 'mobydick', 'montecristo',
-  'pride', 'treasure', 'warworlds', 'wuthering'
-].map(name => `/covers/${name}.jpg`));
-
-export function safeCover(url: string): boolean {
-  if (url === '' || jackets.has(url)) return true;
-  if (url.length > 2000 || !/^https:\/\/(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}(?::443)?(?:[/?]|$)/.test(url) ||
-      /[\\\s#\u0000-\u001f\u007f]|%(?:00|2e|2f|5c|25)|\/\.{1,2}(?:\/|\?|$)/i.test(url)) return false;
-  try {
-    const parsed = new URL(url);
-    const host = parsed.hostname;
-    // Only fully qualified DNS names. The API also checks the resolved addresses at fetch time.
-    if (!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(host) ||
-        host.split('.').some(part => !part || part.startsWith('-') || part.endsWith('-')) ||
-        /(?:^|\.)(?:localhost|local|internal|intranet|lan|home|arpa|localdomain|onion|invalid|test|nip\.io|sslip\.io|lvh\.me)$/.test(host)) return false;
-    // Never carry signed URLs, API keys or embedded credentials.
-    return [...parsed.searchParams].every(([key, value]) =>
-      /^(w|h|width|height|size|quality|format|zoom|img|id|printsec|edge|source|default)$/i.test(key) && /^[\w.-]{1,80}$/.test(value));
-  } catch {
-    return false;
-  }
 }
 
 // Only Folio's public catalog providers are contacted. Other URLs can be

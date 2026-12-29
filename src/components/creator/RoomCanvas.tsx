@@ -1,0 +1,538 @@
+import {
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent,
+  type Ref
+} from 'react';
+import { Minus, Plus } from '@phosphor-icons/react';
+import { align, cabinetGroups, connectors, position, resizeShelf, snapShelf } from '../../lib/roomJoinery';
+import { moveBook, type Rows } from '../../lib/roomFlow';
+import {
+  clamp,
+  coord,
+  decor,
+  props,
+  type Decor,
+  type Point,
+  type Room,
+  type RoomShelf,
+  type Selection,
+  type Furniture,
+  type Pin
+} from '../../lib/roomSchema';
+import { RoomScene } from './RoomScene';
+import { vars } from './RoomBooks';
+
+export interface CameraActions {
+  overview: () => void;
+  focus: (s: RoomShelf) => void;
+  zoom: (factor: number) => void;
+  cancel: () => void;
+  center: () => Point;
+  placement: () => void;
+}
+type Camera = Point & { k: number };
+type Tool = Furniture | 'pin' | null;
+interface CanvasProps {
+  ref: Ref<CameraActions>;
+  room: Room;
+  rows: Rows;
+  active?: string;
+  selected: Selection | null;
+  editing: boolean;
+  snap: boolean;
+  auto: boolean;
+  panel: boolean;
+  tool: Tool;
+  pin: Pin | null;
+  choose: (s: Selection | null, moved?: RoomShelf) => void;
+  commit: (r: Room) => void;
+  place: (p: Point, exact?: boolean) => void;
+  spawn: (type: Decor, at?: Point) => void;
+}
+interface Gesture {
+  from: Point;
+  camera: Camera;
+  item: Selection | null;
+  edge?: 'left' | 'right';
+  moved?: boolean;
+  pinch?: number;
+}
+interface Preview {
+  room: Room;
+  guides?: Point;
+  seam?: { vertical: boolean; seam: number; x: number; y: number };
+  ghost?: Point;
+  marker?: Point;
+}
+function bounds(room: Room) {
+  const points = room.shelves.flatMap((s) => [
+    { x: s.x - 35, y: s.y - 319 },
+    { x: s.x + s.w + 35, y: s.y + 81 }
+  ]);
+  for (const o of room.objects) {
+    const p = position(room, o);
+    const w = (o.type === 'badge' || o.type === 'extra_plate' ? 155 : 81) * o.scale;
+    points.push(
+      { x: p.x - w, y: p.y - (o.type in props ? 210 : 92) * o.scale },
+      { x: p.x + w, y: p.y + (o.type in props ? 0 : 92) * o.scale }
+    );
+  }
+  for (const c of room.strings)
+    for (const end of [c.a, c.b]) {
+      const p = position(room, end);
+      points.push(p, { x: p.x, y: p.y + c.sag + 14 });
+    }
+  if (!points.length) points.push({ x: 0, y: -300 }, { x: 456, y: 50 });
+  const xs = points.map((p) => p.x),
+    ys = points.map((p) => p.y);
+  const x = Math.min(...xs),
+    y = Math.min(...ys);
+  return { x, y, w: Math.max(150, Math.max(...xs) - x), h: Math.max(150, Math.max(...ys) - y) };
+}
+function target(el: EventTarget) {
+  const node = (el as Element).closest<HTMLElement>('[data-kind]');
+  return node?.dataset.id ? { kind: node.dataset.kind as Selection['kind'], id: node.dataset.id } : null;
+}
+export function RoomCanvas({
+  ref,
+  room,
+  rows,
+  active,
+  selected,
+  editing,
+  snap,
+  auto,
+  panel,
+  tool,
+  pin,
+  choose,
+  commit,
+  place,
+  spawn
+}: CanvasProps) {
+  const stage = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ w: 1, h: 1 });
+  const [cam, setCam] = useState<Camera>({ x: 0, y: 0, k: 1 });
+  const camera = useRef(cam),
+    animation = useRef(0),
+    gesture = useRef<Gesture | null>(null);
+  const space = useRef(false),
+    fingers = useRef(new Map<number, Point>());
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const pending = useRef<Preview | null>(null);
+  const box = useMemo(() => bounds(room), [room]);
+  const screen = (p: Point) => ({ left: p.x * cam.k + cam.x, top: p.y * cam.k + cam.y });
+  const world = (p: Point, c = camera.current) => ({ x: (p.x - c.x) / c.k, y: (p.y - c.y) / c.k });
+  const paint = (c: Camera) => {
+    camera.current = c;
+    setCam(c);
+  };
+  const middle = () => ({ x: size.w / 2, y: size.h / 2 });
+  const local = (e: { clientX: number; clientY: number }) => {
+    const rect = stage.current!.getBoundingClientRect();
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  };
+  function fly(to: Camera, instant = false) {
+    cancelAnimationFrame(animation.current);
+    if (instant || matchMedia('(prefers-reduced-motion:reduce)').matches) return paint(to);
+    const start = performance.now(),
+      from = camera.current;
+    function frame(time: number) {
+      const t = 1 - Math.pow(1 - clamp((time - start) / 420, 0, 1), 3);
+      paint({ x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t, k: from.k + (to.k - from.k) * t });
+      if (t < 1) animation.current = requestAnimationFrame(frame);
+    }
+    animation.current = requestAnimationFrame(frame);
+  }
+  function frame(x: number, y: number, w: number, h: number, instant = false, focus = false) {
+    const mobile = window.innerWidth < 768;
+    const width = Math.max(130, size.w - (focus && panel && !mobile ? 320 : 0));
+    const top = editing ? 83 : 72,
+      height = Math.max(110, size.h - top - 93 - (focus && panel && mobile ? size.h * 0.38 : 0));
+    const k = clamp(Math.min((width - 34) / w, height / h), 0.012, focus ? 2 : 1.22);
+    fly({ x: width / 2 - x * k, y: top + height / 2 - y * k, k }, instant);
+  }
+  function overview(instant = false) {
+    frame(box.x + box.w / 2, box.y + box.h / 2, box.w, box.h, instant);
+  }
+  function focus(s: RoomShelf, instant = false) {
+    if (size.w < 520 && !panel && !editing) {
+      const group = cabinetGroups(room.shelves).find((g) => g.includes(s));
+      const column = group?.filter((t) => Math.abs(s.x - t.x) < 0.25 && Math.abs(t.w - s.w) < 0.25);
+      if (column?.length === 2) {
+        frame(s.x + s.w / 2, Math.min(...column.map((t) => t.y)) + 23, s.w + 24, 688, instant, true);
+        return;
+      }
+    }
+    frame(s.x + s.w / 2, s.y - 109, s.w + 56, 347, instant, true);
+  }
+  function placement() {
+    frame(box.x + box.w / 2, box.y + box.h / 2, box.w + 860, box.h + 600);
+  }
+  function zoom(factor: number, at = middle(), direct = false) {
+    const p = world(at),
+      k = clamp(camera.current.k * factor, 0.012, 4);
+    fly({ x: at.x - p.x * k, y: at.y - p.y * k, k }, direct);
+  }
+  function cancel() {
+    gesture.current = null;
+    fingers.current.clear();
+    pending.current = null;
+    setPreview(null);
+  }
+  useImperativeHandle(ref, () => ({ overview, focus, zoom, cancel, placement, center: () => world(middle()) }));
+  useLayoutEffect(() => {
+    const el = stage.current!;
+    const resize = () => setSize({ w: el.clientWidth, h: el.clientHeight });
+    const observer = new ResizeObserver(resize);
+    observer.observe(el);
+    resize();
+    const wheel = (e: WheelEvent) => {
+      e.preventDefault();
+      zoom(Math.exp(-clamp(e.deltaY, -120, 120) * 0.0024), local(e), true);
+    };
+    el.addEventListener('wheel', wheel, { passive: false });
+    const key = (e: KeyboardEvent) => {
+      if (e.code !== 'Space') return;
+      space.current =
+        e.type === 'keydown' &&
+        !(
+          e.target instanceof Element &&
+          e.target.closest('input,textarea,[contenteditable],[role="dialog"],[role="listbox"]')
+        );
+    };
+    const blur = () => {
+      space.current = false;
+      cancel();
+    };
+    window.addEventListener('keydown', key);
+    window.addEventListener('keyup', key);
+    window.addEventListener('blur', blur);
+    return () => {
+      cancelAnimationFrame(animation.current);
+      observer.disconnect();
+      el.removeEventListener('wheel', wheel);
+      window.removeEventListener('keydown', key);
+      window.removeEventListener('keyup', key);
+      window.removeEventListener('blur', blur);
+    };
+  }, []);
+  const activeShelf = room.shelves.find((s) => rows.get(s.id)?.some((p) => p.book_ref === active));
+  useLayoutEffect(() => {
+    if (size.w < 520 && !editing && activeShelf) focus(activeShelf, true);
+    else overview(true);
+  }, [size.w, size.h, room.preset_id, !!activeShelf && size.w < 520]);
+  useEffect(() => {
+    cancel();
+  }, [editing, tool]);
+
+  function pinch() {
+    const [a, b] = [...fingers.current.values()];
+    return { from: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, pinch: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)) };
+  }
+  function start(e: PointerEvent<HTMLDivElement>) {
+    if (e.button !== 0 && e.button !== 1) return;
+    cancelAnimationFrame(animation.current);
+    const from = local(e);
+    fingers.current.set(e.pointerId, from);
+    e.currentTarget.setPointerCapture(e.pointerId);
+    if (fingers.current.size > 1) {
+      gesture.current = { ...pinch(), camera: camera.current, item: null, moved: true };
+      pending.current = null;
+      setPreview(null);
+      return;
+    }
+    const item = space.current || e.button === 1 || tool ? null : target(e.target);
+    const edge = (e.target as HTMLElement).dataset.edge as Gesture['edge'];
+    gesture.current = { from, camera: camera.current, item, edge };
+  }
+
+  function drag(item: Selection, g: Gesture, p: Point, dx: number, dy: number): Preview {
+    const draft = structuredClone(room);
+    if (item.kind === 'shelf') {
+      const s = draft.shelves.find((t) => t.id === item.id)!;
+      if (g.edge) {
+        resizeShelf(draft, s, s.w + (g.edge === 'left' ? -dx : dx), g.edge);
+        return { room: draft, guides: { x: g.edge === 'left' ? s.x : s.x + s.w, y: s.y } };
+      }
+      const { next, seam, guides } = snapShelf(draft, s, { x: s.x + dx, y: s.y + dy }, cam.k, snap, auto);
+      Object.assign(s, next);
+      return { room: draft, guides, seam: seam ?? undefined };
+    }
+    if (item.kind === 'object') {
+      const o = draft.objects.find((t) => t.id === item.id)!;
+      const source = position(draft, o);
+      const q = { x: source.x + dx, y: source.y + dy };
+      const a = snap ? align(draft, q, cam.k, undefined, o.id) : { ...q, guides: undefined };
+      const prop = o.type in props;
+      const near = room.shelves.find(
+        (s) => q.x >= s.x - 20 && q.x <= s.x + s.w + 20 && Math.abs(q.y - s.y) < (prop ? 132 : 37)
+      );
+      const crown =
+        snap &&
+        o.type === 'extra_plate' &&
+        cabinetGroups(room.shelves)
+          .flat()
+          .find(
+            (s) =>
+              q.x >= s.x &&
+              q.x <= s.x + s.w &&
+              Math.abs(q.y - s.y + 284) < 27 &&
+              !room.shelves.some(
+                (t) => Math.abs(t.x - s.x) < 0.25 && Math.abs(t.w - s.w) < 0.25 && Math.abs(t.y - s.y + 288) < 0.25
+              )
+          );
+      const s = crown || near;
+      o.shelf_id = s?.id ?? null;
+      o.x = s ? clamp(a.x - s.x, 0, s.w) : coord(a.x);
+      o.y = s ? (crown ? -284 : prop ? 0 : 17) : coord(a.y);
+      return { room: draft, guides: s ? position(draft, o) : a.guides };
+    }
+    if (item.kind === 'book') {
+      const s = room.shelves.find(
+        (t) => p.x >= t.x - 12 && p.x <= t.x + t.w + 12 && p.y >= t.y - 254 && p.y <= t.y + 46
+      );
+      const b = [...rows.values()].flat().find((t) => t.book_ref === item.id)!;
+      let before: string | undefined, marker: Point | undefined;
+      if (s) {
+        const tier = Array.from(stage.current!.querySelectorAll<HTMLElement>('.shelf')).find(
+          (t) => t.dataset.id === s.id
+        );
+        for (const el of tier?.querySelectorAll<HTMLElement>('.volume') ?? []) {
+          if (el.dataset.id === item.id) continue;
+          const r = el.getBoundingClientRect(),
+            q = world(local({ clientX: r.left, clientY: r.top }));
+          if (p.x < q.x + r.width / 2 / cam.k) {
+            before = el.dataset.id;
+            marker = { x: q.x, y: s.y };
+            break;
+          }
+        }
+        marker ??= { x: s.x + s.w - 24, y: s.y };
+      }
+      moveBook(draft, rows, b, s?.id ?? null, before);
+      return { room: draft, marker, ghost: p };
+    }
+    return { room: draft };
+  }
+  function move(e: PointerEvent<HTMLDivElement>) {
+    const g = gesture.current;
+    if (!g || !fingers.current.has(e.pointerId)) return;
+    const p = local(e);
+    fingers.current.set(e.pointerId, p);
+    if (g.pinch) {
+      const pair = pinch(),
+        k = clamp((g.camera.k * pair.pinch) / g.pinch, 0.012, 4),
+        q = world(g.from, g.camera);
+      paint({ x: pair.from.x - q.x * k, y: pair.from.y - q.y * k, k });
+      return;
+    }
+    const dx = p.x - g.from.x,
+      dy = p.y - g.from.y;
+    if (!g.moved && Math.hypot(dx, dy) < 5) return;
+    g.moved = true;
+    if (!editing || !g.item || g.item.kind === 'string') {
+      paint({ ...g.camera, x: g.camera.x + dx, y: g.camera.y + dy });
+      return;
+    }
+    pending.current = drag(g.item, g, world(p), dx / g.camera.k, dy / g.camera.k);
+    setPreview(pending.current);
+  }
+  function end(e: PointerEvent<HTMLDivElement>) {
+    const g = gesture.current;
+    if (!g) return;
+    if (g.pinch) {
+      cancel();
+      return;
+    }
+    if (pending.current) {
+      const result = pending.current.room;
+      commit(result);
+      choose(
+        g.item,
+        result.shelves.find((s) => s.id === g.item?.id)
+      );
+    } else if (!g.moved) {
+      if (tool) place(world(local(e)));
+      else choose(g.item);
+    }
+    cancel();
+  }
+  function drop(e: React.DragEvent) {
+    if (!editing) return;
+    const at = world(local(e));
+    const type = e.dataTransfer.getData('application/x-folio-prop') as Decor;
+    const id = e.dataTransfer.getData('application/x-folio-copy');
+    if (Object.hasOwn(decor, type)) spawn(type, at);
+    else if (id && rows.get(null)?.some((p) => p.book_ref === id)) {
+      const item = { kind: 'book' as const, id };
+      const result = drag(item, { item, camera: camera.current, from: at }, at, 0, 0);
+      if (result.marker) {
+        commit(result.room);
+        choose(item);
+      }
+    }
+  }
+  const shown = preview?.room ?? room;
+  const slots =
+    tool && tool !== 'pin' && tool !== 'stack' && auto ? connectors(room.shelves, 456, tool === 'bay' ? 2 : 1) : [];
+  const pinAt = pin && position(room, pin);
+  const scale = Math.min(140 / box.w, 66 / box.h);
+  const mx = (x: number) => 75 + (x - box.x - box.w / 2) * scale,
+    my = (y: number) => 38 + (y - box.y - box.h / 2) * scale;
+  function navigate(e: PointerEvent<SVGSVGElement>) {
+    const r = e.currentTarget.getBoundingClientRect();
+    const x = box.x + box.w / 2 + (((e.clientX - r.left) / r.width - 0.5) * 150) / scale;
+    const y = box.y + box.h / 2 + (((e.clientY - r.top) / r.height - 0.5) * 76) / scale;
+    fly({ x: size.w / 2 - x * cam.k, y: size.h / 2 - y * cam.k, k: cam.k }, true);
+  }
+  const seam = preview?.seam;
+  return (
+    <>
+      <div
+        ref={stage}
+        className={'fc-stage ' + (room.wall.finish === 'smoked_walnut' ? 'panelled' : '')}
+        aria-label="Library canvas"
+        style={vars({ '--wall': room.wall.tint })}
+        onDrop={drop}
+        onDragOver={(e) => {
+          if (
+            editing &&
+            e.dataTransfer.types.some((t) => t === 'application/x-folio-prop' || t === 'application/x-folio-copy')
+          )
+            e.preventDefault();
+        }}
+        onPointerDown={start}
+        onPointerMove={move}
+        onPointerUp={end}
+        onPointerCancel={cancel}
+        onDoubleClick={(e) => {
+          if (!target(e.target)) zoom(1.45, local(e));
+        }}
+        onClick={(e) => {
+          if (!e.detail) choose(target(e.target));
+        }}
+      >
+        {editing && snap && (
+          <div
+            className="fc-grid"
+            style={{
+              backgroundSize: Math.max(5, 24 * cam.k) + 'px ' + Math.max(5, 24 * cam.k) + 'px',
+              backgroundPosition: `${cam.x - 12 * cam.k}px ${cam.y - 12 * cam.k}px`
+            }}
+          />
+        )}
+        <div
+          className="fc-world"
+          style={vars({ transform: `translate3d(${cam.x}px,${cam.y}px,0) scale(${cam.k})`, '--inv': 1 / cam.k })}
+        >
+          <RoomScene room={shown} rows={rows} active={active} selected={selected} editing={editing} />
+        </div>
+      </div>
+      <div className="fc-vignette" />
+      <div className="fc-guides">
+        {preview?.guides && (
+          <>
+            <i className="rule v" style={{ left: screen(preview.guides).left }} />
+            <i className="rule h" style={{ top: screen(preview.guides).top }} />
+          </>
+        )}
+        {seam && (
+          <i
+            className="rule seam"
+            style={
+              seam.vertical
+                ? { ...screen({ x: seam.seam, y: seam.y - 254 }), height: 288 * cam.k }
+                : {
+                    ...screen({ x: seam.x, y: seam.seam }),
+                    height: 3,
+                    width: (shown.shelves.find((s) => s.id === gesture.current?.item?.id)?.w ?? 456) * cam.k
+                  }
+            }
+          />
+        )}
+        {preview?.marker && <i className="fc-insertion" style={{ ...screen(preview.marker), height: 180 * cam.k }} />}
+        {preview?.ghost && (
+          <span className="fc-ghost" style={screen(preview.ghost)}>
+            {preview.marker ? 'Place here' : 'Unshelve'}
+          </span>
+        )}
+      </div>
+      <div className="fc-slots">
+        {pinAt && <i className="pin" style={screen(pinAt)} />}
+        {slots.map((p) => (
+          <button
+            key={p.x + ',' + p.y}
+            className="slot"
+            style={screen({ x: p.x + 228, y: p.y - 105 })}
+            onClick={() => place(p, true)}
+          >
+            + {p.side}
+          </button>
+        ))}
+      </div>
+      {!editing && !panel && (
+        <div className="fc-jumps">
+          {room.shelves.map((s) => (
+            <button key={s.id} className="glass" onClick={() => focus(s)}>
+              {s.name || 'Untitled'}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="fc-zoom bar glass">
+        <button className="btn solo" aria-label="Zoom out" onClick={() => zoom(0.8)}>
+          <Minus />
+        </button>
+        <button className="fc-level" onClick={() => zoom(1 / cam.k)}>
+          {Math.round(cam.k * 100)}%
+        </button>
+        <button className="btn solo" aria-label="Zoom in" onClick={() => zoom(1.25)}>
+          <Plus />
+        </button>
+      </div>
+      <div className="fc-map glass" aria-label="Library minimap">
+        <svg
+          viewBox="0 0 150 76"
+          onPointerDown={(e) => {
+            e.currentTarget.setPointerCapture(e.pointerId);
+            navigate(e);
+          }}
+          onPointerMove={(e) => {
+            if (e.buttons) navigate(e);
+          }}
+        >
+          {shown.shelves.map((s) => (
+            <rect
+              key={s.id}
+              x={mx(s.x)}
+              y={my(s.y - 254)}
+              width={s.w * scale}
+              height={268 * scale}
+              fill={s.wood}
+              stroke="#dab684"
+              strokeWidth=".7"
+            />
+          ))}
+          {shown.shelves
+            .filter((s) => rows.get(s.id)?.some((p) => p.book_ref === active))
+            .map((s) => (
+              <circle key={s.id} className="beacon" cx={mx(s.x + s.w / 2)} cy={my(s.y - 105)} r="3" />
+            ))}
+          <rect
+            className="window"
+            x={mx(-cam.x / cam.k)}
+            y={my(-cam.y / cam.k)}
+            width={(size.w * scale) / cam.k}
+            height={(size.h * scale) / cam.k}
+          />
+        </svg>
+      </div>
+    </>
+  );
+}

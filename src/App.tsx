@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Barcode,
@@ -62,7 +62,6 @@ import { DigView } from './views/DigView';
 import { DirectoriesView } from './views/DirectoriesView';
 import { JournalView } from './views/JournalView';
 import { LedgerView } from './views/LedgerView';
-import { LibraryView } from './views/LibraryView';
 import { TbrView } from './views/TbrView';
 
 type ParsedHash =
@@ -71,6 +70,8 @@ type ParsedHash =
   | { kind: 'join'; code: string };
 
 type ClubIntent = { type: 'create' } | { type: 'join'; code?: string };
+
+const LibraryCreator = lazy(() => import('./views/LibraryCreator'));
 
 type ClubModalState =
   | null
@@ -451,6 +452,7 @@ export const App: React.FC = () => {
     bestReadingBook ||
     activeBook ||
     null;
+  const isLibraryCanvas = !activeClubId && view === 'library';
   const activeClub = activeClubId ? clubs.find((c) => c.id === activeClubId) ?? null : null;
   const editingBook = (editingId && books.find((b) => b.id === editingId)) || null;
   const previewBook = (previewId && books.find((b) => b.id === previewId)) || null;
@@ -1127,7 +1129,7 @@ export const App: React.FC = () => {
         )}
       </header>
 
-      <div className="grid grid-cols-1 md:grid-cols-[204px_minmax(0,1fr)] min-h-screen">
+      <div className={`grid grid-cols-1 md:grid-cols-[204px_minmax(0,1fr)] ${isLibraryCanvas ? '' : 'min-h-screen'}`}>
         {/* Tablet / Desktop Quiet Left Rail */}
         <aside className="hidden md:flex flex-col justify-between bg-[#12110f] border-r border-[#f4f1ea]/10 px-3.5 pt-5 pb-4 sticky top-0 self-start h-dvh overflow-y-auto">
           <div>
@@ -1336,7 +1338,7 @@ export const App: React.FC = () => {
         </aside>
 
         {/* Main Content Canvas — every view owns its own flush-left .folio-page container */}
-        <main className={`min-w-0 w-full ${rows.length > 0 ? 'pb-32 md:pb-24' : 'pb-20 md:pb-8'}`}>
+        <main className={`min-w-0 w-full ${isLibraryCanvas ? 'h-[calc(100dvh-116px-env(safe-area-inset-bottom,0px))] md:h-dvh overflow-hidden' : rows.length > 0 ? 'pb-32 md:pb-24' : 'pb-20 md:pb-8'}`}>
           {activeClubId ? (
             <ClubView
               key={activeClubId}
@@ -1382,47 +1384,52 @@ export const App: React.FC = () => {
               )}
 
               {view === 'library' && (
-                <LibraryView
-                  books={books}
-                  shelves={shelves}
-                  activeBook={activeBook}
-                  selectedShelfId={selectedShelfId}
-                  onSelectShelf={setSelectedShelfId}
-                  onSelectBook={(b) => setActiveBookId(b.id)}
-                  onOpenJournalWith={(b) => {
-                    setActiveBookId(b.id);
-                    goToView('journal');
-                  }}
-                  onSendKindle={handleSendKindle}
-                  onFindBook={handleFindBook}
-                  onMoveBookShelf={handleMoveBookShelf}
-                  onReorderBook={handleReorderBook}
-                  onPlaceBook={handlePlaceBook}
-                  onDeleteBook={handleDeleteBook}
-                  onEditBook={(b) => setEditingId(b.id)}
-                  onQuickUpdateBook={handleQuickUpdateBook}
-                  onPreviewBook={(b) => setPreviewId(b.id)}
-                  jobFor={jobFor}
-                  onSendMany={handleSendMany}
-                  onMoveMany={handleMoveMany}
-                  onRemoveMany={handleRemoveMany}
-                  onCreateShelf={handleCreateShelf}
-                  onImported={(shelf, added) => {
-                    setShelves(prev => prev.some(s => s.id === shelf.id) ? prev : [...prev, shelf]);
-                    commitBooks(prev => {
-                      const ids = new Set(prev.map(b => b.id));
-                      return [...prev, ...added.filter(b => !ids.has(b.id))];
-                    });
-                    setSelectedShelfId(shelf.id);
-                  }}
-                  onDeleteShelf={handleDeleteShelf}
-                  onOpenDig={() => goToView('dig')}
-                  onOpenAddUpload={() => openAddMode('upload')}
-                  onOpenAddCsv={() => openAddMode('csv')}
-                  onOpenDirectories={() => goToView('directories')}
-                  sendingId={activeSendingId}
-                  sendingIds={sendingIds}
-                />
+                <Suspense fallback={<p className="p-8">Opening library…</p>}>
+                  <LibraryCreator
+                    onUpdateMarginalia={handleUpdateMarginalia}
+                    kindleConfigured={kindleConfigured}
+                    onAdded={added => commitBooks(prev => [...prev, ...added.filter(b => !prev.some(t => t.id === b.id))])}
+                    books={books}
+                    shelves={shelves}
+                    activeBook={nowReadingBook}
+                    selectedShelfId={selectedShelfId}
+                    onSelectShelf={setSelectedShelfId}
+                    onSelectBook={(b) => setActiveBookId(b.id)}
+                    onOpenJournalWith={(b) => {
+                      setActiveBookId(b.id);
+                      goToView('journal');
+                    }}
+                    onSendKindle={handleSendKindle}
+                    onFindBook={handleFindBook}
+                    onMoveBookShelf={handleMoveBookShelf}
+                    onReorderBook={handleReorderBook}
+                    onPlaceBook={handlePlaceBook}
+                    onDeleteBook={handleDeleteBook}
+                    onEditBook={(b) => setEditingId(b.id)}
+                    onQuickUpdateBook={handleQuickUpdateBook}
+                    onPreviewBook={(b) => setPreviewId(b.id)}
+                    jobFor={jobFor}
+                    onSendMany={handleSendMany}
+                    onMoveMany={handleMoveMany}
+                    onRemoveMany={handleRemoveMany}
+                    onCreateShelf={handleCreateShelf}
+                    onImported={(shelf, added) => {
+                      setShelves(prev => prev.some(s => s.id === shelf.id) ? prev : [...prev, shelf]);
+                      commitBooks(prev => {
+                        const ids = new Set(prev.map(b => b.id));
+                        return [...prev, ...added.filter(b => !ids.has(b.id))];
+                      });
+                      setSelectedShelfId(shelf.id);
+                    }}
+                    onDeleteShelf={handleDeleteShelf}
+                    onOpenDig={() => goToView('dig')}
+                    onOpenAddUpload={() => openAddMode('upload')}
+                    onOpenAddCsv={() => openAddMode('csv')}
+                    onOpenDirectories={() => goToView('directories')}
+                    sendingId={activeSendingId}
+                    sendingIds={sendingIds}
+                  />
+                </Suspense>
               )}
 
               {view === 'ledger' && (

@@ -1,3 +1,4 @@
+import { roomRoutes } from './room.mjs';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -259,6 +260,8 @@ export async function buildApp(options = {}) {
   // A JSON content type on a request that has no body (older builds of the
   // front end sent that on every DELETE) is a request without a body, not an error.
   app.addHook('onRequest', async (req) => {
+    // A room replacement always expects JSON, even on a lengthless stream.
+    if (req.method === 'PUT' && req.routeOptions.url === '/api/room') return;
     if (!String(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) return;
     const length = req.headers['content-length'];
     if (req.headers['transfer-encoding'] === undefined && (length === undefined || length === '0')) {
@@ -341,6 +344,8 @@ export async function buildApp(options = {}) {
       kindleConfigured: isKindleConfigured(settings)
     };
   });
+
+  await app.register(roomRoutes);
 
   // ── Shelves ──
   app.get('/api/shelves', async () => {

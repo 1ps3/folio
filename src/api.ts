@@ -1,3 +1,4 @@
+import type { Room } from './lib/roomSchema';
 import type {
   AppSettings,
   Book,
@@ -113,6 +114,10 @@ interface ClubPollNomination {
 }
 
 export const api = {
+  getRoom: () => jsonFetch<{ room: Room | null }>('/api/room'),
+  saveRoom: (room: Room) => jsonFetch<{ ok: true }>('/api/room', { method: 'PUT', body: JSON.stringify(room) }),
+  deleteRoom: () => jsonFetch<{ ok: true }>('/api/room', { method: 'DELETE' }),
+
   getHealth: () => jsonFetch<HealthInfo>('/api/health'),
 
   getShelves: () => jsonFetch<Shelf[]>('/api/shelves'),
