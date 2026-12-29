@@ -21,6 +21,7 @@ test('the verifier checks the 12 bundled covers and contracts from any working d
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /12 covers/);
   assert.match(result.stdout, /folio\.shelf\.v1/);
+  assert.match(result.stdout, /folio\.room\.v2/);
 });
 
 function verifierSandbox(t) {
@@ -52,14 +53,18 @@ test('the verifier rejects same-size cover drift, truncation and invalid fixture
   verify(/invalid cover/);
 });
 
+const studyFile = 'room/example-study-alcove.folio-room.json';
+const blueprintFile = 'room/example-midnight-conservatory.folio-room.json';
 const shelfFile = 'shelf/example-shelf.folio-shelf.json';
 
-function shelfSandbox(t) {
+const shelfSandbox = t => fixtureSandbox(t, shelfFile);
+
+function fixtureSandbox(t, file) {
   const { dir, verify } = verifierSandbox(t);
   return (edit, error) => {
-    const shelf = fixture(shelfFile);
-    edit(shelf);
-    writeFileSync(join(dir, 'spec', shelfFile), JSON.stringify(shelf));
+    const value = fixture(file);
+    edit(value);
+    writeFileSync(join(dir, 'spec', file), JSON.stringify(value));
     verify(error);
   };
 }
@@ -105,18 +110,20 @@ test('shelves allow empty themes, inherited tints and inclusive limits in Unicod
   });
 });
 
-test('the verifier caps shelf files at 5 MiB of UTF-8 before parsing', t => {
-  const { dir, verify } = verifierSandbox(t);
-  const file = join(dir, 'spec', shelfFile);
-  const bytes = Buffer.alloc(5 * 1024 * 1024, ' ');
-  bytes.write(JSON.stringify({ ...fixture(shelfFile), name: '🌙' }));
-  writeFileSync(file, bytes);
-  verify();
-  writeFileSync(file, Buffer.concat([bytes, Buffer.from(' ')]));
-  verify(/exceeds 5242880 bytes/);
-  writeFileSync(file, Buffer.from([0xff]));
-  verify(/utf-8/i);
-});
+for (const name of [shelfFile, studyFile, blueprintFile]) {
+  test(`the verifier caps ${name} at 5 MiB of UTF-8 before parsing`, t => {
+    const { dir, verify } = verifierSandbox(t);
+    const file = join(dir, 'spec', name);
+    const bytes = Buffer.alloc(5 * 1024 * 1024, ' ');
+    bytes.write(JSON.stringify({ ...fixture(name), name: '🌙' }));
+    writeFileSync(file, bytes);
+    verify();
+    writeFileSync(file, Buffer.concat([bytes, Buffer.from(' ')]));
+    verify(/exceeds 5242880 bytes/);
+    writeFileSync(file, Buffer.from([0xff]));
+    verify(/utf-8/i);
+  });
+}
 
 test('the verifier rejects invalid shelf designs, engravings and sticker geometry', t => {
   const check = shelfSandbox(t);
@@ -167,6 +174,132 @@ test('the verifier rejects non-manifest paths and unsafe remote artwork without 
   ]) {
     check(s => { s.slots[0].cover_url = url; }, /cover_url: (unknown or unsafe cover|invalid length)/);
   }
+});
+
+test('Study Alcove joins a 2×2 cabinet and keeps its lit ledge and stack separate', () => {
+  const { mode, shelves, objects, books, book_overrides } = fixture(studyFile);
+  assert.equal(mode, 'full_room');
+  const cabinet = shelves.slice(0, 4);
+  assert.deepEqual(cabinet.map(s => [s.x, s.y]), [[0, 0], [456, 0], [0, 288], [456, 288]]);
+  assert(cabinet.every(s => s.joinable && s.w === 456 && s.material === 'smoked_walnut'));
+  const [ledge, stack] = shelves.slice(4);
+  assert.deepEqual([ledge.name, ledge.x, ledge.light], ['After Midnight', 1008, 'led']);
+  assert.deepEqual([stack.kind, stack.w, stack.joinable, stack.light], ['stack', 384, false, 'fairy']);
+  assert(objects.some(o => o.shelf_id === stack.id && o.type === 'candle'));
+
+  const paths = fixture('assets/covers.manifest.json').covers.map(c => '/covers/' + c.filename);
+  assert.deepEqual(books.map(b => b.cover_url).sort(), paths.sort());
+  assert(books.every(b => b.marginalia === ''));
+  assert.deepEqual(book_overrides.map(b => b.book_ref), books.map(b => b.book_ref));
+  assert.deepEqual(new Set(book_overrides.map(b => b.pose)), new Set(['face', 'spine', 'lean', 'stack']));
+  assert.deepEqual(new Set(book_overrides.map(b => b.binding_style)),
+    new Set(['raised_hub', 'pasted_label', 'modern_cloth', 'ornamental', 'chapbook']));
+});
+
+test('Midnight Conservatory pours an empty blueprint with Smart Shelves and a pinned canopy', () => {
+  const room = fixture(blueprintFile);
+  assert.equal(room.mode, 'blueprint');
+  assert.deepEqual(room.books, []);
+  assert.deepEqual(room.book_overrides, []);
+  assert.equal(room.wall.finish, 'deep_forest');
+  assert(room.shelves.every(s => s.joinable && s.finish === 'plaque' && s.bind.kind !== 'manual'));
+  const [cord] = room.strings;
+  assert.deepEqual(cord.a, { shelf_id: 'glasshouse', x: 0, y: -251 });
+  assert.deepEqual(cord.b, { shelf_id: 'garden', x: 456, y: -251 });
+  assert.deepEqual([cord.power, cord.sag], [84, 57]);
+  const types = new Set([...fixture(studyFile).objects, ...room.objects].map(o => o.type));
+  assert.equal(types.size, 26);
+});
+
+test('rooms accept inclusive Unicode and geometry limits, wall pins and unplaced overrides', t => {
+  const check = fixtureSandbox(t, studyFile);
+  check(r => {
+    r.name = '🌙'.repeat(80);
+    Object.assign(r.shelves[0], { name: '', x: -10000, y: 10000, w: 288, light_power: 0 });
+    Object.assign(r.shelves[1], { x: 456.125, w: 624, light_power: 100 });
+    Object.assign(r.objects[0], { id: r.shelves[0].id, shelf_id: null, angle: -180, scale: 0.4 });
+    Object.assign(r.objects[1], { text: '📖'.repeat(250), by: 'a'.repeat(55), angle: 180, scale: 1.75 });
+    Object.assign(r.book_overrides[0], { shelf_id: null, binding_style: null, order: 2000 });
+    r.books[0].cover_url = 'https://covers.openlibrary.org:443/b/id/1-L.jpg';
+    r.books[1].cover_url = '';
+    delete r.books[1].marginalia;
+  });
+  fixtureSandbox(t, blueprintFile)(r => {
+    r.strings[0].a.shelf_id = null;
+    r.strings[0].sag = 220;
+  });
+});
+
+test('rooms reject unknown types, private fields, missing fields and out-of-range values', t => {
+  const check = fixtureSandbox(t, studyFile);
+  check(r => { r.objects[0].type = 'extraPlate'; }, /objects\[0\]\.type: unknown/);
+  check(r => { r.objects[0].text = '🌙'.repeat(251); }, /text: invalid length/);
+  check(r => { r.objects[0].by = 'a'.repeat(56); }, /by: invalid length/);
+  check(r => { r.objects[0].scale = 1.76; }, /scale: expected/);
+  check(r => { r.shelves[0].w = 287; }, /w: expected/);
+  check(r => { r.shelves[0].light_power = 33.5; }, /light_power: expected integer/);
+  check(r => { r.shelves[0].bind.kind = 'all'; }, /kind: unknown/);
+  check(r => { r.wall.tint = '#abc'; }, /tint: invalid format/);
+  check(r => { r.tier_pitch = 287; }, /tier_pitch: expected 288/);
+  check(r => { r.books[0].file_path = '/private'; }, /file_path: unexpected/);
+  check(r => { r.book_overrides[0].book_ref = ' '; }, /book_ref: invalid format/);
+  check(r => { delete r.book_overrides[0].ribbon; }, /ribbon: missing/);
+  check(r => { r.book_overrides[0].pose = 'upright'; }, /pose: unknown/);
+  check(r => { r.objects = Array(201).fill(r.objects[0]); }, /objects: maximum 200/);
+  check(r => { r.book_overrides = Array(2001).fill(r.book_overrides[0]); }, /book_overrides: maximum 2000/);
+});
+
+test('rooms reject duplicate IDs within each array and dangling object, pin and override references', t => {
+  const check = fixtureSandbox(t, studyFile);
+  check(r => { r.shelves[1].id = r.shelves[0].id; }, /duplicate .*shelf ID/);
+  check(r => { r.objects[1].id = r.objects[0].id; }, /duplicate .*object ID/);
+  check(r => { r.objects[0].shelf_id = 'missing'; }, /objects\[0\]: unknown shelf_id/);
+  check(r => { r.book_overrides[0].shelf_id = 'missing'; }, /book_overrides\[0\]: unknown shelf_id/);
+  const blueprint = fixtureSandbox(t, blueprintFile);
+  blueprint(r => { r.strings.push({ ...r.strings[0], sag: 55 }); }, /duplicate .*string ID/);
+  blueprint(r => { r.strings[0].a.shelf_id = 'missing'; }, /strings\[0\]\.a: unknown shelf_id/);
+  blueprint(r => { r.strings[0].b.shelf_id = 'missing'; }, /strings\[0\]\.b: unknown shelf_id/);
+  blueprint(r => { r.strings[0].sag = 4; }, /sag: expected/);
+});
+
+test('blueprints require an explicit empty books array even for a valid snapshot', t => {
+  const check = fixtureSandbox(t, blueprintFile);
+  check(r => { r.books.push(fixture(studyFile).books[0]); }, /blueprint books must be empty/);
+  check(r => { delete r.books; }, /books: missing/);
+});
+
+test('room snapshots use the portable shelf cover restrictions', t => {
+  const check = fixtureSandbox(t, studyFile);
+  for (const url of [
+    'javascript:alert(1)', 'http://127.0.0.1/a.jpg', 'https://127.0.0.1/a.jpg', 'https://[::1]/a.jpg',
+    'https://user:pass@example.org/a.jpg', 'https://private.local/a.jpg', 'https://host.internal/a.jpg',
+    'https://example.org/%2e%2e/a.jpg', 'https://example.org/a.jpg?api_key=private', '/covers/other.jpg'
+  ]) {
+    check(r => { r.books[0].cover_url = url; }, /books\[0\]\.cover_url: unknown or unsafe cover/);
+  }
+});
+
+test('room schema, example coverage, sync responses and parity checks cannot silently drift', t => {
+  const schema = fixtureSandbox(t, 'room/folio-room-v2.schema.json');
+  schema(s => { delete s.if; }, /Blueprint condition drift/);
+  schema(s => { s.then.properties.books.maxItems = 1; }, /Blueprint books limit drift/);
+  schema(s => { s.$defs.object.properties.type.enum.pop(); }, /Room object types drift/);
+  schema(s => { s.$defs.book.properties.cover_url.anyOf[1].pattern = '.*'; }, /Room snapshot cover_url drift/);
+  schema(s => { s.$defs.pin.additionalProperties = true; }, /closed room schema/);
+  fixtureSandbox(t, blueprintFile)(r => {
+    r.objects = r.objects.filter(o => o.type !== 'moth');
+  }, /cover all 26 object types/);
+
+  const api = fixtureSandbox(t, 'api/room-contract.json');
+  api(c => { c.max_payload_bytes++; }, /Room payload limit/);
+  api(c => { c.room.GET.responses[200].room = null; }, /GET must return the saved room/);
+  api(c => { c.room.PUT.body.presetId = 'custom'; }, /presetId: unexpected/);
+  api(c => { delete c.room.PUT.responses[400]; }, /Missing room 400/);
+  api(c => { delete c.room.PUT.responses[413]; }, /Missing room 413/);
+
+  const matrix = fixtureSandbox(t, 'PARITY_MATRIX.yaml');
+  matrix(m => { delete m.rules['library.creator'].ios; }, /library.creator: missing ios/);
+  matrix(m => { m.rules['room.sync'].hub = null; }, /Missing Hub room sync/);
 });
 
 test('reading actions respect availability first, then progress and finished status', () => {

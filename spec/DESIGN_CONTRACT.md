@@ -106,6 +106,170 @@ just the design to the chosen shelf, preserving its name, room and books. `new_s
 shelf and ordered copies with fresh IDs. Never move or replace existing books. Cancellation or failure leaves
 the library unchanged.
 
+### Unified Wall + Canvas Library Creator (`folio.room.v2`)
+
+Library is a full-viewport room. Journal remains the Reading Desk. A bookcase and a free canvas
+share one coordinate system, selection and undo history. Use the [v2 schema](room/folio-room-v2.schema.json)
+for a whole room. Keep [portable shelves](#portable-shelves) available for single-shelf exchange.
+
+#### Reading Mode and Edit Room Mode
+
+Open in **Reading Mode (locked)**. Pan, zoom, fit the room, jump to Now Reading or open a book's
+3D Inspector. A drag on the wall moves the camera. Books, furniture, lights and decor stay put.
+Use the shared Find, Continue and Read rules even when a snapshot has a cover.
+
+**Edit Room Mode (unlocked)** adds selection, handles, alignment guides, magnetic seams, undo and redo.
+Offer Build, Lights, Engrave & Finish, and Props & Stickers. Preview a drop before committing it.
+Allow a floating ledge, two-tier bay or horizontal stack pedestal anywhere there is space.
+Locking clears the selection and placement tools. Camera, gesture and history state stay local.
+
+| Preset | Starting layout |
+| --- | --- |
+| `study_alcove` · [Study Alcove Hybrid](room/example-study-alcove.folio-room.json) | 2×2 smoked walnut cabinet, After Midnight LED ledge and separate 384-unit Bedside Stack with fairy lights and a brass candlestick |
+| `grand_wall` · Grand Bookcase Wall | Three joined bays, two tiers, six spotlit shelves |
+| `collectors_canvas` · Collector's Canvas | Staggered ledges and a stack against Warm Obsidian |
+| `blank_studio` · Blank Studio | One free First editions ledge, ready to furnish or remove |
+| `custom` · [Midnight Conservatory](room/example-midnight-conservatory.folio-room.json) | Community blueprint with six emerald and brass shelves, plaque lettering and a pinned cord |
+
+Treat `preset_id` as provenance. Restore the saved arrays exactly, including an empty room.
+
+#### Coordinates and Auto-Cabinet Joinery
+
+Use world units before camera scaling, positive right and down. `grid_unit = 24`, `tier_pitch = 288`,
+`bay_width = 456`. A shelf's `(x, y)` marks the left edge of its ledge at the top of the fascia.
+Its bay spans `[x, x+w]` and `[y−254, y+34]`. Grid snap rounds to the nearest 24. Preserve fractional
+coordinates when snap is off. For a magnetic drop, preview the nearest unoccupied connector within
+`clamp(40 / zoom, 29, 67)` units and commit its exact coordinates.
+
+Derive cabinets after every edit or load. Use a strict quarter-unit tolerance on each comparison.
+
+```text
+close(u, v) = abs(u - v) < 0.25
+beside(a, b) = close(a.y, b.y) and (close(a.x + a.w, b.x) or close(b.x + b.w, a.x))
+stacked(a, b) = close(a.x, b.x) and close(a.w, b.w) and close(abs(a.y - b.y), 288)
+connects(a, b) = a.id != b.id and a.joinable and b.joinable and (beside(a, b) or stacked(a, b))
+```
+
+- Build connected components of this undirected graph. Singletons float. Stack pedestals start
+  with `joinable: false`. Detach disables joining. Moving a bay clear of its neighbours breaks its seams.
+- For each joined tier draw a recessed paneled back from `y−254` to `y`. Emit fluted pilasters
+  at both x edges from `y−254` to `y+34`. Draw one shared post on a common edge.
+- Emit a crown cornice at `y−254` only without a matching shelf one pitch above, and a baseboard
+  at `y+34` only without one below. Match x and width with `close`. Keep stepped tops and bottoms.
+- For each trim kind sort segments by fixed axis then start. Merge when axes are close and the
+  next start is at most 0.25 past the previous end. Keep the first wood colour. Posts are 38 wide
+  with 3 units of overrun at each end. Horizontal trim extends 24 past each end. The crown runs
+  from its axis −59 to +1, the base from −1 to +39. Study Alcove yields three continuous posts,
+  one crown and one baseboard.
+- Resize widths on the grid within 288–624. Resize the entire aligned column from the chosen edge,
+  translate adjoining bays on that side and scale attached object and pin x offsets by `new_w / old_w`.
+
+#### Surfaces and light
+
+| Control | Choices and starting colours |
+| --- | --- |
+| Wall | Espresso Plaster `#2b211e`, Smoked Walnut Paneling `#38261e`, Deep Forest Library `#132d26`, Warm Obsidian `#19171a`, Chalk Linen `#bfab93` |
+| Material | Smoked Walnut `#493427`, Natural Oak `#aa784f`, Espresso Lacquer `#2f2424`, Brushed Brass `#a8824b`, Chalk Stone `#c4b8a3`, Custom Color `#744432` |
+| Fascia | Gold Foil (`foil`), Blind Carved (`carved`), Brass Plaque (`plaque`), Rosewood Ink (`ink`). An empty name hides the engraving. |
+| Per-shelf light | Off (`off`), Under-LED Strip (`led`), Overhead Brass Spots (`spot`, at 18%, 50%, 82%), Draped Fairy Lights (`fairy`), Candle Glow (`candle`) |
+
+Save wall `tint`, shelf `wood`, `light_color` and integer `light_power` (0–100%) independently.
+Start at warm amber `#ffcd88` and 82%. Keep colour and power when switched off.
+A shelf's fairy lights follow its width. User-pinned cords live separately in `strings`.
+Each endpoint has its own anchor. From the left pin to the right, interpolate x and y linearly
+for `t` in 0–1 and add `sag × (cosh(1.1) − cosh(2.2t − 1.1)) / (cosh(1.1) − 1)` to y.
+The midpoint drops by exactly `sag`. Space `clamp(round(distance / 29), 4, 95)` bulbs evenly in t,
+centred in their intervals. Use the cord's own colour and power.
+
+#### Smart Shelves + Manual Override
+
+Use a stable, portable `book_ref` per copy. Keep catalogue membership separate from visual placement.
+Run the same flow on import, catalogue changes and rebinding.
+
+1. Reserve explicit `book_overrides` first. Preserve shelf, zero-based order, pose, binding style and
+   ribbon across every flow. A null shelf pins a copy to **Unshelved**. Break order ties by override
+   array order. A manual move writes an override. Releasing it returns that book to auto-flow.
+2. Process remaining books in stable library order. Prefer a matching `currently_reading` shelf for
+   Now Reading. Then match `shelf_id`, `room_name` or `tag` against the book's catalogue metadata
+   using exact `bind.value`. The source shelf ID in a binding belongs to the catalogue.
+   `unassigned` accepts books without a catalogue shelf. `manual` takes only deliberate placements.
+   Use an empty value for bindings without a parameter.
+3. Among equally eligible shelves choose the lowest placed count divided by width, then the earliest
+   in `shelves`. Fill free slots in order, skipping reserved positions. Default to `spine` on a shelf
+   and `stack` on a pedestal. Send unmatched books to the Unshelved tray. Never drop or duplicate a book.
+4. Removing a shelf sends its books to the tray. Convert its object and pin offsets to world coordinates
+   and clear their references. Undo restores the shelf and its attachments together.
+
+**Blueprint check.** Pour [the demo library](fixtures/demo-library.json) in listed order into Midnight
+Conservatory. Set Monte Cristo as Now Reading. Give Gatsby and Mrs. Dalloway the tag `Classics Archive`,
+Dracula the tag `Gothic Corner` and Moby Dick the room `Study`. Give those five a catalogue shelf
+and leave the other three unassigned. Expect Monte Cristo in Midnight Conservatory, Gatsby in Glasshouse,
+Mrs. Dalloway in Botanical Studies, Dracula in Moon Garden, Moby Dick in The Atlas and the last three
+in Starlight. Move Dracula to Glasshouse, set a ribbon and repeat. The override survives.
+
+#### Book Craftsmanship Contract
+
+Pack around fixed props and quote cards, with 27 units of side clearance in a cabinet and 17 on
+a floating ledge. Seat books at `y−7`. Fit the row with one uniform scale. Preserve artwork, letterforms,
+tooling and shadows across poses and zoom levels.
+
+| Pose | Construction |
+| --- | --- |
+| Upright (`spine`) | Keep the true height and thickness. Shape a round back with folded caps. Measure the actual font after loading and reduce type size to fit. Never stretch either axis independently. |
+| Face-out (`face`) | Reserve 0.662 × height for the volume. Match the jacket, 6-unit fore-edge and 1.5-unit rear board at shared vertices. Inset the leaves 2 at head and tail. Keep the full cover visible. |
+| Leaning (`lean`) | Pivot 9° about the supporting bottom corner, flush to the ledge. Lean toward the taller adjacent upright or face-out book, left on a tie. Make contact at the lower of its top and the tilted inner corner. Parallel spines advance by thickness / cos(9°). Supply a brass bookend on the right for a solo lean. |
+| Flat (`stack`) | Stack in bottom-to-top order while combined thickness stays below 211 units. Use one vertex-locked 16×10 oblique projection, offset (+16, −10) from the spine to the back. Overhang the recessed ivory pages with 2.8-unit boards, inset leaves 1.5 and show woven silk headbands. Cast each shadow onto the volume below. |
+
+Use raised bands (`raised_hub`), a paper ticket (`pasted_label`), spare rules (`modern_cloth`),
+decorative tooling (`ornamental`) or a slim poetry binding (`chapbook`). A null style inherits the
+edition, with chapbook treatment for spines up to 34 units thick.
+
+The **3D Inspector** uses the same jacket, spine, ribbon and binding on a rotatable hardcover.
+Model both boards, recessed hinge, lining and page block. Pull from the actual pose and return to
+the same slot. Offer a Turn book action alongside drag, restore focus and skip motion when requested.
+
+#### All 26 Canonical Props, Stickers & Editable Badges
+
+| Palette | Wire names and artwork |
+| --- | --- |
+| Shelf props · 11 | `candle` brass candlestick, `pillar` pillar candle, `lamp` ribbed desk lamp, `coffee` ceramic cup, `ivy` fern vase, `cat` seated black cat, `sphere` armillary sphere, `clock` mantel clock, `end` brass bookend, `box` keepsake chest, `print` framed art |
+| Wall stickers & ephemera · 15 | `badge` custom text, `extra_plate` engraved brass plaque, `note` quote card, `due` due slip, `crest` bookmark, `sprig` pressed leaf, `wax` red seal, `folio_seal` Folio “f” seal, `moon` gold crescent, `moth` luna moth, `poppy` crimson flower, `star` brass star, `celestial` compass star, `cat_sticker` black cat, `cup_sticker` coffee cup |
+
+A non-null `shelf_id` makes x and y offsets from that shelf. Null uses wall coordinates.
+Rotate clockwise in degrees and scale uniformly around a prop's bottom centre or a sticker's centre.
+Seat props 6 units above the anchor. Snap stickers to fascia centre at local y = 17 and plaques to
+an exposed crown at −284. Edit badge and plaque text, quote text and attribution. Offer parchment
+and espresso badge variants. Use null for no variant.
+
+#### Portable rooms and server sync
+
+- **Full Room** includes sanitised book snapshots. **Blank Blueprint** requires `books: []`.
+  Community exports also clear `book_overrides` to avoid sharing personal references. Preview
+  the incoming layout and matches, then pour the recipient's library on confirmation. Cancel or
+  fail without changing the library. Keep missing artwork empty and marginalia off by default.
+- Enforce 5 MiB (5,242,880 UTF-8 bytes) before parsing. Validate the closed schema, Unicode code
+  point limits, unique IDs within each of `shelves`, `objects` and `strings`, and all non-null shelf
+  references including both pins and overrides. Reject unknown fields and invalid values without coercion.
+- Prevent XSS by rendering every imported string as plain text, including labels, previews and
+  attributions. Use text nodes or native text controls. Never evaluate imported markup, CSS or script.
+  Apply the [portable shelf privacy and SSRF rules](#portable-shelves) to every snapshot. Never fetch
+  artwork during validation or sync. Exclude secrets, file paths, account data and book files.
+- Follow [room-contract.json](api/room-contract.json) in snake_case. `PUT /api/room` atomically
+  replaces the authenticated library's room with the raw document. `GET /api/room` returns it under
+  `room`, or null there when absent. `DELETE /api/room` clears only the layout. Both writes are
+  idempotent. Expect 200 on success. Invalid input returns 400 and oversized input 413, preserving
+  the previous room and catalogue.
+
+#### Same Brand, Native Soul
+
+- **Web** uses a floating glass dock, side inspector and keyboard access. E toggles editing,
+  Space-drag pans, +/− zoom, 0 fits and F finds Now Reading. Escape cancels placement.
+  Offer keyboard placement and undo/redo. Keep shortcuts out of text inputs.
+- **Apple** uses Liquid Glass where available, native inspectors and snap haptics where supported.
+  Give iPhone Tap-to-Place slots above, below, left, right or free, plus a half-sheet for editing.
+- **Android** uses Material 3 controls and haptic snap feedback. Split canvas and rail across a
+  foldable's panes, clear of the hinge. On narrow phones offer Tap-to-Place and a bottom sheet.
+
 ### Clubs and wire API
 
 [clubs-poll-contract.json](api/clubs-poll-contract.json) defines the canonical REST bodies and SSE events.

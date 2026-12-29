@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
+const maxFileBytes = 5 * 1024 * 1024;
 const text = value => typeof value === 'string' && value.trim().length > 0;
 
 function load(file, maxBytes) {
@@ -40,9 +41,9 @@ function checkCovers() {
   return ids;
 }
 
-// Interpret only the field constraints used by the shelf schema. Keep the standalone
+// Interpret only the field constraints used by the portable schemas. Keep the standalone
 // verifier offline and use the schema itself as the source of bounds and enums.
-function checkShelfField(value, rule, defs, path) {
+function checkField(value, rule, defs, path) {
   if (rule.$ref) rule = defs[rule.$ref.slice('#/$defs/'.length)];
   const type = value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
   const types = [rule.type].flat();
@@ -56,45 +57,139 @@ function checkShelfField(value, rule, defs, path) {
     for (const key of rule.required) assert(Object.hasOwn(value, key), `${path}.${key}: missing field`);
     for (const [key, field] of Object.entries(value)) {
       assert(Object.hasOwn(rule.properties, key), `${path}.${key}: unexpected field`);
-      checkShelfField(field, rule.properties[key], defs, `${path}.${key}`);
+      checkField(field, rule.properties[key], defs, `${path}.${key}`);
     }
   } else if (type === 'array') {
     assert(value.length <= rule.maxItems, `${path}: maximum ${rule.maxItems} items`);
-    value.forEach((item, i) => checkShelfField(item, rule.items, defs, `${path}[${i}]`));
+    value.forEach((item, i) => checkField(item, rule.items, defs, `${path}[${i}]`));
   } else if (type === 'number') {
-    assert(Number.isFinite(value) && value >= rule.minimum && value <= rule.maximum,
-      `${path}: expected ${rule.minimum}..${rule.maximum}`);
+    const { minimum = -Infinity, maximum = Infinity } = rule;
+    assert(Number.isFinite(value) && value >= minimum && value <= maximum,
+      `${path}: expected ${minimum}..${maximum}`);
   } else if (type === 'string') {
     const length = [...value].length;
     assert(length >= (rule.minLength ?? 0) && length <= (rule.maxLength ?? Infinity), `${path}: invalid length`);
+    if (rule.anyOf) checkCoverUrl(value, rule.anyOf, path);
     if (rule.pattern) assert(new RegExp(rule.pattern, 'u').test(value), `${path}: invalid format`);
+  }
+}
+
+// Both portable schemas use anyOf only for cover_url. Screen references offline.
+function checkCoverUrl(value, [local, remote], path) {
+  if (local.enum.includes(value)) return;
+  const error = `${path}: unknown or unsafe cover`;
+  const url = URL.parse(value);
+  const https = new RegExp(remote.pattern, 'u');
+  assert(https.test(value) && url && url.protocol === 'https:' && !url.username && !url.password && !url.port, error);
+  assert(!/(^|\.)(localhost|local|internal|lan|home|home\.arpa|localdomain)$/i.test(url.hostname), error);
+  assert(!/(?:^|\/)(?:\.|%2e){1,2}(?:\/|[?#]|$)|%2f|%5c/i.test(value), error);
+  for (const key of url.searchParams.keys()) {
+    assert(!/(token|password|secret|signature|credential|api[_-]?key|^key$|^sig$|^auth$)/i.test(key), error);
   }
 }
 
 function checkShelf(covers) {
   const schema = load('shelf/folio-shelf-v1.schema.json');
-  const shelf = load('shelf/example-shelf.folio-shelf.json', 5 * 1024 * 1024);
+  const shelf = load('shelf/example-shelf.folio-shelf.json', maxFileBytes);
   assert.equal(schema.properties.schema.const, 'folio.shelf.v1');
-  checkShelfField(shelf, schema, schema.$defs, 'shelf');
+  checkField(shelf, schema, schema.$defs, 'shelf');
   if (shelf.design.stickers.length) uniqueIds(shelf.design.stickers, 'sticker');
 
-  // cover_url is the only anyOf. Keep its bundled alternatives in sync with the
-  // verified inventory, then screen remote references without resolving or fetching.
-  const [local, remote] = schema.$defs.slot.properties.cover_url.anyOf;
+  const slot = schema.$defs.slot.properties;
   const paths = [...covers].map(id => `/covers/${id}.jpg`);
-  assert.deepEqual(local.enum.toSorted(), ['', ...paths].sort(), 'Shelf cover manifest drift');
-  const https = new RegExp(remote.pattern, 'u');
-  for (const [i, { cover_url }] of shelf.slots.entries()) {
-    if (local.enum.includes(cover_url)) continue;
-    const error = `shelf.slots[${i}].cover_url: unknown or unsafe cover`;
-    const url = URL.parse(cover_url);
-    assert(https.test(cover_url) && url && url.protocol === 'https:' && !url.username && !url.password && !url.port, error);
-    assert(!/(^|\.)(localhost|local|internal|lan|home|home\.arpa|localdomain)$/i.test(url.hostname), error);
-    assert(!/(?:^|\/)(?:\.|%2e){1,2}(?:\/|[?#]|$)|%2f|%5c/i.test(cover_url), error);
-    for (const key of url.searchParams.keys()) {
-      assert(!/(token|password|secret|signature|credential|api[_-]?key|^key$|^sig$|^auth$)/i.test(key), error);
+  assert.deepEqual(slot.cover_url.anyOf[0].enum.toSorted(), ['', ...paths].sort(), 'Shelf cover manifest drift');
+  return slot;
+}
+
+const roomTypes = [
+  'candle', 'pillar', 'lamp', 'coffee', 'ivy', 'cat', 'sphere', 'clock', 'end', 'box', 'print',
+  'badge', 'extra_plate', 'note', 'due', 'crest', 'sprig', 'wax', 'folio_seal', 'moon', 'moth',
+  'poppy', 'star', 'celestial', 'cat_sticker', 'cup_sticker'
+];
+
+function checkRoomSchema(schema, slot) {
+  const { properties, $defs } = schema;
+  assert.equal(schema.$schema, 'https://json-schema.org/draft/2020-12/schema');
+  assert.deepEqual(properties.mode.enum, ['full_room', 'blueprint']);
+  for (const [key, value] of Object.entries({ schema: 'folio.room.v2', grid_unit: 24, tier_pitch: 288, bay_width: 456 })) {
+    assert.equal(properties[key].const, value, `Room ${key} drift`);
+  }
+  const caps = { shelves: 120, objects: 200, strings: 40, book_overrides: 2000, books: 2000 };
+  for (const [key, limit] of Object.entries(caps)) {
+    assert.equal(properties[key].maxItems, limit, `Room ${key} limit drift`);
+  }
+  for (const rule of [schema, properties.wall, $defs.shelf.properties.bind, ...Object.values($defs)]) {
+    if (rule.type !== 'object') continue;
+    assert.equal(rule.additionalProperties, false, 'Expected closed room schema');
+    const required = Object.keys(rule.properties).filter(key => rule !== $defs.book || key !== 'marginalia');
+    assert.deepEqual(rule.required.toSorted(), required.sort(), 'Room required fields drift');
+  }
+  assert.deepEqual($defs.object.properties.type.enum.toSorted(), roomTypes.toSorted(), 'Room object types drift');
+  for (const [key, field] of Object.entries(slot)) {
+    if (key !== 'lean_deg' && key !== 'display') {
+      assert.deepEqual($defs.book.properties[key], field, `Room snapshot ${key} drift`);
     }
   }
+  // The only conditional in these schemas. Check its shape before applying it in checkRoom.
+  assert.deepEqual(schema.if, { properties: { mode: { const: 'blueprint' } }, required: ['mode'] }, 'Blueprint condition drift');
+  assert.deepEqual(schema.then, { properties: { books: { type: 'array', maxItems: 0 } } }, 'Blueprint books limit drift');
+}
+
+function checkRoom(room, schema, path) {
+  checkField(room, schema, schema.$defs, path);
+  if (room.mode === schema.if.properties.mode.const) {
+    assert.equal(room.books.length, schema.then.properties.books.maxItems, `${path}: blueprint books must be empty`);
+  }
+  const shelves = room.shelves.length ? uniqueIds(room.shelves, `${path} shelf`) : new Set();
+  if (room.objects.length) uniqueIds(room.objects, `${path} object`);
+  if (room.strings.length) uniqueIds(room.strings, `${path} string`);
+  const checkRef = ({ shelf_id }, at) => {
+    assert(shelf_id === null || shelves.has(shelf_id), `${path}.${at}: unknown shelf_id`);
+  };
+  room.objects.forEach((o, i) => checkRef(o, `objects[${i}]`));
+  room.strings.forEach(({ a, b }, i) => {
+    checkRef(a, `strings[${i}].a`);
+    checkRef(b, `strings[${i}].b`);
+  });
+  room.book_overrides.forEach((b, i) => checkRef(b, `book_overrides[${i}]`));
+}
+
+function checkRoomApi(schema) {
+  const contract = load('api/room-contract.json');
+  assert.equal(contract.schema, schema.properties.schema.const);
+  assert.equal(contract.schema_path, 'room/folio-room-v2.schema.json');
+  assert.equal(contract.content_type, 'application/json');
+  assert.equal(contract.max_payload_bytes, maxFileBytes, 'Room payload limit drift');
+  assert(contract.validation.length && contract.validation.every(text), 'Missing room validation rules');
+  const { path, GET, PUT, DELETE } = contract.room;
+  assert.equal(path, '/api/room');
+  assert.equal(GET.body, null);
+  assert.equal(DELETE.body, null);
+  assert.equal(PUT.idempotent, true);
+  assert.equal(DELETE.idempotent, true);
+  checkRoom(PUT.body, schema, 'PUT /api/room');
+  assert.deepEqual(GET.responses, { 200: { room: PUT.body } }, 'GET must return the saved room');
+  assert.deepEqual(GET.when_absent, { 200: { room: null } });
+  assert.deepEqual(DELETE.responses, { 200: { ok: true } });
+  assert.deepEqual(PUT.responses[200], DELETE.responses[200]);
+  for (const status of [400, 413]) {
+    assert(text(PUT.responses[status]?.error), `Missing room ${status} error`);
+  }
+}
+
+function checkRooms(slot) {
+  const schema = load('room/folio-room-v2.schema.json');
+  checkRoomSchema(schema, slot);
+  const types = new Set();
+  for (const [mode, name] of [['full_room', 'study-alcove'], ['blueprint', 'midnight-conservatory']]) {
+    const file = `room/example-${name}.folio-room.json`;
+    const room = load(file, maxFileBytes);
+    checkRoom(room, schema, file);
+    assert.equal(room.mode, mode, `${file}: expected ${mode}`);
+    for (const object of room.objects) types.add(object.type);
+  }
+  assert.deepEqual(types, new Set(roomTypes), 'Room examples must cover all 26 object types');
+  checkRoomApi(schema);
 }
 
 function checkReading({ id, reading_status, reading_progress }) {
@@ -233,8 +328,10 @@ function checkMatrix() {
   const { version, platforms, rules } = load('PARITY_MATRIX.yaml');
   assert(Number.isInteger(version) && version > 0);
   assert.deepEqual(platforms, ['web', 'macos', 'ios', 'android', 'hub']);
+  assert.equal(rules['library.creator']?.hub, null, 'Library layout is client-side');
+  assert(text(rules['room.sync']?.hub), 'Missing Hub room sync check');
   for (const id of ['reading.primary-action', 'clubs.poll.unvote', 'page.header-rhythm', 'controls.dropdowns',
-    'sheets.actions', 'auth.provider-parity', 'books.3d-and-covers']) {
+    'sheets.actions', 'auth.provider-parity', 'books.3d-and-covers', 'library.creator', 'room.sync']) {
     assert(text(rules[id]?.check), `Missing check for ${id}`);
     for (const platform of platforms) {
       const cell = rules[id][platform];
@@ -245,11 +342,12 @@ function checkMatrix() {
 
 try {
   const covers = checkCovers();
-  checkShelf(covers);
+  const slot = checkShelf(covers);
+  checkRooms(slot);
   const count = checkFixtures(covers);
   checkClubs();
   checkMatrix();
-  console.log(`Verified ${covers.size} covers, folio.shelf.v1, demo library, ${count} reading scenarios, polls, SSE and parity matrix.`);
+  console.log(`Verified ${covers.size} covers, folio.shelf.v1, folio.room.v2, room sync, demo library, ${count} reading scenarios, polls, SSE and parity matrix.`);
 } catch (error) {
   console.error(`Spec verification failed: ${error.message}`);
   process.exitCode = 1;

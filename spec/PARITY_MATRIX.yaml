@@ -36,6 +36,22 @@
       "check": "Verify all 12 manifest hashes. Inspect Dracula face-on and spine-out with reduced motion.",
       "web": "CSS depth", "macos": "Native depth and shadow",
       "ios": "Native depth and shadow", "android": "Compose depth and shadow", "hub": null
+    },
+    "library.creator": {
+      "check": "Open room/example-study-alcove.folio-room.json locked. Inspect every pose, edit, detach one bay, undo and confirm three continuous pilasters. Pour the Midnight Conservatory blueprint twice with the same demo books and compare placements.",
+      "web": "Keyboard, glass dock, side inspector and visible snap guides",
+      "macos": "Liquid Glass, keyboard and native inspector",
+      "ios": "Haptics, iPhone Tap-to-Place slots and half-sheet",
+      "android": "Material 3, haptics, Tap-to-Place or split rail on foldables",
+      "hub": null
+    },
+    "room.sync": {
+      "check": "Replay api/room-contract.json with both room fixtures. After a good save, reject a dangling pin and an oversized body without changing GET. Clear twice and verify the catalogue survives.",
+      "web": "Round-trip snake_case and retain overrides",
+      "macos": "Round-trip the room file with private notes off",
+      "ios": "Preserve wall and shelf anchors through sync",
+      "android": "Preserve order, pins and nulls through sync",
+      "hub": "GET, PUT and DELETE /api/room with 200, 400 and 413 at the 5 MiB boundary"
     }
   }
 }
