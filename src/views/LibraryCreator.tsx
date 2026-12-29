@@ -14,14 +14,19 @@ import {
   Sparkle
 } from '@phosphor-icons/react';
 import { LibraryView } from './LibraryView';
-import { RoomCanvas, type CameraActions } from '../components/creator/RoomCanvas';
+import {
+  hasOpenOverlay,
+  isEditableTarget,
+  RoomCanvas,
+  type CameraActions
+} from '../components/creator/RoomCanvas';
 import { RoomPanels, tabs, type Panel } from '../components/creator/RoomPanels';
 import { RoomInspector, type Library } from '../components/creator/RoomInspector';
 import { RoomBlueprintModal } from '../components/creator/RoomBlueprintModal';
 import { textures } from '../components/creator/roomTextures';
 import { useRoom } from '../components/creator/useRoom';
 import { flowBooks, moveBook, removeShelf, type Placed } from '../lib/roomFlow';
-import { align, free, grid, snapShelf } from '../lib/roomJoinery';
+import { align, connects, free, grid } from '../lib/roomJoinery';
 import { newPiece, newShelf, preset } from '../lib/roomPresets';
 import {
   coord,
@@ -105,7 +110,10 @@ export default function LibraryCreator(library: Library) {
     if (s.kind === 'object') lastShelf.current = room.objects.find((o) => o.id === s.id)?.shelf_id ?? lastShelf.current;
     if (!editing) {
       if (s.kind === 'book') inspect(s.id);
-      if (s.kind === 'shelf') camera.current?.focus(room.shelves.find((t) => t.id === s.id)!);
+      if (s.kind === 'shelf') {
+        const target = moved ?? room.shelves.find((t) => t.id === s.id);
+        if (target) camera.current?.focus(target);
+      }
       return;
     }
     select(s);
@@ -134,21 +142,25 @@ export default function LibraryCreator(library: Library) {
   function remove() {
     if (!editing || !selected) return;
     const { kind, id } = selected;
-    clear();
-    commit((d) => {
-      if (kind === 'shelf') {
-        const s = d.shelves.find((t) => t.id === id);
-        if (s) removeShelf(d, rows, s);
-      }
-      if (kind === 'object') d.objects = d.objects.filter((t) => t.id !== id);
-      if (kind === 'string') d.strings = d.strings.filter((t) => t.id !== id);
-      if (kind === 'book' && placements.has(id)) moveBook(d, rows, placements.get(id)!, null);
-    });
+    if (
+      commit((d) => {
+        if (kind === 'shelf') {
+          const s = d.shelves.find((t) => t.id === id);
+          if (s) removeShelf(d, rows, s);
+        }
+        if (kind === 'object') d.objects = d.objects.filter((t) => t.id !== id);
+        if (kind === 'string') d.strings = d.strings.filter((t) => t.id !== id);
+        const placed = placements.get(id);
+        if (kind === 'book' && placed) moveBook(d, rows, placed, null);
+      })
+    ) {
+      clear();
+    }
   }
   function apply(value: Room | null) {
+    if (!commit(value)) return;
     clear();
     setShare(false);
-    commit(value);
     requestAnimationFrame(() => camera.current?.overview());
   }
   function spawn(type: Decor, at?: Point) {
@@ -164,13 +176,16 @@ export default function LibraryCreator(library: Library) {
         x,
         near && prop ? 0 : near && snap && Math.abs(y - 17) < 23 ? 17 : y
       );
-      commit((d) => {
-        d.objects.push(o);
-      });
-      choose({ kind: 'object', id: o.id });
+      if (
+        commit((d) => {
+          d.objects.push(o);
+        })
+      ) {
+        choose({ kind: 'object', id: o.id });
+      }
       return;
     }
-    const center = camera.current!.center();
+    const center = camera.current?.center() ?? { x: 0, y: 0 };
     const width = decor[type][1] ?? 140;
     let x = coord(center.x),
       y = coord(center.y);
@@ -186,13 +201,16 @@ export default function LibraryCreator(library: Library) {
       }
     }
     const o = newPiece(uid(), type, shelf?.id ?? null, x, y);
-    commit((d) => {
-      d.objects.push(o);
-    });
-    choose({ kind: 'object', id: o.id });
-    if (shelf) requestAnimationFrame(() => camera.current?.focus(shelf));
+    if (
+      commit((d) => {
+        d.objects.push(o);
+      })
+    ) {
+      choose({ kind: 'object', id: o.id });
+      if (shelf) requestAnimationFrame(() => camera.current?.focus(shelf));
+    }
   }
-  function place(p: Point, exact = false) {
+  function place(p: Point, exact = false, width?: number) {
     if (!tool) return;
     const a = snap ? align(room, p, 1) : p;
     if (tool === 'pin') {
@@ -205,17 +223,20 @@ export default function LibraryCreator(library: Library) {
         return;
       }
       const id = uid();
-      commit((d) => {
-        d.strings.push({ id, a: pin, b: end, color: '#ffcd88', power: 82, sag: 55 });
-      });
-      setTool(null);
-      setPin(null);
-      choose({ kind: 'string', id });
+      if (
+        commit((d) => {
+          d.strings.push({ id, a: pin, b: end, color: '#ffcd88', power: 82, sag: 55 });
+        })
+      ) {
+        setTool(null);
+        setPin(null);
+        choose({ kind: 'string', id });
+      }
       return;
     }
     const stack = tool === 'stack',
       count = tool === 'bay' ? 2 : 1,
-      w = stack ? 384 : 456;
+      w = stack ? 384 : (width ?? 456);
     const at = (v: number) => coord(snap ? grid(v) : v);
     const x = exact ? p.x : at(p.x - w / 2),
       y = exact ? p.y : at(p.y + 105);
@@ -224,14 +245,21 @@ export default function LibraryCreator(library: Library) {
       return;
     }
     const s = newShelf(uid(), stack ? 'Bedside Stack' : 'New ledge', x, y, stack);
+    s.w = w;
     s.joinable = !stack && (auto || count === 2);
-    commit((d) => {
-      d.shelves.push(s);
-      if (count === 2) d.shelves.push(newShelf(uid(), 'Lower tier', x, y + 288));
-    });
-    setTool(null);
-    choose({ kind: 'shelf', id: s.id });
-    requestAnimationFrame(() => camera.current?.focus(s));
+    if (
+      commit((d) => {
+        d.shelves.push(s);
+        if (count === 2) {
+          const lower = newShelf(uid(), 'Lower tier', x, y + 288);
+          lower.w = w;
+          d.shelves.push(lower);
+        }
+      })
+    ) {
+      setTool(null);
+      choose({ kind: 'shelf', id: s.id }, s);
+    }
   }
   function begin(kind: NonNullable<typeof tool>) {
     clear();
@@ -244,24 +272,20 @@ export default function LibraryCreator(library: Library) {
   }
   useEffect(() => {
     function key(e: KeyboardEvent) {
-      if (
-        !ready ||
-        catalogue ||
-        e.defaultPrevented ||
-        e.isComposing ||
-        e.altKey ||
-        (e.target instanceof Element &&
-          e.target.closest('input,textarea,[contenteditable]:not([contenteditable=false])')) ||
-        Array.from(document.querySelectorAll('[role="dialog"],[aria-modal="true"],[data-folio-select-listbox]')).some(
-          (el) => el.getClientRects().length > 0
-        )
-      )
-        return;
+      if (!ready || catalogue || e.defaultPrevented || e.isComposing || e.altKey || hasOpenOverlay()) return;
       const k = e.key.toLowerCase();
-      if (e.ctrlKey || e.metaKey) {
-        if (k === 'z' && editing) {
+      if (k === 'escape' && !e.ctrlKey && !e.metaKey) {
+        if (panel || tool || pin || selected || error) {
           e.preventDefault();
-          step(e.shiftKey);
+          clear();
+        }
+        return;
+      }
+      if (isEditableTarget(e.target)) return;
+      if (e.ctrlKey || e.metaKey) {
+        if (editing && (k === 'z' || (k === 'y' && e.ctrlKey && !e.metaKey && !e.shiftKey))) {
+          e.preventDefault();
+          step(k === 'y' ? true : e.shiftKey);
         }
         return;
       }
@@ -270,21 +294,44 @@ export default function LibraryCreator(library: Library) {
       else if (k === '0') camera.current?.overview();
       else if (k === '+' || k === '=') camera.current?.zoom(1.25);
       else if (k === '-') camera.current?.zoom(0.8);
-      else if (k === 'escape') clear();
       else if (editing && (k === 'delete' || k === 'backspace')) remove();
-      else if (editing && selected && k.startsWith('arrow')) {
+      else if (
+        editing &&
+        selected &&
+        (selected.kind === 'shelf' || selected.kind === 'object') &&
+        ['arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)
+      ) {
         const dx = (Number(k === 'arrowright') - Number(k === 'arrowleft')) * 24;
         const dy = (Number(k === 'arrowdown') - Number(k === 'arrowup')) * 24;
+        if (selected.kind === 'shelf') {
+          const currentShelf = room.shelves.find((t) => t.id === selected.id);
+          if (!currentShelf) return;
+          const nx = coord(currentShelf.x + dx);
+          const ny = coord(currentShelf.y + dy);
+          e.preventDefault();
+          if (nx === currentShelf.x && ny === currentShelf.y) return;
+          commit((d) => {
+            const s = d.shelves.find((t) => t.id === selected.id);
+            if (!s) return;
+            s.x = nx;
+            s.y = ny;
+            if (!auto && d.shelves.some((t) => connects(t, s))) s.joinable = false;
+          });
+          return;
+        }
+        const currentObj = room.objects.find((t) => t.id === selected.id);
+        if (!currentObj) return;
+        const nx = coord(currentObj.x + dx);
+        const ny = coord(currentObj.y + dy);
+        e.preventDefault();
+        if (nx === currentObj.x && ny === currentObj.y) return;
         commit((d) => {
-          const s = d.shelves.find((t) => t.id === selected.id);
           const o = d.objects.find((t) => t.id === selected.id);
-          if (selected.kind === 'shelf' && s)
-            Object.assign(s, snapShelf(d, s, { x: s.x + dx, y: s.y + dy }, 1, snap, auto).next);
-          if (selected.kind === 'object' && o) {
-            o.x = coord(o.x + dx);
-            o.y = coord(o.y + dy);
-          }
+          if (!o) return;
+          o.x = nx;
+          o.y = ny;
         });
+        return;
       } else return;
       e.preventDefault();
     }
@@ -301,7 +348,17 @@ export default function LibraryCreator(library: Library) {
         <LibraryView {...library} />
       </div>
     );
-  if (!ready) return <p className="fc-opening">{status}</p>;
+  if (!ready)
+    return (
+      <div className="fc-root fc-opening">
+        <p>{status.replace(/ · Retry$/, '')}</p>
+        {status !== 'Opening room…' && (
+          <button className="btn soft" onClick={retry}>
+            Retry
+          </button>
+        )}
+      </div>
+    );
   return (
     <div
       className={`fc-root fc-canvas ${editing ? 'editing' : ''} ${panel ? 'has-panel' : ''} ${tool ? 'pinning' : ''}`}

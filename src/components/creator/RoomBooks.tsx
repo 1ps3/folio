@@ -19,7 +19,11 @@ export function cloth(b: Edition, height = b.h) {
 
 function cover(b: Edition) {
   const { id, title, cover_url } = b.book;
-  return !isStandInJacket(id, title, cover_url) && /^\/(?:data\/)?covers\/[\w.-]+$/i.test(cover_url) ? cover_url : '';
+  return !isStandInJacket(id, title, cover_url) &&
+    /^\/(?:data\/)?covers\/[\w.-]+$/i.test(cover_url) &&
+    !cover_url.includes('..')
+    ? cover_url
+    : '';
 }
 
 export function Jacket({ b }: { b: Edition }) {

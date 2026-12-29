@@ -2571,8 +2571,15 @@
   padding-right: 22px;
 }
 .fc-opening {
-  font: italic 20px var(--font-serif);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
   padding: 25px;
+}
+.fc-opening p {
+  margin: 0;
+  font: italic 20px var(--font-serif);
 }
 .fc-catalogue {
   height: 100%;
@@ -2747,11 +2754,6 @@
     display: inline-flex;
     margin: 0 0 0 7px;
   }
-  .fc-root input:not([type='range'], [type='color']),
-  .fc-root textarea,
-  .fc-root .dialog textarea.code {
-    font-size: 16px;
-  }
   .fc-root .pane .btn {
     min-height: 40px;
   }
@@ -2760,6 +2762,13 @@
   }
   .fc-root .fc-instruction {
     bottom: 78px;
+  }
+}
+@media (max-width: 767px), (hover: none) and (pointer: coarse) {
+  .fc-root input:not([type='range'], [type='color']),
+  .fc-root textarea,
+  .fc-root .dialog textarea.code {
+    font-size: 16px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -2794,6 +2803,9 @@
   }
 }
 @media (min-width: 768px) and (max-width: 910px) {
+  .fc-root .fc-heading {
+    top: 72px;
+  }
   .fc-root .fc-tools {
     top: 73px;
   }

@@ -27,6 +27,14 @@ import {
 import { RoomScene } from './RoomScene';
 import { vars } from './RoomBooks';
 
+export const isEditableTarget = (target: EventTarget | null) =>
+  target instanceof Element && !!target.closest('input,textarea,[contenteditable]:not([contenteditable=false])');
+
+export const hasOpenOverlay = () =>
+  Array.from(
+    document.querySelectorAll('[role="dialog"],[aria-modal="true"],[data-folio-select-listbox],[role="menu"]')
+  ).some((el) => el.getClientRects().length > 0);
+
 export interface CameraActions {
   overview: () => void;
   focus: (s: RoomShelf) => void;
@@ -50,8 +58,8 @@ interface CanvasProps {
   tool: Tool;
   pin: Pin | null;
   choose: (s: Selection | null, moved?: RoomShelf) => void;
-  commit: (r: Room) => void;
-  place: (p: Point, exact?: boolean) => void;
+  commit: (r: Room) => boolean;
+  place: (p: Point, exact?: boolean, width?: number) => void;
   spawn: (type: Decor, at?: Point) => void;
 }
 interface Gesture {
@@ -122,9 +130,16 @@ export function RoomCanvas({
     animation = useRef(0),
     gesture = useRef<Gesture | null>(null);
   const space = useRef(false),
+    panning = useRef(false),
+    spacePanned = useRef(false),
     fingers = useRef(new Map<number, Point>());
   const [preview, setPreview] = useState<Preview | null>(null);
   const pending = useRef<Preview | null>(null);
+  const syncPanning = () => stage.current?.classList.toggle('panning', space.current || panning.current);
+  const blurControls = () => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active.closest('.fc-root')) active.blur();
+  };
   const box = useMemo(() => bounds(room), [room]);
   const screen = (p: Point) => ({ left: p.x * cam.k + cam.x, top: p.y * cam.k + cam.y });
   const world = (p: Point, c = camera.current) => ({ x: (p.x - c.x) / c.k, y: (p.y - c.y) / c.k });
@@ -181,9 +196,11 @@ export function RoomCanvas({
   }
   function cancel() {
     gesture.current = null;
+    panning.current = false;
     fingers.current.clear();
     pending.current = null;
     setPreview(null);
+    syncPanning();
   }
   useImperativeHandle(ref, () => ({ overview, focus, zoom, cancel, placement, center: () => world(middle()) }));
   useLayoutEffect(() => {
@@ -199,15 +216,44 @@ export function RoomCanvas({
     el.addEventListener('wheel', wheel, { passive: false });
     const key = (e: KeyboardEvent) => {
       if (e.code !== 'Space') return;
-      space.current =
-        e.type === 'keydown' &&
-        !(
-          e.target instanceof Element &&
-          e.target.closest('input,textarea,[contenteditable],[role="dialog"],[role="listbox"]')
-        );
+      const inStage =
+        e.target === document.body ||
+        e.target === document.documentElement ||
+        (e.target instanceof Element && !!e.target.closest('.fc-stage'));
+      if (e.type === 'keyup') {
+        const shouldPrevent = panning.current || spacePanned.current || (space.current && inStage);
+        space.current = false;
+        spacePanned.current = false;
+        syncPanning();
+        if (shouldPrevent) e.preventDefault();
+        return;
+      }
+      if (
+        e.defaultPrevented ||
+        e.isComposing ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        isEditableTarget(e.target) ||
+        hasOpenOverlay()
+      ) {
+        space.current = false;
+        syncPanning();
+        return;
+      }
+      space.current = true;
+      syncPanning();
+      if (panning.current || inStage || (e.repeat && e.target instanceof Element && !!e.target.closest('.fc-root'))) {
+        e.preventDefault();
+        if (e.repeat) {
+          spacePanned.current = true;
+          blurControls();
+        }
+      }
     };
     const blur = () => {
       space.current = false;
+      spacePanned.current = false;
       cancel();
     };
     window.addEventListener('keydown', key);
@@ -216,6 +262,7 @@ export function RoomCanvas({
     return () => {
       cancelAnimationFrame(animation.current);
       observer.disconnect();
+      el.classList.remove('panning');
       el.removeEventListener('wheel', wheel);
       window.removeEventListener('keydown', key);
       window.removeEventListener('keyup', key);
@@ -247,6 +294,12 @@ export function RoomCanvas({
       setPreview(null);
       return;
     }
+    if (space.current || e.button === 1) {
+      blurControls();
+      panning.current = true;
+      if (space.current) spacePanned.current = true;
+      syncPanning();
+    }
     const item = space.current || e.button === 1 || tool ? null : target(e.target);
     const edge = (e.target as HTMLElement).dataset.edge as Gesture['edge'];
     gesture.current = { from, camera: camera.current, item, edge };
@@ -255,7 +308,8 @@ export function RoomCanvas({
   function drag(item: Selection, g: Gesture, p: Point, dx: number, dy: number): Preview {
     const draft = structuredClone(room);
     if (item.kind === 'shelf') {
-      const s = draft.shelves.find((t) => t.id === item.id)!;
+      const s = draft.shelves.find((t) => t.id === item.id);
+      if (!s) return { room: draft };
       if (g.edge) {
         resizeShelf(draft, s, s.w + (g.edge === 'left' ? -dx : dx), g.edge);
         return { room: draft, guides: { x: g.edge === 'left' ? s.x : s.x + s.w, y: s.y } };
@@ -265,14 +319,22 @@ export function RoomCanvas({
       return { room: draft, guides, seam: seam ?? undefined };
     }
     if (item.kind === 'object') {
-      const o = draft.objects.find((t) => t.id === item.id)!;
+      const o = draft.objects.find((t) => t.id === item.id);
+      if (!o) return { room: draft };
       const source = position(draft, o);
       const q = { x: source.x + dx, y: source.y + dy };
       const a = snap ? align(draft, q, cam.k, undefined, o.id) : { ...q, guides: undefined };
       const prop = o.type in props;
-      const near = room.shelves.find(
-        (s) => q.x >= s.x - 20 && q.x <= s.x + s.w + 20 && Math.abs(q.y - s.y) < (prop ? 132 : 37)
-      );
+      const near = room.shelves
+        .filter((s) => q.x >= s.x - 20 && q.x <= s.x + s.w + 20 && Math.abs(q.y - s.y) < (prop ? 132 : 37))
+        .sort((u, v) => {
+          const du = Math.hypot(Math.max(u.x - q.x, 0, q.x - (u.x + u.w)), q.y - u.y);
+          const dv = Math.hypot(Math.max(v.x - q.x, 0, q.x - (v.x + v.w)), q.y - v.y);
+          return (
+            du - dv ||
+            Math.hypot(q.x - (u.x + u.w / 2), q.y - u.y) - Math.hypot(q.x - (v.x + v.w / 2), q.y - v.y)
+          );
+        })[0];
       const crown =
         snap &&
         o.type === 'extra_plate' &&
@@ -294,10 +356,19 @@ export function RoomCanvas({
       return { room: draft, guides: s ? position(draft, o) : a.guides };
     }
     if (item.kind === 'book') {
-      const s = room.shelves.find(
-        (t) => p.x >= t.x - 12 && p.x <= t.x + t.w + 12 && p.y >= t.y - 254 && p.y <= t.y + 46
-      );
-      const b = [...rows.values()].flat().find((t) => t.book_ref === item.id)!;
+      const s = room.shelves
+        .filter((t) => p.x >= t.x - 12 && p.x <= t.x + t.w + 12 && p.y >= t.y - 254 && p.y <= t.y + 46)
+        .sort((u, v) => {
+          const du = Math.hypot(Math.max(u.x - p.x, 0, p.x - (u.x + u.w)), Math.max(u.y - 254 - p.y, 0, p.y - u.y));
+          const dv = Math.hypot(Math.max(v.x - p.x, 0, p.x - (v.x + v.w)), Math.max(v.y - 254 - p.y, 0, p.y - v.y));
+          return (
+            du - dv ||
+            Math.hypot(p.x - (u.x + u.w / 2), p.y - (u.y - 105)) -
+              Math.hypot(p.x - (v.x + v.w / 2), p.y - (v.y - 105))
+          );
+        })[0];
+      const b = [...rows.values()].flat().find((t) => t.book_ref === item.id);
+      if (!b) return { room: draft };
       let before: string | undefined, marker: Point | undefined;
       if (s) {
         const tier = Array.from(stage.current!.querySelectorAll<HTMLElement>('.shelf')).find(
@@ -337,6 +408,12 @@ export function RoomCanvas({
     if (!g.moved && Math.hypot(dx, dy) < 5) return;
     g.moved = true;
     if (!editing || !g.item || g.item.kind === 'string') {
+      if (!panning.current) {
+        blurControls();
+        panning.current = true;
+        if (space.current) spacePanned.current = true;
+        syncPanning();
+      }
       paint({ ...g.camera, x: g.camera.x + dx, y: g.camera.y + dy });
       return;
     }
@@ -352,11 +429,12 @@ export function RoomCanvas({
     }
     if (pending.current) {
       const result = pending.current.room;
-      commit(result);
-      choose(
-        g.item,
-        result.shelves.find((s) => s.id === g.item?.id)
-      );
+      if (commit(result)) {
+        choose(
+          g.item,
+          result.shelves.find((s) => s.id === g.item?.id)
+        );
+      }
     } else if (!g.moved) {
       if (tool) place(world(local(e)));
       else choose(g.item);
@@ -372,15 +450,14 @@ export function RoomCanvas({
     else if (id && rows.get(null)?.some((p) => p.book_ref === id)) {
       const item = { kind: 'book' as const, id };
       const result = drag(item, { item, camera: camera.current, from: at }, at, 0, 0);
-      if (result.marker) {
-        commit(result.room);
-        choose(item);
-      }
+      if (result.marker && commit(result.room)) choose(item);
     }
   }
   const shown = preview?.room ?? room;
   const slots =
-    tool && tool !== 'pin' && tool !== 'stack' && auto ? connectors(room.shelves, 456, tool === 'bay' ? 2 : 1) : [];
+    tool && tool !== 'pin' && tool !== 'stack' && auto
+      ? connectors(room.shelves, 456, tool === 'bay' ? 2 : 1, undefined, true)
+      : [];
   const pinAt = pin && position(room, pin);
   const scale = Math.min(140 / box.w, 66 / box.h);
   const mx = (x: number) => 75 + (x - box.x - box.w / 2) * scale,
@@ -467,10 +544,10 @@ export function RoomCanvas({
         {pinAt && <i className="pin" style={screen(pinAt)} />}
         {slots.map((p) => (
           <button
-            key={p.x + ',' + p.y}
+            key={`${p.x},${p.y},${p.w}`}
             className="slot"
-            style={screen({ x: p.x + 228, y: p.y - 105 })}
-            onClick={() => place(p, true)}
+            style={screen({ x: p.x + p.w / 2, y: p.y - 105 })}
+            onClick={() => place(p, true, p.w)}
           >
             + {p.side}
           </button>

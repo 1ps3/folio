@@ -96,19 +96,20 @@ export function free(shelves: RoomShelf[], { x, y }: Point, w: number, rows = 1,
   );
 }
 
-export function connectors(shelves: RoomShelf[], w: number, rows = 1, except?: string) {
+export function connectors(shelves: RoomShelf[], w: number, rows = 1, except?: string, adaptVertical = false) {
   const seen = new Set<string>();
   return shelves.flatMap((s) => {
     if (!s.joinable || s.id === except) return [];
+    const vw = adaptVertical ? s.w : w;
     const options = [
-      { x: s.x - w, y: s.y, side: 'Left', vertical: true, seam: s.x },
-      { x: s.x + s.w, y: s.y, side: 'Right', vertical: true, seam: s.x + s.w },
-      { x: s.x, y: s.y - 288 * rows, side: 'Above', vertical: false, seam: s.y - 254 },
-      { x: s.x, y: s.y + 288, side: 'Below', vertical: false, seam: s.y + 34 }
+      { x: s.x - w, y: s.y, w, side: 'Left', vertical: true, seam: s.x },
+      { x: s.x + s.w, y: s.y, w, side: 'Right', vertical: true, seam: s.x + s.w },
+      { x: s.x, y: s.y - 288 * rows, w: vw, side: 'Above', vertical: false, seam: s.y - 254 },
+      { x: s.x, y: s.y + 288, w: vw, side: 'Below', vertical: false, seam: s.y + 34 }
     ];
     return options.filter((p) => {
-      const key = p.x + ',' + p.y;
-      if (seen.has(key) || (!p.vertical && !close(s.w, w)) || !free(shelves, p, w, rows, except)) return false;
+      const key = `${p.x},${p.y},${p.w}`;
+      if (seen.has(key) || (!p.vertical && !close(s.w, p.w)) || !free(shelves, p, p.w, rows, except)) return false;
       seen.add(key);
       return true;
     });
@@ -163,10 +164,25 @@ export function snapShelf(room: Room, s: RoomShelf, p: Point, zoom: number, snap
 
 // All editing operations below mutate a fresh draft, including its attachments.
 export function resizeShelf(room: Room, s: RoomShelf, width: number, edge: 'left' | 'right') {
-  const w = clamp(grid(width), 288, 624);
+  const targetW = clamp(grid(width), 288, 624);
   const origin = { ...s };
-  const delta = w - s.w;
+  const rawDelta = targetW - origin.w;
   const group = cabinetGroups(room.shelves).find((g) => g.includes(s)) ?? [s];
+  let minDelta = 288 - origin.w;
+  let maxDelta = 624 - origin.w;
+  for (const t of group) {
+    if (edge === 'left' && (sameColumn(t, origin) || t.x + t.w <= origin.x + 0.25)) {
+      minDelta = Math.max(minDelta, t.x - 10000);
+      maxDelta = Math.min(maxDelta, t.x + 10000);
+    } else if (edge === 'right' && !sameColumn(t, origin) && t.x >= origin.x + origin.w - 0.25) {
+      minDelta = Math.max(minDelta, -10000 - t.x);
+      maxDelta = Math.min(maxDelta, 10000 - t.x);
+    }
+  }
+  if (minDelta > maxDelta) return;
+  const delta = clamp(rawDelta, minDelta, maxDelta);
+  if (delta === 0) return;
+  const w = origin.w + delta;
   const pins = [...room.objects, ...room.strings.flatMap((c) => [c.a, c.b])];
   for (const t of group) {
     if (sameColumn(t, origin)) {

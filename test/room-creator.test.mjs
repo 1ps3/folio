@@ -8,7 +8,7 @@ import { buildSync } from 'esbuild';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { removeDir, useTempDataDir } from './helpers.mjs';
-import { ROOM_LIMIT, validateRoom } from '../src/lib/roomValidator.mjs';
+import { ROOM_LIMIT, safeCover, validateRoom } from '../src/lib/roomValidator.mjs';
 
 const dir = useTempDataDir();
 const { buildApp } = await import('../server/app.mjs');
@@ -224,12 +224,14 @@ const { outputFiles } = buildSync({
     contents:
       ['roomSchema', 'roomPresets', 'roomJoinery', 'roomFlow', 'roomExchange', 'roomPacking', 'shelfExport']
         .map((name) => "export * from './src/lib/" + name + "';")
-        .join('\n') + "\nexport * from './src/components/creator/RoomProps';",
+        .join('\n') +
+      "\nexport * from './src/components/creator/RoomProps';\nexport { offlineFallback } from './src/components/creator/useRoom';",
     resolveDir: fileURLToPath(new URL('../', import.meta.url))
   },
   bundle: true,
   write: false,
   external: ['react'],
+  define: { 'import.meta.env.PROD': 'false' },
   platform: 'node',
   format: 'cjs',
   jsx: 'automatic'
@@ -240,10 +242,12 @@ const {
   cabinetGroups,
   joinery,
   connects,
+  connectors,
   snapShelf,
   resizeShelf,
   removeShelf,
   flowBooks,
+  override,
   moveBook,
   packShelf,
   edition,
@@ -257,7 +261,8 @@ const {
   parsePortable,
   previewRoom,
   serializeShelf,
-  DEFAULT_DESIGN
+  DEFAULT_DESIGN,
+  offlineFallback
 } = mod.exports;
 
 describe('wall and canvas', () => {
@@ -436,5 +441,141 @@ describe('wall and canvas', () => {
     assert.equal(legacy.books.length, books.length);
     assert.equal(previewRoom(legacy, books).matched, books.length);
     assert.throws(() => parsePortable('é'.repeat(ROOM_LIMIT / 2 + 1)), /5 MiB/);
+  });
+  test('unsorted book_overrides preserve order & tie order, and order: 2000 ties never lock out edits', () => {
+    const room = preset('blank_studio');
+    room.shelves[0].bind = { kind: 'shelf_id', value: 's1' };
+    const books = ['a', 'b', 'c', 'd', 'e', 'f'].map((id) => ({ id, shelf_id: 's1', tags: '' }));
+    room.book_overrides = [
+      { book_ref: 'c', shelf_id: 'first', order: 0, pose: 'spine', binding_style: null, ribbon: false },
+      { book_ref: 'a', shelf_id: 'first', order: 2, pose: 'spine', binding_style: null, ribbon: false },
+      { book_ref: 'b', shelf_id: 'first', order: 0, pose: 'spine', binding_style: null, ribbon: false },
+      { book_ref: 'e', shelf_id: 'first', order: 2000, pose: 'spine', binding_style: null, ribbon: false },
+      { book_ref: 'f', shelf_id: 'first', order: 2000, pose: 'spine', binding_style: null, ribbon: false }
+    ];
+    const rows = flowBooks(room, books);
+    // Ascending order with array order preserved on ties (c before b at 0, e before f at 2000); auto-flow d takes 3.
+    assert.deepEqual(
+      rows.get('first').map((p) => p.book_ref),
+      ['c', 'b', 'a', 'd', 'e', 'f']
+    );
+    assert.ok(rows.get('first').every((p) => p.order >= 0 && p.order <= 2000));
+    // Subsequent edits on the tied order: 2000 book stay valid (never generate order: 2001).
+    const tiedSecond = rows.get('first').find((p) => p.book_ref === 'f');
+    override(room, tiedSecond, { ribbon: true });
+    assert.ok(validateRoom(room));
+    assert.equal(room.book_overrides.find((o) => o.book_ref === 'f').order, 2000);
+    // Moving / reordering normalizes dense 0..n-1 indices and remains valid.
+    moveBook(room, rows, tiedSecond, 'first', 'e');
+    assert.ok(validateRoom(room));
+    assert.deepEqual(
+      flowBooks(room, books)
+        .get('first')
+        .map((p) => p.book_ref),
+      ['c', 'b', 'a', 'd', 'f', 'e']
+    );
+    // Removing a shelf with order: 2000 ties keeps unshelved overrides valid.
+    const tiedRoom = preset('blank_studio');
+    tiedRoom.book_overrides = [
+      { book_ref: 'e', shelf_id: 'first', order: 2000, pose: 'spine', binding_style: null, ribbon: false },
+      { book_ref: 'f', shelf_id: 'first', order: 2000, pose: 'spine', binding_style: null, ribbon: false }
+    ];
+    removeShelf(tiedRoom, flowBooks(tiedRoom, books), tiedRoom.shelves[0]);
+    assert.ok(validateRoom(tiedRoom));
+  });
+  test('moving a book onto a Stack Pedestal switches its pose to stack', () => {
+    const room = structuredClone(study);
+    const stack = room.shelves.find((s) => s.kind === 'stack');
+    const shelf = room.shelves.find((s) => s.kind === 'shelf');
+    assert.ok(stack && shelf);
+    const books = [{ id: 'b1', shelf_id: null, shelf_room: '', tags: '' }];
+    room.book_overrides = [
+      { book_ref: 'b1', shelf_id: shelf.id, order: 0, pose: 'spine', binding_style: null, ribbon: false }
+    ];
+    const rows = flowBooks(room, books);
+    assert.equal(rows.get(shelf.id)[0].pose, 'spine');
+    moveBook(room, rows, rows.get(shelf.id)[0], stack.id);
+    assert.ok(validateRoom(room));
+    const after = flowBooks(room, books).get(stack.id);
+    assert.equal(after.length, 1);
+    assert.equal(after[0].book_ref, 'b1');
+    assert.equal(after[0].pose, 'stack');
+  });
+  test('resizeShelf clamps group-wide safe delta near ±10000 without overlapping neighbors and connectors adapt column width', () => {
+    // Near -10000 on left edge resize: neighbor bay hits -10000, resized column stops cleanly with zero overlap.
+    const leftRoom = preset('blank_studio');
+    leftRoom.shelves = [
+      { ...leftRoom.shelves[0], id: 'left', x: -9900, y: 0, w: 456, joinable: true },
+      { ...leftRoom.shelves[0], id: 'right', x: -9444, y: 0, w: 456, joinable: true }
+    ];
+    resizeShelf(leftRoom, leftRoom.shelves[1], 624, 'left');
+    assert.ok(validateRoom(leftRoom));
+    assert.equal(leftRoom.shelves[0].x, -10000);
+    assert.equal(leftRoom.shelves[0].x + leftRoom.shelves[0].w, leftRoom.shelves[1].x);
+    assert.equal(leftRoom.shelves[1].w, 556);
+    assert.equal(cabinetGroups(leftRoom.shelves)[0].length, 2);
+
+    // Near +10000 on right edge resize: neighbor bay hits +10000, resized column stops cleanly with zero overlap.
+    const rightRoom = preset('blank_studio');
+    rightRoom.shelves = [
+      { ...rightRoom.shelves[0], id: 'left', x: 9444, y: 0, w: 456, joinable: true },
+      { ...rightRoom.shelves[0], id: 'right', x: 9900, y: 0, w: 456, joinable: true }
+    ];
+    resizeShelf(rightRoom, rightRoom.shelves[0], 624, 'right');
+    assert.ok(validateRoom(rightRoom));
+    assert.equal(rightRoom.shelves[1].x, 10000);
+    assert.equal(rightRoom.shelves[0].x + rightRoom.shelves[0].w, rightRoom.shelves[1].x);
+    assert.equal(rightRoom.shelves[0].w, 556);
+    assert.equal(cabinetGroups(rightRoom.shelves)[0].length, 2);
+
+    // Tap-to-Place connectors for resized columns emit Above/Below matching the column width.
+    const wide = preset('blank_studio');
+    wide.shelves[0].w = 624;
+    const slots = connectors(wide.shelves, 456, 1, undefined, true);
+    const above = slots.find((s) => s.side === 'Above');
+    const below = slots.find((s) => s.side === 'Below');
+    assert.equal(above?.w, 624);
+    assert.equal(below?.w, 624);
+  });
+  test('safeCover allows benign query parameters like ?v=2 while blocking secrets, fragments and traversal', () => {
+    assert.ok(safeCover('https://cdn.example.org/cover.jpg?v=2'));
+    assert.ok(safeCover('https://cdn.example.org/cover.jpg?v=2&dpr=2&format=webp'));
+    assert.ok(safeCover('https://covers.openlibrary.org/b/id/123-L.jpg?default=false'));
+    for (const blocked of [
+      'https://cdn.example.org/cover.jpg?token=abc',
+      'https://cdn.example.org/cover.jpg?api_key=1',
+      'https://cdn.example.org/cover.jpg?api-key=1',
+      'https://cdn.example.org/cover.jpg?X-Amz-Signature=1',
+      'https://cdn.example.org/cover.jpg?X-Amz-Credential=abc',
+      'https://cdn.example.org/cover.jpg?X-Goog-Signature=1',
+      'https://cdn.example.org/cover.jpg?key=secret',
+      'https://cdn.example.org/cover.jpg?auth=1',
+      'https://cdn.example.org/cover.jpg?session=xyz',
+      'https://cdn.example.org/cover.jpg?password=pw',
+      'https://cdn.example.org/cover.jpg?%74oken=abc',
+      'https://cdn.example.org/cover.jpg?v=2#frag',
+      'https://cdn.example.org/cover.jpg?p=../secret',
+      'https://cdn.example.org/cover.jpg?p=%2e%2e/secret'
+    ]) {
+      assert.equal(safeCover(blocked), false, blocked);
+    }
+  });
+  test('offline initial load guard never synthesizes editable null state without a cached snapshot or pending write', () => {
+    const empty = offlineFallback({ value: null, pending: false });
+    assert.equal(empty.saved, undefined);
+    assert.equal(empty.latest, undefined);
+    assert.match(empty.status, /Retry/);
+
+    const cachedSnapshot = offlineFallback({ value: study, pending: false });
+    assert.equal(cachedSnapshot.saved, study);
+    assert.equal(cachedSnapshot.latest, undefined);
+
+    const pendingEdit = offlineFallback({ value: study, pending: true });
+    assert.equal(pendingEdit.saved, study);
+    assert.equal(pendingEdit.latest, study);
+
+    const pendingReset = offlineFallback({ value: null, pending: true });
+    assert.equal(pendingReset.saved, null);
+    assert.equal(pendingReset.latest, null);
   });
 });

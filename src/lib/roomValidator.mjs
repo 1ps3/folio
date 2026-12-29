@@ -20,6 +20,9 @@ export const jackets = new Set(
   ].map((name) => `/covers/${name}.jpg`)
 );
 
+const SECRET_QUERY_KEY =
+  /token|password|pwd|secret|sig|signature|credential|api[_-]?key|^key$|^auth$|access_token|session|^x-amz-|^x-goog-/i;
+
 export function safeCover(url) {
   if (url === '' || jackets.has(url)) return true;
   if (
@@ -33,6 +36,10 @@ export function safeCover(url) {
     const host = parsed.hostname;
     // Only fully qualified DNS names. The API also checks the resolved addresses at fetch time.
     if (
+      parsed.hash ||
+      parsed.username ||
+      parsed.password ||
+      parsed.search.includes('..') ||
       !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(host) ||
       host.split('.').some((part) => !part || part.startsWith('-') || part.endsWith('-')) ||
       /(?:^|\.)(?:localhost|local|internal|intranet|lan|home|arpa|localdomain|onion|invalid|test|nip\.io|sslip\.io|lvh\.me)$/.test(
@@ -40,11 +47,14 @@ export function safeCover(url) {
       )
     )
       return false;
-    // Never carry signed URLs, API keys or embedded credentials.
+    // Never carry signed URLs, API keys, embedded credentials, or query traversal.
     return [...parsed.searchParams].every(
       ([key, value]) =>
-        /^(w|h|width|height|size|quality|format|zoom|img|id|printsec|edge|source|default)$/i.test(key) &&
-        /^[\w.-]{1,80}$/.test(value)
+        !SECRET_QUERY_KEY.test(key.trim()) &&
+        !key.includes('..') &&
+        !value.includes('..') &&
+        !/[\u0000-\u001f\u007f]/.test(key) &&
+        !/[\u0000-\u001f\u007f]/.test(value)
     );
   } catch {
     return false;

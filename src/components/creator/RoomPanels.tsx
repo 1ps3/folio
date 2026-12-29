@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { X } from '@phosphor-icons/react';
 import { FolioSelect } from '../FolioSelect';
 import { isOnKindle } from '../../format';
@@ -26,6 +26,7 @@ import {
 import type { Placed, Rows } from '../../lib/roomFlow';
 import { BookControls, type Edit, type Library } from './RoomInspector';
 import { DecorArt } from './RoomProps';
+import type { EditMode } from './useRoom';
 
 export const tabs = {
   build: 'Build',
@@ -80,16 +81,61 @@ function Slider({
   min: number;
   max: number;
   value: number;
-  change: (v: number) => void;
+  change: (v: number, mode?: EditMode) => void;
   step?: number;
 }) {
+  const dragging = useRef(false);
+  const changed = useRef(false);
+  const latest = useRef(value);
+  latest.current = value;
+  const changeRef = useRef(change);
+  changeRef.current = change;
+  const endDragRef = useRef<() => void>(() => {});
+  const onWindowEndRef = useRef(() => endDragRef.current());
+  const finish = () => {
+    if (!dragging.current) return;
+    dragging.current = false;
+    window.removeEventListener('pointerup', onWindowEndRef.current);
+    window.removeEventListener('pointercancel', onWindowEndRef.current);
+    if (changed.current) {
+      changed.current = false;
+      changeRef.current(latest.current, 'end');
+    }
+  };
+  endDragRef.current = finish;
+  useEffect(() => () => endDragRef.current(), []);
   return (
     <label className="field">
       <span className="row">
         {label}
         <output>{Math.round(value * 100) / 100}</output>
       </span>
-      <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => change(+e.target.value)} />
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onPointerDown={() => {
+          dragging.current = true;
+          changed.current = false;
+          window.addEventListener('pointerup', onWindowEndRef.current);
+          window.addEventListener('pointercancel', onWindowEndRef.current);
+        }}
+        onPointerUp={finish}
+        onPointerCancel={finish}
+        onBlur={finish}
+        onChange={(e) => {
+          const next = +e.target.value;
+          latest.current = next;
+          if (dragging.current) {
+            changed.current = true;
+            change(next, 'preview');
+          } else {
+            change(next, 'commit');
+          }
+        }}
+      />
     </label>
   );
 }
@@ -100,7 +146,7 @@ function Illumination({
 }: {
   color: string;
   power: number;
-  update: (color: string, power: number) => void;
+  update: (color: string, power: number, mode?: EditMode) => void;
 }) {
   return (
     <>
@@ -116,7 +162,7 @@ function Illumination({
         ))}
         <input aria-label="Light color" type="color" value={color} onChange={(e) => update(e.target.value, power)} />
       </div>
-      <Slider label="Power %" min={0} max={100} value={power} change={(v) => update(color, v)} />
+      <Slider label="Power %" min={0} max={100} value={power} change={(v, mode) => update(color, v, mode)} />
     </>
   );
 }
@@ -129,7 +175,7 @@ function ShelfFields({
 }: {
   s: RoomShelf;
   library: Library;
-  set: (patch: Partial<RoomShelf>) => void;
+  set: (patch: Partial<RoomShelf>, mode?: EditMode) => void;
   edit: Edit;
 }) {
   const { kind, value } = s.bind;
@@ -181,15 +227,11 @@ function ShelfFields({
         max={624}
         step={24}
         value={s.w}
-        change={(w) =>
-          edit((d) =>
-            resizeShelf(
-              d,
-              d.shelves.find((t) => t.id === s.id)!,
-              w,
-              'right'
-            )
-          )
+        change={(w, mode) =>
+          edit((d) => {
+            const target = d.shelves.find((t) => t.id === s.id);
+            if (target) resizeShelf(d, target, w, 'right');
+          }, mode)
         }
       />
       <button className="btn soft wide" onClick={() => set({ joinable: !s.joinable })}>
@@ -244,27 +286,21 @@ export function RoomPanels({
   const wire = selected?.kind === 'string' ? room.strings.find((t) => t.id === selected.id) : undefined;
   const placed = new Map([...rows.values()].flat().map((p) => [p.book_ref, p]));
   const item = selected?.kind === 'book' ? placed.get(selected.id) : undefined;
-  const set = (patch: Partial<RoomShelf>) =>
-    edit((d) =>
-      Object.assign(
-        d.shelves.find((t) => t.id === s?.id)!,
-        patch
-      )
-    );
-  const setObject = (patch: Partial<Piece>) =>
-    edit((d) =>
-      Object.assign(
-        d.objects.find((t) => t.id === o?.id)!,
-        patch
-      )
-    );
-  const setWire = (patch: Partial<Cord>) =>
-    edit((d) =>
-      Object.assign(
-        d.strings.find((t) => t.id === wire?.id)!,
-        patch
-      )
-    );
+  const set = (patch: Partial<RoomShelf>, mode?: EditMode) =>
+    edit((d) => {
+      const target = d.shelves.find((t) => t.id === s?.id);
+      if (target) Object.assign(target, patch);
+    }, mode);
+  const setObject = (patch: Partial<Piece>, mode?: EditMode) =>
+    edit((d) => {
+      const target = d.objects.find((t) => t.id === o?.id);
+      if (target) Object.assign(target, patch);
+    }, mode);
+  const setWire = (patch: Partial<Cord>, mode?: EditMode) =>
+    edit((d) => {
+      const target = d.strings.find((t) => t.id === wire?.id);
+      if (target) Object.assign(target, patch);
+    }, mode);
   const target = panel === 'inspect';
   const title = target
     ? o
@@ -319,7 +355,14 @@ export function RoomPanels({
           <p>{list.length} results · Select a title to jump to it</p>
           <div className="fc-list">
             {list.map((b) => (
-              <button key={b.id} className="btn wide soft" onClick={() => jump(placed.get(b.id)!)}>
+              <button
+                key={b.id}
+                className="btn wide soft"
+                onClick={() => {
+                  const p = placed.get(b.id);
+                  if (p) jump(p);
+                }}
+              >
                 <i style={{ background: b.spine_color }} />
                 <span>
                   {b.title}
@@ -436,13 +479,23 @@ export function RoomPanels({
               key={room.name}
               defaultValue={room.name}
               maxLength={80}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  e.currentTarget.blur();
+                }
+              }}
               onBlur={(e) => {
                 const name = e.target.value.trim();
-                if (name && name !== room.name)
-                  edit((d) => {
-                    d.name = name;
-                  });
-                else e.target.value = room.name;
+                if (name && name !== room.name) {
+                  if (
+                    !edit((d) => {
+                      d.name = name;
+                    })
+                  ) {
+                    e.target.value = room.name;
+                  }
+                } else e.target.value = room.name;
               }}
             />
           </label>
@@ -512,14 +565,20 @@ export function RoomPanels({
               <input maxLength={55} value={o.by} onChange={(e) => setObject({ by: e.target.value })} />
             </label>
           )}
-          <Slider label="Rotation" value={o.angle} min={-180} max={180} change={(angle) => setObject({ angle })} />
+          <Slider
+            label="Rotation"
+            value={o.angle}
+            min={-180}
+            max={180}
+            change={(angle, mode) => setObject({ angle }, mode)}
+          />
           <Slider
             label="Scale"
             value={o.scale}
             min={0.4}
             max={1.75}
             step={0.01}
-            change={(scale) => setObject({ scale })}
+            change={(scale, mode) => setObject({ scale }, mode)}
           />
         </>
       )}
@@ -550,7 +609,7 @@ export function RoomPanels({
           <Illumination
             color={s.light_color}
             power={s.light_power}
-            update={(light_color, light_power) => set({ light_color, light_power })}
+            update={(light_color, light_power, mode) => set({ light_color, light_power }, mode)}
           />
         </>
       )}
@@ -568,8 +627,12 @@ export function RoomPanels({
       )}
       {target && wire && (
         <>
-          <Illumination color={wire.color} power={wire.power} update={(color, power) => setWire({ color, power })} />
-          <Slider label="Sag" min={5} max={220} value={wire.sag} change={(sag) => setWire({ sag })} />
+          <Illumination
+            color={wire.color}
+            power={wire.power}
+            update={(color, power, mode) => setWire({ color, power }, mode)}
+          />
+          <Slider label="Sag" min={5} max={220} value={wire.sag} change={(sag, mode) => setWire({ sag }, mode)} />
         </>
       )}
       {target && selected && (

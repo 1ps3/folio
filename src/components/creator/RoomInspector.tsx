@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowsClockwise, X } from '@phosphor-icons/react';
 import { api } from '../../api';
@@ -12,13 +12,14 @@ import type { LibraryViewProps } from '../../views/LibraryView';
 import type { Book } from '../../types';
 import { cloth, Device, Jacket, Spine, useFitType } from './RoomBooks';
 import { textures } from './roomTextures';
+import type { EditMode } from './useRoom';
 
 export type Library = LibraryViewProps & {
   onUpdateMarginalia: (book: Book, note: string) => Promise<boolean>;
   onAdded: (books: Book[]) => void;
   kindleConfigured: boolean;
 };
-export type Edit = (change: (draft: Room) => void) => void;
+export type Edit = (change: (draft: Room) => void, mode?: EditMode) => boolean;
 export interface Editor {
   item: Placed;
   room: Room;
@@ -38,9 +39,22 @@ export function RoomDialog({
   inspect?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(close);
+  closeRef.current = close;
   const [grain, setGrain] = useState<Record<string, string>>({});
   useLayoutEffect(() => {
     setGrain(textures());
+  }, []);
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (document.querySelector('[data-folio-select-listbox]')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      closeRef.current();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
   useDialogFocus(ref);
   return createPortal(
@@ -52,10 +66,6 @@ export function RoomDialog({
       }}
       onKeyDown={(e) => {
         if (document.querySelector('[data-folio-select-listbox]') || e.defaultPrevented) return;
-        if (e.key === 'Escape') {
-          e.stopPropagation();
-          close();
-        }
         if (e.key === 'Tab') {
           const list = ref.current!.querySelectorAll<HTMLElement>(
             'button:enabled,a[href],input:enabled,textarea:enabled,[tabindex="0"]'
@@ -269,7 +279,7 @@ export function RoomInspector({ library, close, ...editor }: Editor & { library:
         </p>
         {cta.isPdf ? (
           <a className="btn primary wide" target="_blank" rel="noopener" href={api.fileUrl(book.id, true)}>
-            Open Reader · PDF
+            {'Open Reader · ' + cta.label + ' (PDF)'}
           </a>
         ) : (
           <button
