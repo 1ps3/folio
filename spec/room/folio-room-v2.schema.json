@@ -1,0 +1,166 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Unified Wall + Canvas Library Creator",
+  "description": "One UTF-8 .folio-room.json document, at most 5 MiB. Check ID uniqueness, shelf references and cover safety as specified in DESIGN_CONTRACT.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "mode", "name", "preset_id", "wall", "grid_unit", "tier_pitch", "bay_width",
+    "shelves", "objects", "strings", "book_overrides", "books"
+  ],
+  "properties": {
+    "schema": { "type": "string", "const": "folio.room.v2" },
+    "mode": { "type": "string", "enum": ["full_room", "blueprint"] },
+    "name": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "\\S" },
+    "preset_id": { "type": "string", "enum": ["study_alcove", "grand_wall", "collectors_canvas", "blank_studio", "custom"] },
+    "wall": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["finish", "tint"],
+      "properties": {
+        "finish": { "type": "string", "enum": ["espresso_plaster", "smoked_walnut", "deep_forest", "warm_obsidian", "chalk_linen"] },
+        "tint": { "$ref": "#/$defs/color" }
+      }
+    },
+    "grid_unit": { "type": "integer", "const": 24 },
+    "tier_pitch": { "type": "integer", "const": 288 },
+    "bay_width": { "type": "integer", "const": 456 },
+    "shelves": { "type": "array", "maxItems": 120, "items": { "$ref": "#/$defs/shelf" } },
+    "objects": { "type": "array", "maxItems": 200, "items": { "$ref": "#/$defs/object" } },
+    "strings": { "type": "array", "maxItems": 40, "items": { "$ref": "#/$defs/cord" } },
+    "book_overrides": { "type": "array", "maxItems": 2000, "items": { "$ref": "#/$defs/override" } },
+    "books": { "type": "array", "maxItems": 2000, "items": { "$ref": "#/$defs/book" } }
+  },
+  "if": { "properties": { "mode": { "const": "blueprint" } }, "required": ["mode"] },
+  "then": { "properties": { "books": { "type": "array", "maxItems": 0 } } },
+  "$defs": {
+    "id": { "type": "string", "minLength": 1, "pattern": "\\S", "description": "Unique within the containing array." },
+    "shelf_id": { "type": ["string", "null"], "minLength": 1, "pattern": "\\S", "description": "An existing room shelf ID, or null for wall coordinates or an unshelved book." },
+    "coordinate": { "type": "number", "minimum": -10000, "maximum": 10000 },
+    "color": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+    "power": { "type": "integer", "minimum": 0, "maximum": 100 },
+    "book_ref": { "type": "string", "minLength": 1, "maxLength": 300, "pattern": "\\S" },
+    "shelf": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id", "x", "y", "w", "kind", "joinable", "name", "finish", "material", "wood",
+        "light", "light_color", "light_power", "bind"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "x": { "$ref": "#/$defs/coordinate" },
+        "y": { "$ref": "#/$defs/coordinate" },
+        "w": { "type": "number", "minimum": 288, "maximum": 624 },
+        "kind": { "type": "string", "enum": ["shelf", "stack"] },
+        "joinable": { "type": "boolean" },
+        "name": { "type": "string", "maxLength": 44 },
+        "finish": { "type": "string", "enum": ["foil", "carved", "plaque", "ink"] },
+        "material": { "type": "string", "enum": ["smoked_walnut", "natural_oak", "espresso_lacquer", "brushed_brass", "chalk_stone", "custom"] },
+        "wood": { "$ref": "#/$defs/color" },
+        "light": { "type": "string", "enum": ["off", "led", "spot", "fairy", "candle"] },
+        "light_color": { "$ref": "#/$defs/color" },
+        "light_power": { "$ref": "#/$defs/power" },
+        "bind": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "value"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["manual", "currently_reading", "shelf_id", "room_name", "tag", "unassigned"] },
+            "value": { "type": "string", "maxLength": 80 }
+          }
+        }
+      }
+    },
+    "object": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type", "shelf_id", "x", "y", "angle", "scale", "text", "by", "variant"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "type": {
+          "type": "string",
+          "enum": [
+            "candle", "pillar", "lamp", "coffee", "ivy", "cat", "sphere", "clock", "end", "box", "print",
+            "badge", "extra_plate", "note", "due", "crest", "sprig", "wax", "folio_seal", "moon", "moth",
+            "poppy", "star", "celestial", "cat_sticker", "cup_sticker"
+          ]
+        },
+        "shelf_id": { "$ref": "#/$defs/shelf_id" },
+        "x": { "$ref": "#/$defs/coordinate" },
+        "y": { "$ref": "#/$defs/coordinate" },
+        "angle": { "type": "number", "minimum": -180, "maximum": 180 },
+        "scale": { "type": "number", "minimum": 0.4, "maximum": 1.75 },
+        "text": { "type": "string", "maxLength": 250, "description": "Plain text only." },
+        "by": { "type": "string", "maxLength": 55, "description": "Plain text attribution." },
+        "variant": { "type": ["string", "null"], "enum": ["parchment", "espresso", null] }
+      }
+    },
+    "pin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["shelf_id", "x", "y"],
+      "properties": {
+        "shelf_id": { "$ref": "#/$defs/shelf_id" },
+        "x": { "type": "number" },
+        "y": { "type": "number" }
+      }
+    },
+    "cord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "a", "b", "color", "power", "sag"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "a": { "$ref": "#/$defs/pin" },
+        "b": { "$ref": "#/$defs/pin" },
+        "color": { "$ref": "#/$defs/color" },
+        "power": { "$ref": "#/$defs/power" },
+        "sag": { "type": "number", "minimum": 5, "maximum": 220 }
+      }
+    },
+    "override": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["book_ref", "shelf_id", "order", "pose", "binding_style", "ribbon"],
+      "properties": {
+        "book_ref": { "$ref": "#/$defs/book_ref" },
+        "shelf_id": { "$ref": "#/$defs/shelf_id" },
+        "order": { "type": "integer", "minimum": 0, "maximum": 2000 },
+        "pose": { "type": "string", "enum": ["spine", "face", "lean", "stack"] },
+        "binding_style": { "type": ["string", "null"], "enum": ["raised_hub", "pasted_label", "modern_cloth", "ornamental", "chapbook", null] },
+        "ribbon": { "type": "boolean" }
+      }
+    },
+    "book": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["book_ref", "title", "author", "isbn", "pages", "cover_url", "spine_color", "spine_dark"],
+      "properties": {
+        "book_ref": { "$ref": "#/$defs/book_ref" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 300, "pattern": "\\S" },
+        "author": { "type": "string", "maxLength": 200 },
+        "isbn": { "type": "string", "maxLength": 20 },
+        "pages": { "type": "integer", "minimum": 1, "maximum": 20000 },
+        "cover_url": {
+          "description": "Empty, a bundled manifest path or public HTTPS artwork. Apply the cover policy in DESIGN_CONTRACT.md before any request.",
+          "type": "string",
+          "maxLength": 2000,
+          "anyOf": [
+            {
+              "enum": [
+                "", "/covers/dalloway.jpg", "/covers/doriangray.jpg", "/covers/dracula.jpg", "/covers/frankenstein.jpg",
+                "/covers/gatsby.jpg", "/covers/janeeyre.jpg", "/covers/mobydick.jpg", "/covers/montecristo.jpg",
+                "/covers/pride.jpg", "/covers/treasure.jpg", "/covers/warworlds.jpg", "/covers/wuthering.jpg"
+              ]
+            },
+            { "pattern": "^https://(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z]{2,63}(?::443)?(?:[/?][^\\s\\u0000-\\u001f\\u007f\\\\#]*)?$" }
+          ]
+        },
+        "spine_color": { "$ref": "#/$defs/color" },
+        "spine_dark": { "$ref": "#/$defs/color" },
+        "marginalia": { "type": "string", "maxLength": 4000, "default": "", "description": "Export notes only with explicit opt-in." }
+      }
+    }
+  }
+}

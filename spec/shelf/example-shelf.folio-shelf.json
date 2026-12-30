@@ -1,0 +1,81 @@
+{
+  "schema": "folio.shelf.v1",
+  "name": "After Midnight",
+  "room": "Study",
+  "design": {
+    "finish": "walnut",
+    "shelf_color": "#443a33",
+    "wall_color": "#231e24",
+    "lighting": "fairy_lights",
+    "light_color": "#ffdaab",
+    "light_intensity": 0.55,
+    "density": "standard",
+    "decor": false,
+    "leaning": true,
+    "engraving": {
+      "text": "Just one more chapter",
+      "style": "brass_foil",
+      "font": "italic",
+      "align": "center"
+    },
+    "stickers": [
+      {
+        "id": "moon",
+        "kind": "crescent_moon",
+        "x": 0.85,
+        "y": 0.18,
+        "rotation_deg": -12,
+        "scale": 1.2,
+        "target": "wall"
+      },
+      {
+        "id": "club",
+        "kind": "badge",
+        "label": "Night Owls",
+        "x": 0.12,
+        "y": 0.5,
+        "rotation_deg": 3,
+        "scale": 0.9,
+        "target": "fascia"
+      }
+    ]
+  },
+  "slots": [
+    {
+      "title": "Dracula",
+      "author": "Bram Stoker",
+      "isbn": "",
+      "pages": 418,
+      "cover_url": "/covers/dracula.jpg",
+      "spine_color": "#693c42",
+      "spine_dark": "#40252a",
+      "lean_deg": null,
+      "display": "face",
+      "marginalia": ""
+    },
+    {
+      "title": "The Picture of Dorian Gray",
+      "author": "Oscar Wilde",
+      "isbn": "",
+      "pages": 254,
+      "cover_url": "/covers/doriangray.jpg",
+      "spine_color": "#534152",
+      "spine_dark": "#322733",
+      "lean_deg": 0,
+      "display": "spine",
+      "marginalia": ""
+    },
+    {
+      "title": "Carmilla",
+      "author": "Sheridan Le Fanu",
+      "isbn": "",
+      "pages": 112,
+      "cover_url": "",
+      "spine_color": "#354858",
+      "spine_dark": "#202c37",
+      "lean_deg": -1.5,
+      "display": "spine",
+      "marginalia": ""
+    }
+  ]
+}
