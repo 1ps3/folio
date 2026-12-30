@@ -151,6 +151,7 @@ describe('additive DB migrations and internal club cookie secret', () => {
     assert.equal(run.status, 0, run.stderr);
     const out = JSON.parse(run.stdout);
     assert.deepEqual(out.tables, [
+      'club_consumed_tokens',
       'club_copies',
       'club_members',
       'club_messages',
@@ -158,6 +159,7 @@ describe('additive DB migrations and internal club cookie secret', () => {
       'club_poll_votes',
       'club_polls',
       'club_profiles',
+      'club_sessions',
       'club_threads',
       'clubs'
     ]);

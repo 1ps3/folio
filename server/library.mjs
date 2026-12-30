@@ -321,6 +321,7 @@ export function dropUnusedCover(coverUrl) {
   if (db.prepare('SELECT 1 FROM books WHERE LOWER(cover_url) = LOWER(?) LIMIT 1').get(target)) return;
   if (db.prepare('SELECT 1 FROM tbr WHERE LOWER(cover_url) = LOWER(?) LIMIT 1').get(target)) return;
   if (db.prepare('SELECT 1 FROM club_poll_options WHERE LOWER(cover_url) = LOWER(?) LIMIT 1').get(target)) return;
+  if (db.prepare('SELECT 1 FROM clubs WHERE LOWER(current_book_cover_url) = LOWER(?) LIMIT 1').get(target)) return;
   const targetLower = target.toLowerCase();
   const clubPicks = db.prepare("SELECT current_pick_json FROM clubs WHERE current_pick_json <> ''").all();
   for (const row of clubPicks) {

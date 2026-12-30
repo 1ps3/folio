@@ -67,36 +67,49 @@ if [ "$(id -u)" = "0" ]; then
     ''|0*|*[!0-9]*) echo "PGID must be a positive non-zero integer" >&2; exit 1 ;;
   esac
 
+  MODE=$(printf '%s' "${FOLIO_MODE:-all}" | tr -d '[:space:]')
+  case "$MODE" in
+    [Cc][Ll][Uu][Bb][Ss]) CLUBS_ONLY=1 ;;
+    *) CLUBS_ONLY=0 ;;
+  esac
+
   DATA_PATH=$(validate_dir "${DATA_DIR:-/data}")
-  mkdir -p -- "$DATA_PATH" "$DATA_PATH/epubs" "$DATA_PATH/covers"
+  if [ "$CLUBS_ONLY" = "1" ]; then
+    mkdir -p -- "$DATA_PATH"
+  else
+    mkdir -p -- "$DATA_PATH" "$DATA_PATH/epubs" "$DATA_PATH/covers"
+  fi
   chown -h -- "$PUID:$PGID" "$DATA_PATH"
-  for dbfile in "$DATA_PATH/folio.db" "$DATA_PATH/folio.db-wal" "$DATA_PATH/folio.db-shm"; do
+  for dbfile in "$DATA_PATH/folio.db" "$DATA_PATH/folio.db-wal" "$DATA_PATH/folio.db-shm" "$DATA_PATH/folio.db-journal"; do
     if [ -f "$dbfile" ] && [ ! -L "$dbfile" ]; then
       chown -h -- "$PUID:$PGID" "$dbfile"
     fi
   done
-  for sub in "$DATA_PATH/epubs" "$DATA_PATH/covers"; do
-    if [ -d "$sub" ] && [ ! -L "$sub" ]; then
-      chown -Rh -- "$PUID:$PGID" "$sub"
-    fi
-  done
 
-  if [ -n "${CWA_INGEST_DIR:-}" ]; then
-    INGEST_PATH=$(validate_dir "$CWA_INGEST_DIR")
-    case "$INGEST_PATH" in
-      "$DATA_PATH"|"$DATA_PATH/epubs"|"$DATA_PATH/epubs"/*|"$DATA_PATH/covers"|"$DATA_PATH/covers"/*)
-        echo "CWA_INGEST_DIR must be distinct from Folio's core data folders: $INGEST_PATH" >&2
-        exit 1
-        ;;
-    esac
-    case "$DATA_PATH" in
-      "$INGEST_PATH"/*)
-        echo "CWA_INGEST_DIR must not be an ancestor of DATA_DIR: $INGEST_PATH" >&2
-        exit 1
-        ;;
-    esac
-    mkdir -p -- "$INGEST_PATH"
-    chown -Rh -- "$PUID:$PGID" "$INGEST_PATH"
+  if [ "$CLUBS_ONLY" = "0" ]; then
+    for sub in "$DATA_PATH/epubs" "$DATA_PATH/covers"; do
+      if [ -d "$sub" ] && [ ! -L "$sub" ]; then
+        chown -Rh -- "$PUID:$PGID" "$sub"
+      fi
+    done
+
+    if [ -n "${CWA_INGEST_DIR:-}" ]; then
+      INGEST_PATH=$(validate_dir "$CWA_INGEST_DIR")
+      case "$INGEST_PATH" in
+        "$DATA_PATH"|"$DATA_PATH/epubs"|"$DATA_PATH/epubs"/*|"$DATA_PATH/covers"|"$DATA_PATH/covers"/*)
+          echo "CWA_INGEST_DIR must be distinct from Folio's core data folders: $INGEST_PATH" >&2
+          exit 1
+          ;;
+      esac
+      case "$DATA_PATH" in
+        "$INGEST_PATH"/*)
+          echo "CWA_INGEST_DIR must not be an ancestor of DATA_DIR: $INGEST_PATH" >&2
+          exit 1
+          ;;
+      esac
+      mkdir -p -- "$INGEST_PATH"
+      chown -Rh -- "$PUID:$PGID" "$INGEST_PATH"
+    fi
   fi
 
   exec su-exec "$PUID:$PGID" "$@"

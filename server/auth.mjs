@@ -146,6 +146,68 @@ export function parseAllowedOrigins(raw) {
   return origins;
 }
 
+/**
+ * FOLIO_MODE -> 'all' (default: personal library + book clubs) or 'clubs'
+ * (dedicated Book Clubs Hub without personal library routes).
+ */
+export function parseMode(raw) {
+  const value = String(raw ?? '').trim().toLowerCase();
+  if (!value) return 'all';
+  if (value === 'all' || value === 'clubs') return value;
+  const err = new Error(`FOLIO_MODE must be "all" or "clubs" (got "${String(raw).trim()}").`);
+  err.code = 'FOLIO_CONFIG';
+  throw err;
+}
+
+/**
+ * FOLIO_CLUBS_ENABLED -> boolean (default true unless 0|false|no|off).
+ * Cannot be disabled when mode is 'clubs'.
+ */
+export function parseClubsEnabled(raw, mode = 'all') {
+  let enabled;
+  if (typeof raw === 'boolean') {
+    enabled = raw;
+  } else {
+    const value = String(raw ?? '').trim().toLowerCase();
+    enabled = !/^(0|false|no|off)$/.test(value);
+  }
+  if (mode === 'clubs' && !enabled) {
+    const err = new Error('FOLIO_CLUBS_ENABLED cannot be false when FOLIO_MODE=clubs.');
+    err.code = 'FOLIO_CONFIG';
+    throw err;
+  }
+  return enabled;
+}
+
+/**
+ * Returns the normalized request Origin when it is explicitly listed in
+ * allowedOrigins, or '' otherwise.
+ */
+export function matchedAllowedOrigin(req, allowedOrigins) {
+  if (!allowedOrigins || allowedOrigins.size === 0) return '';
+  const raw = String(req.headers.origin || '').trim();
+  if (!raw || raw === 'null') return '';
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
+    return allowedOrigins.has(url.origin) ? url.origin : '';
+  } catch {
+    return '';
+  }
+}
+
+/** CORS headers emitted for /api/clubs/* ONLY when Origin is explicitly allowed. */
+export function clubCorsHeaders(origin) {
+  if (!origin) return {};
+  return {
+    'Access-Control-Allow-Origin': origin,
+    Vary: 'Origin',
+    'Access-Control-Allow-Credentials': 'true',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS'
+  };
+}
+
 function isAddressOrRange(entry) {
   if (NAMED_RANGES.has(entry)) return true;
   const [address, prefix, ...rest] = entry.split('/');
@@ -183,7 +245,7 @@ export function parseTrustProxy(raw) {
   return entries;
 }
 
-function originMatchesRequest(sourceUrl, req, { trustProxy = false } = {}) {
+export function originMatchesRequest(sourceUrl, req, { trustProxy = false } = {}) {
   if (sourceUrl.protocol !== 'http:' && sourceUrl.protocol !== 'https:') return false;
 
   // When a protocol is explicitly known, reject cross-scheme origins (e.g. http -> https).
@@ -275,7 +337,14 @@ function isCrossSiteOutboundGet(req, allowedOrigins) {
  *   trustProxy           whether Fastify's trustProxy is enabled
  */
 export function registerSecurity(app, options = {}) {
-  const { username = 'folio', password = '', sessionSecret = '', allowedOrigins = new Set(), trustProxy = false } = options;
+  const {
+    username = 'folio',
+    password = '',
+    sessionSecret = '',
+    allowedOrigins = new Set(),
+    trustProxy = false,
+    clubsEnabled = true
+  } = options;
   const authEnabled = Boolean(password);
   const failures = new Map(); // failureKey(ip) -> { count, resetAt }
 
@@ -361,6 +430,14 @@ export function registerSecurity(app, options = {}) {
     if (!authEnabled) return undefined;
     const pathname = req.url.split('?')[0];
     if (PUBLIC_PATHS.has(pathname)) return undefined;
+    if (
+      clubsEnabled &&
+      req.method === 'OPTIONS' &&
+      (pathname === '/api/clubs' || pathname.startsWith('/api/clubs/')) &&
+      matchedAllowedOrigin(req, allowedOrigins)
+    ) {
+      return undefined;
+    }
 
     // Someone already signed in is not affected by another device's failed guesses.
     if (hasSession(req)) return undefined;

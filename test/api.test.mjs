@@ -35,7 +35,16 @@ describe('health and static files', () => {
   test('health reports counts and no server paths', async () => {
     const res = await get('/api/health');
     assert.equal(res.statusCode, 200);
-    assert.deepEqual(res.json(), { ok: true, books: 8, activeDirectories: 4, smtpConfigured: false, kindleConfigured: false });
+    assert.deepEqual(res.json(), {
+      ok: true,
+      mode: 'all',
+      clubsEnabled: true,
+      authProviders: { local: true, apple: false, google: false },
+      books: 8,
+      activeDirectories: 4,
+      smtpConfigured: false,
+      kindleConfigured: false
+    });
     assert.equal(res.headers['x-content-type-options'], 'nosniff');
     assert.equal(res.headers['cache-control'], 'no-store');
   });
