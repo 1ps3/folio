@@ -20,18 +20,26 @@ import {
   CreateClubModal,
   JoinClubModal
 } from './components/ClubModals';
+import { CommandPalette } from './components/CommandPalette';
 import { isActiveJob } from './components/DownloadBar';
 import { EditBookSheet } from './components/EditBookSheet';
 import { LibrarySlip } from './components/LibrarySlip';
 import { NowReadingPill } from './components/NowReadingPill';
 import { ReaderSheet } from './components/ReaderSheet';
+import {
+  ReadingTimerChip,
+  ReadingTimerDialog,
+  SidebarReadingStatus,
+  useReadingTimer
+} from './components/ReadingTimer';
 import { requestKey } from './components/ResultActions';
 import type { Desk } from './components/ResultActions';
 import { ShareToClubModal } from './components/ShareToClubModal';
 import { SpaceSwitcher } from './components/SpaceSwitcher';
 import { isSameBook } from './duplicates';
-import { useFoley } from './foley';
-import { errorText, isKindleConfigured, isOnKindle, todayIso } from './format';
+import { playShelfSlide, useFoley } from './foley';
+import { errorText, fileKind, isKindleConfigured, isOnKindle, todayIso } from './format';
+import type { CommandItem } from './lib/commandSearch';
 import { startOffline, useOffline } from './offline';
 import { receiptRows, storeReceipt, storedReceipt } from './receipt';
 import type { ReceiptEntry } from './receipt';
@@ -136,6 +144,13 @@ function safeLocalCoverUrl(coverUrl: string): string {
   return /^\/(?:data\/)?covers\/[a-zA-Z0-9._-]+$/.test(raw) && !raw.includes('..') ? raw : '';
 }
 
+function isApplePlatform(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+  const platform = nav.userAgentData?.platform || navigator.platform || navigator.userAgent || '';
+  return /mac|iphone|ipad|ipod/i.test(platform);
+}
+
 startOffline();
 
 export const App: React.FC = () => {
@@ -200,6 +215,8 @@ export const App: React.FC = () => {
   const [addOpen, setAddOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [previewId, setPreviewId] = useState<string | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [timerOpen, setTimerOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<ReceiptEntry[]>(storedReceipt);
   const [receiptOpen, setReceiptOpen] = useState(false);
@@ -457,7 +474,44 @@ export const App: React.FC = () => {
   const editingBook = (editingId && books.find((b) => b.id === editingId)) || null;
   const previewBook = (previewId && books.find((b) => b.id === previewId)) || null;
   const closeEdit = useCallback(() => setEditingId(null), []);
-  const closePreview = useCallback(() => setPreviewId(null), []);
+  const closePreview = useCallback(() => {
+    setPreviewId(null);
+    setTimerOpen(false);
+  }, []);
+  const shareToClubOpen = Boolean(shareToClubPayload && clubs.length > 0);
+  const timer = useReadingTimer(previewBook || activeBook, notify);
+  const isMac = isApplePlatform();
+  const shortcutLabel = isMac ? '⌘K' : 'Ctrl+K';
+
+  // Global ⌘K / Ctrl+K bookshop command palette shortcut.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing) return;
+      if (e.altKey || e.shiftKey) return;
+      if (e.metaKey === e.ctrlKey) return;
+      if (e.key.toLowerCase() !== 'k') return;
+      if (document.querySelector('[data-folio-select-listbox]')) return;
+      const target = e.target;
+      if (
+        target instanceof HTMLSelectElement ||
+        (target instanceof Element && target.closest('select'))
+      ) {
+        return;
+      }
+      // On macOS, keep Ctrl+K available inside editable text inputs (kill-to-end-of-line).
+      const isEditable =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        (target instanceof HTMLElement && target.isContentEditable);
+      if (isMac && e.ctrlKey && !e.metaKey && isEditable) return;
+
+      e.preventDefault();
+      if (e.repeat) return;
+      setPaletteOpen((open) => !open);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isMac]);
 
   /** What was asked for since the page was opened, mapped to its job id (null while the POST is in flight). */
   const [requested, setRequested] = useState<ReadonlyMap<string, string | null>>(() => new Map());
@@ -1061,6 +1115,126 @@ export const App: React.FC = () => {
 
   const openDigTab = (v: 'dig' | 'tbr') => goToView(v, v === 'dig' ? lastSearch.current : '');
 
+  const handlePullOneGlobal = () => {
+    if (books.length === 0) return;
+    const unread = books.filter((b) => b.reading_status !== 'finished' && !b.lent_to);
+    const available = unread.length > 0 ? unread : books.filter((b) => !b.lent_to);
+    const pool = available.length > 0 ? available : books;
+    const choices = pool.length > 1 && activeBook ? pool.filter((b) => b.id !== activeBook.id) : pool;
+    const pick = choices[Math.floor(Math.random() * choices.length)] || pool[0];
+    if (!pick) return;
+    playShelfSlide();
+    setEditingId(null);
+    setAddOpen(false);
+    setPreviewId(null);
+    setTimerOpen(false);
+    setShareToClubPayload(null);
+    setClubModal(null);
+    setActiveBookId(pick.id);
+    if (!activeClubId && view === 'library') {
+      const hiddenByKindle = selectedShelfId === 'kindle' && !isOnKindle(pick);
+      const hiddenByShelf =
+        selectedShelfId !== 'all' && selectedShelfId !== 'kindle' && selectedShelfId !== pick.shelf_id;
+      if (hiddenByKindle || hiddenByShelf) {
+        setSelectedShelfId(pick.shelf_id || 'all');
+      }
+    } else {
+      goToView('journal');
+    }
+    notify(`Pulled “${pick.title}” from ${pick.shelf_name || 'your shelves'}`);
+  };
+
+  const handleCommandSelect = (item: CommandItem) => {
+    if (item.category === 'view') {
+      setEditingId(null);
+      setAddOpen(false);
+      setPreviewId(null);
+      setTimerOpen(false);
+      setShareToClubPayload(null);
+      setClubModal(null);
+      goToView(item.viewId);
+      return;
+    }
+
+    if (item.category === 'shelf') {
+      setEditingId(null);
+      setAddOpen(false);
+      setPreviewId(null);
+      setTimerOpen(false);
+      setShareToClubPayload(null);
+      setClubModal(null);
+      setSelectedShelfId(item.shelfId);
+      goToView('library');
+      return;
+    }
+
+    if (item.category === 'book') {
+      const target = item.book;
+      setEditingId(null);
+      setAddOpen(false);
+      setActiveBookId(target.id);
+      setTimerOpen(false);
+      setShareToClubPayload(null);
+      setClubModal(null);
+      const inLibrary = !activeClubId && view === 'library';
+      const alignLibraryShelf = () => {
+        const hiddenByKindle = selectedShelfId === 'kindle' && !isOnKindle(target);
+        const hiddenByShelf =
+          selectedShelfId !== 'all' && selectedShelfId !== 'kindle' && selectedShelfId !== target.shelf_id;
+        if (hiddenByKindle || hiddenByShelf) {
+          setSelectedShelfId(target.shelf_id || 'all');
+        }
+      };
+      if (target.epub_path && fileKind(target) === 'EPUB') {
+        if (inLibrary) alignLibraryShelf();
+        setPreviewId(target.id);
+        return;
+      }
+      if (target.epub_path && fileKind(target) === 'PDF') {
+        setPreviewId(null);
+        window.open(api.fileUrl(target.id, true), '_blank', 'noopener,noreferrer');
+        if (inLibrary) alignLibraryShelf();
+        else if (activeClubId || view !== 'journal') goToView('journal');
+        return;
+      }
+      setPreviewId(null);
+      if (inLibrary) alignLibraryShelf();
+      else goToView('journal');
+      return;
+    }
+
+    // Quick Actions
+    if (item.actionId === 'pull-random') {
+      handlePullOneGlobal();
+    } else if (item.actionId === 'open-timer') {
+      setShareToClubPayload(null);
+      setTimerOpen(true);
+    } else if (item.actionId === 'toggle-reader') {
+      if (previewBook) {
+        setShareToClubPayload(null);
+        closePreview();
+      } else if (activeBook) {
+        if (activeBook.epub_path && fileKind(activeBook) === 'EPUB') {
+          setTimerOpen(false);
+          setShareToClubPayload(null);
+          setPreviewId(activeBook.id);
+        } else if (activeBook.epub_path && fileKind(activeBook) === 'PDF') {
+          setTimerOpen(false);
+          window.open(api.fileUrl(activeBook.id, true), '_blank', 'noopener,noreferrer');
+        } else {
+          setEditingId(null);
+          setAddOpen(false);
+          setPreviewId(null);
+          setTimerOpen(false);
+          setShareToClubPayload(null);
+          setClubModal(null);
+          goToView('dig', activeBook.title);
+          notify(`No file attached to “${activeBook.title}” yet — searching catalogs`);
+        }
+      }
+    }
+  };
+
   const navItems: Array<{
     id: ViewId;
     label: string;
@@ -1109,28 +1283,44 @@ export const App: React.FC = () => {
 
   return (
     <div className={`${isLibraryCanvas ? 'h-dvh flex flex-col overflow-hidden' : 'min-h-dvh'} bg-[#171614] text-[#f4f1ea]`}>
-      {/* Mobile Sticky Header (below 768px): clean SpaceSwitcher + offline pill only when offline */}
+      {/* Mobile Sticky Header (below 768px): SpaceSwitcher + active timer chip + command palette trigger */}
       <header
         className={`md:hidden ${isLibraryCanvas ? 'shrink-0' : 'sticky top-0'} z-40 flex items-center justify-between gap-2 pt-[calc(0.5rem+env(safe-area-inset-top,0px))] pb-2 pl-[max(1rem,env(safe-area-inset-left,0px))] pr-[max(1rem,env(safe-area-inset-right,0px))] bg-[#171614]/90 backdrop-blur-md border-b border-[#f4f1ea]/10`}
       >
-        <SpaceSwitcher
-          activeClubId={activeClubId}
-          clubs={clubs}
-          bookCount={books.length}
-          onSelectPersonal={goPersonal}
-          onOpenLedger={() => goToView('ledger')}
-          isLedgerActive={!activeClubId && view === 'ledger'}
-          onSelectClub={(id) => openClub(id, 'club')}
-          onCreateClub={requestCreateClub}
-          onJoinClub={() => requestJoinClub()}
-          compact
-        />
+        <div className="min-w-0">
+          <SpaceSwitcher
+            activeClubId={activeClubId}
+            clubs={clubs}
+            bookCount={books.length}
+            onSelectPersonal={goPersonal}
+            onOpenLedger={() => goToView('ledger')}
+            isLedgerActive={!activeClubId && view === 'ledger'}
+            onSelectClub={(id) => openClub(id, 'club')}
+            onCreateClub={requestCreateClub}
+            onJoinClub={() => requestJoinClub()}
+            compact
+          />
+        </div>
 
-        {offline && (
-          <span className="font-mono-editorial text-[10px] uppercase tracking-[0.08em] text-[#8f887d] px-2.5 py-1 rounded-full bg-[#f4f1ea]/[0.05] border border-[#f4f1ea]/10 whitespace-nowrap shrink-0">
-            {offlineLabel}
-          </span>
-        )}
+        <div className="min-w-0 flex items-center gap-1.5 shrink-0">
+          {offline && (
+            <span className="max-w-[120px] truncate font-mono-editorial text-[10px] uppercase tracking-[0.08em] text-[#8f887d] px-2.5 py-1 rounded-full bg-[#f4f1ea]/[0.05] border border-[#f4f1ea]/10 whitespace-nowrap">
+              {offlineLabel}
+            </span>
+          )}
+          {timer.active && (
+            <ReadingTimerChip timer={timer} onClick={() => setTimerOpen(true)} compact />
+          )}
+          <button
+            type="button"
+            onClick={() => setPaletteOpen(true)}
+            aria-label="Open command palette"
+            title={`Command palette (${shortcutLabel})`}
+            className="touch-target-sq shrink-0 w-11 h-11 md:w-8 md:h-8 grid place-items-center rounded-lg bg-transparent hover:bg-[#f4f1ea]/[0.06] border-0 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer transition-colors"
+          >
+            <MagnifyingGlass size={17} />
+          </button>
+        </div>
       </header>
 
       <div
@@ -1170,6 +1360,22 @@ export const App: React.FC = () => {
                 {soundOn ? <SpeakerHigh size={14} /> : <SpeakerSlash size={14} />}
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              aria-label="Open bookshop command palette"
+              title={`Command palette (${shortcutLabel})`}
+              className="touch-target w-full mb-3 flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[7px] bg-[#171614] hover:bg-[#1e1d1b] border border-[#f4f1ea]/10 hover:border-[#e2729b]/45 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer transition-colors"
+            >
+              <span className="inline-flex items-center gap-2 text-[12px] truncate">
+                <MagnifyingGlass size={13} className="shrink-0 opacity-80" />
+                <span>Jump to…</span>
+              </span>
+              <kbd className="font-mono-editorial text-[10px] tracking-[0.04em] px-1.5 py-0.5 rounded bg-[#12110f] border border-[#f4f1ea]/12 text-[#8f887d] shrink-0">
+                {shortcutLabel}
+              </kbd>
+            </button>
 
             {activeClubId ? (
               <>
@@ -1331,19 +1537,23 @@ export const App: React.FC = () => {
             )}
           </div>
 
-          <div className="flex items-center gap-2.5 p-2.5 rounded-lg bg-[#f4f1ea]/[0.03] border border-[#f4f1ea]/10">
-            <div className="w-6 h-6 rounded-full bg-gradient-to-br from-[#3a312c] to-[#1e1a18] border border-[#f4f1ea]/15 grid place-items-center font-serif-editorial italic text-[12px]">
-              F
-            </div>
-            <div className="min-w-0">
-              <div className="text-[12px] font-medium truncate">Home Server</div>
-              <div className="font-mono-editorial text-[10px] text-[#6f6a62] flex items-center gap-1.5">
-                <span className={`w-1.5 h-1.5 rounded-full ${offline ? 'bg-[#6f6a62]' : 'bg-[#86efac]'}`} />
-                {offline ? (
-                  <span className="whitespace-nowrap tracking-[-0.02em]">{offlineLabel}</span>
-                ) : (
-                  `${directories.filter((d) => d.enabled).length} sources live`
-                )}
+          <div className="flex flex-col gap-2">
+            <SidebarReadingStatus timer={timer} onClick={() => setTimerOpen(true)} />
+
+            <div className="flex items-center gap-2.5 p-2.5 rounded-lg bg-[#f4f1ea]/[0.03] border border-[#f4f1ea]/10">
+              <div className="w-6 h-6 rounded-full bg-gradient-to-br from-[#3a312c] to-[#1e1a18] border border-[#f4f1ea]/15 grid place-items-center font-serif-editorial italic text-[12px]">
+                F
+              </div>
+              <div className="min-w-0">
+                <div className="text-[12px] font-medium truncate">Home Server</div>
+                <div className="font-mono-editorial text-[10px] text-[#6f6a62] flex items-center gap-1.5">
+                  <span className={`w-1.5 h-1.5 rounded-full ${offline ? 'bg-[#6f6a62]' : 'bg-[#86efac]'}`} />
+                  {offline ? (
+                    <span className="whitespace-nowrap tracking-[-0.02em]">{offlineLabel}</span>
+                  ) : (
+                    `${directories.filter((d) => d.enabled).length} sources live`
+                  )}
+                </div>
               </div>
             </div>
           </div>
@@ -1395,6 +1605,8 @@ export const App: React.FC = () => {
                   jobFor={jobFor}
                   onEditBook={(b) => setEditingId(b.id)}
                   onPreviewBook={(b) => setPreviewId(b.id)}
+                  timer={timer}
+                  onOpenTimer={() => setTimerOpen(true)}
                   sendingId={activeSendingId}
                   sendingIds={sendingIds}
                   kindleConfigured={kindleConfigured}
@@ -1478,6 +1690,7 @@ export const App: React.FC = () => {
                   directories={directories}
                   onOpenDirectories={() => goToView('directories')}
                   onOpenScanner={() => setAddOpen(true)}
+                  modalSuspended={paletteOpen || timerOpen || Boolean(previewBook) || shareToClubOpen}
                   clubs={clubs}
                   onNominatedToClub={(clubName, bookTitle) => {
                     notify(`Nominated “${bookTitle}” in ${clubName}`);
@@ -1494,6 +1707,7 @@ export const App: React.FC = () => {
                   onRemove={(item) => handleToggleTbr(item, item)}
                   directories={directories}
                   onOpenDirectories={() => goToView('directories')}
+                  modalSuspended={paletteOpen || timerOpen || Boolean(previewBook) || shareToClubOpen}
                 />
               )}
 
@@ -1648,10 +1862,22 @@ export const App: React.FC = () => {
           key={previewBook.id}
           book={previewBook}
           onClose={closePreview}
-          suspended={Boolean(shareToClubPayload && clubs.length > 0)}
+          timer={timer}
+          timerOpen={timerOpen}
+          onToggleTimer={setTimerOpen}
+          suspended={paletteOpen || shareToClubOpen}
           canShareToClub={clubs.length > 0}
           onShareToClub={(payload) => setShareToClubPayload(payload)}
           onProgressChange={handleReaderProgressChange}
+        />
+      )}
+
+      {/* Standalone Reading Desk Timer dialog (when opened outside the Reader) */}
+      {timerOpen && !previewBook && (
+        <ReadingTimerDialog
+          timer={timer}
+          onClose={() => setTimerOpen(false)}
+          suspended={paletteOpen || shareToClubOpen}
         />
       )}
 
@@ -1663,12 +1889,35 @@ export const App: React.FC = () => {
           initialQuote={shareToClubPayload.quote}
           initialChapter={shareToClubPayload.chapter}
           bookTitle={shareToClubPayload.bookTitle}
+          suspended={paletteOpen}
           onShared={(clubName) => {
             setShareToClubPayload(null);
             notify(`Shared to ${clubName}`);
             refreshClubs();
           }}
           onClose={() => setShareToClubPayload(null)}
+        />
+      )}
+
+      {/* Global ⌘K / Ctrl+K Bookshop Command Palette */}
+      {paletteOpen && (
+        <CommandPalette
+          books={books}
+          shelves={shelves}
+          activeBook={previewBook || activeBook}
+          readerOpen={Boolean(previewBook)}
+          timer={timer}
+          onSelectItem={handleCommandSelect}
+          onDigQuery={(q) => {
+            setEditingId(null);
+            setAddOpen(false);
+            setPreviewId(null);
+            setTimerOpen(false);
+            setShareToClubPayload(null);
+            setClubModal(null);
+            goToView('dig', q);
+          }}
+          onClose={() => setPaletteOpen(false)}
         />
       )}
 

@@ -18,6 +18,8 @@ import { playBookOpen, playPageTurn, useFoley } from '../foley';
 import { errorText } from '../format';
 import type { Book, BookPreview, PreviewChapter, ReadingPlace } from '../types';
 import { PAPER, SEPIA, TextBlock, languageTag } from './BookText';
+import { ReaderTimerHudButton, ReadingTimerPanel } from './ReadingTimer';
+import type { ReadingTimerController } from './ReadingTimer';
 
 export interface ReaderSharePayload {
   quote: string;
@@ -28,10 +30,13 @@ export interface ReaderSharePayload {
 export interface ReaderSheetProps {
   book: Book;
   onClose: () => void;
+  timer?: ReadingTimerController;
+  timerOpen?: boolean;
+  onToggleTimer?: (open: boolean) => void;
   canShareToClub?: boolean;
   onShareToClub?: (payload: ReaderSharePayload) => void;
   onProgressChange?: (bookId: string, progressPct: number) => void;
-  /** When another modal (e.g. ShareToClubModal) sits above the reader, pause capture-phase keyboard shortcuts. */
+  /** When another modal (e.g. Command Palette or ShareToClubModal) sits above the reader, pause capture-phase keyboard shortcuts. */
   suspended?: boolean;
 }
 
@@ -112,6 +117,8 @@ const DARK = {
   '--r-text': '#cfc9be',
   '--r-muted': '#8f887d',
   '--r-accent': '#e2729b',
+  '--r-brass': '#e4cfa5',
+  '--r-brass-deep': '#b49359',
   '--r-rule': 'rgba(244, 241, 234, 0.13)',
   '--r-chip': '#201f1c',
   '--r-chip-hover': '#292723',
@@ -163,6 +170,9 @@ function extractFallbackQuote(chapter: PreviewChapter | null): string {
 export const ReaderSheet: React.FC<ReaderSheetProps> = ({
   book,
   onClose,
+  timer,
+  timerOpen = false,
+  onToggleTimer,
   canShareToClub = false,
   onShareToClub,
   onProgressChange,
@@ -189,6 +199,8 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
   const stageRef = useRef<HTMLDivElement>(null);
   const articleRef = useRef<HTMLElement>(null);
   const activeTocRef = useRef<HTMLButtonElement>(null);
+  const timerPopoverRef = useRef<HTMLDivElement>(null);
+  const timerBtnRef = useRef<HTMLButtonElement>(null);
   const pendingEnd = useRef<number | null>(null);
   const wheelLock = useRef(0);
   const touchStart = useRef<{ x: number; y: number } | null>(null);
@@ -360,6 +372,24 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
       setTocFilter('');
     }
   }, [tocOpen]);
+
+  // Opening the timer (including via ⌘K) dismisses Typography/TOC and focuses the timer popover.
+  const wasTimerOpenRef = useRef(false);
+  useEffect(() => {
+    if (timerOpen) {
+      setPrefsOpen(false);
+      setTocOpen(false);
+      if (!suspended) {
+        requestAnimationFrame(() => timerPopoverRef.current?.focus({ preventScroll: true }));
+      }
+    } else if (wasTimerOpenRef.current) {
+      const activeEl = document.activeElement;
+      if (!activeEl || activeEl === document.body || timerPopoverRef.current?.contains(activeEl)) {
+        timerBtnRef.current?.focus({ preventScroll: true });
+      }
+    }
+    wasTimerOpenRef.current = timerOpen;
+  }, [timerOpen, suspended]);
 
   const handleScroll = () => {
     if (isPages) return;
@@ -586,17 +616,41 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
   const lineHeight = LINE_HEIGHTS.find((l) => l.id === look.spacing)?.value ?? 1.7;
 
   // Keys are taken before anything underneath sees them: this sheet can lie on top of another one.
-  const keys = useRef({ turnPage, stepChapter, onClose, tocOpen, prefsOpen, look, changeLook, suspended });
+  const keys = useRef({
+    turnPage,
+    stepChapter,
+    onClose,
+    tocOpen,
+    prefsOpen,
+    timerOpen,
+    onToggleTimer,
+    suspended,
+    look,
+    changeLook
+  });
   useEffect(() => {
-    keys.current = { turnPage, stepChapter, onClose, tocOpen, prefsOpen, look, changeLook, suspended };
+    keys.current = {
+      turnPage,
+      stepChapter,
+      onClose,
+      tocOpen,
+      prefsOpen,
+      timerOpen,
+      onToggleTimer,
+      suspended,
+      look,
+      changeLook
+    };
   });
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (keys.current.suspended) return;
       if (e.key === 'Escape') {
+        if (document.querySelector('[data-folio-select-listbox]')) return;
         e.stopPropagation();
         if (keys.current.tocOpen) setTocOpen(false);
         else if (keys.current.prefsOpen) setPrefsOpen(false);
+        else if (keys.current.timerOpen) keys.current.onToggleTimer?.(false);
         else keys.current.onClose();
         return;
       }
@@ -613,10 +667,11 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
       }
       if (e.key === 't' || e.key === 'T') {
         setPrefsOpen(false);
+        keys.current.onToggleTimer?.(false);
         setTocOpen((v) => !v);
         return;
       }
-      if (keys.current.tocOpen || keys.current.prefsOpen) return;
+      if (keys.current.tocOpen || keys.current.prefsOpen || keys.current.timerOpen) return;
       if (e.key === 'ArrowLeft') {
         if (e.shiftKey) keys.current.stepChapter(-1);
         else keys.current.turnPage(-1);
@@ -646,6 +701,10 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
       setPrefsOpen(false);
       return;
     }
+    if (timerOpen) {
+      onToggleTimer?.(false);
+      return;
+    }
     if (!isPages || tocOpen) return;
     // Ignore clicks on buttons/links or when the reader just selected text to copy.
     if ((e.target as HTMLElement).closest('button, a')) return;
@@ -657,7 +716,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (!isPages || tocOpen || prefsOpen) return;
+    if (!isPages || tocOpen || prefsOpen || timerOpen) return;
     const dominant = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
     if (Math.abs(dominant) < 18) return;
     const now = Date.now();
@@ -667,12 +726,15 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
   };
 
   const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (!isPages || e.touches.length !== 1) return;
+    if (!isPages || tocOpen || prefsOpen || timerOpen || e.touches.length !== 1) return;
     touchStart.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
   };
 
   const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (!isPages || !touchStart.current || e.changedTouches.length !== 1) return;
+    if (!isPages || tocOpen || prefsOpen || timerOpen || !touchStart.current || e.changedTouches.length !== 1) {
+      touchStart.current = null;
+      return;
+    }
     const dx = e.changedTouches[0].clientX - touchStart.current.x;
     const dy = e.changedTouches[0].clientY - touchStart.current.y;
     touchStart.current = null;
@@ -803,6 +865,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
                 type="button"
                 onClick={() => {
                   setPrefsOpen(false);
+                  onToggleTimer?.(false);
                   setTocOpen((v) => !v);
                 }}
                 aria-expanded={tocOpen}
@@ -822,6 +885,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
               onClick={() => {
                 if (count > 0) {
                   setPrefsOpen(false);
+                  onToggleTimer?.(false);
                   setTocOpen((v) => !v);
                 }
               }}
@@ -840,11 +904,29 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
           </div>
 
           <div className="shrink-0 flex items-center gap-1.5">
+            {timer && (
+              <ReaderTimerHudButton
+                timer={timer}
+                timerOpen={timerOpen}
+                buttonRef={timerBtnRef}
+                iconBtnClassName={iconBtn}
+                onClick={() => {
+                  setTocOpen(false);
+                  setPrefsOpen(false);
+                  onToggleTimer?.(!timerOpen);
+                }}
+              />
+            )}
             {canShareToClub && onShareToClub && (
               <button
                 type="button"
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={handleShareToClub}
+                onClick={() => {
+                  handleShareToClub();
+                  setTocOpen(false);
+                  setPrefsOpen(false);
+                  onToggleTimer?.(false);
+                }}
                 aria-label="Share quote to Book Club"
                 title="Share highlighted text or chapter quote to your Book Club"
                 className="touch-target shrink-0 h-11 w-11 sm:w-auto sm:px-3 md:h-9 inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--r-chip)] hover:bg-[var(--r-chip-hover)] border border-[var(--r-rule)] hover:border-[var(--r-accent)]/55 text-[var(--r-ink)] text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors"
@@ -857,6 +939,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
               type="button"
               onClick={() => {
                 setTocOpen(false);
+                onToggleTimer?.(false);
                 setPrefsOpen((v) => !v);
               }}
               aria-expanded={prefsOpen}
@@ -894,6 +977,24 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
         </div>
 
         <div className="relative flex-1 min-h-0 flex flex-col">
+          {/* Quiet Reading Desk Timer Popover */}
+          {timer && timerOpen && (
+            <div
+              ref={timerPopoverRef}
+              role="region"
+              aria-label="Reading desk timer"
+              tabIndex={-1}
+              className="absolute right-[max(0.75rem,env(safe-area-inset-right,0px))] sm:right-[max(1.25rem,env(safe-area-inset-right,0px))] top-3 z-30 w-[312px] max-w-[calc(100%-1.5rem-env(safe-area-inset-left,0px)-env(safe-area-inset-right,0px))] max-h-[calc(100%-24px)] overflow-y-auto overscroll-contain rounded-[20px] bg-[var(--r-page)] border border-[var(--r-rule)] shadow-2xl p-4 focus:outline-none"
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              <ReadingTimerPanel
+                timer={timer}
+                variant="reader"
+                onClose={() => onToggleTimer?.(false)}
+              />
+            </div>
+          )}
+
           {/* Typography & Layout Popover */}
           {prefsOpen && (
             <div
@@ -1277,6 +1378,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
                   type="button"
                   onClick={() => {
                     setPrefsOpen(false);
+                    onToggleTimer?.(false);
                     setTocOpen((v) => !v);
                   }}
                   className="touch-target h-11 md:h-7 bg-transparent border-0 px-2.5 md:px-2 rounded-lg hover:bg-[var(--r-page)] text-[var(--r-text)] cursor-pointer font-mono-editorial text-[10.5px] truncate transition-colors"

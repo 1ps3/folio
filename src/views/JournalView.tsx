@@ -21,6 +21,8 @@ import { DownloadBar } from '../components/DownloadBar';
 import { nowReadingCta } from '../components/NowReadingPill';
 import { NO_FILE_LABEL, fileKind, fileSizeLabel, isOnKindle, todayIso } from '../format';
 import { playShelfSlide } from '../foley';
+import { ReadingTimerChip } from '../components/ReadingTimer';
+import type { ReadingTimerController } from '../components/ReadingTimer';
 import { seriesLabel } from '../libraryList';
 import type { Book, QueueJob, ReadingStatus } from '../types';
 
@@ -42,6 +44,8 @@ export interface JournalViewProps {
   onEditBook: (book: Book) => void;
   /** Opens the book's EPUB for reading. */
   onPreviewBook: (book: Book) => void;
+  timer?: ReadingTimerController;
+  onOpenTimer?: () => void;
   sendingId: string | null;
   /** All book ids currently being sent to Kindle concurrently. */
   sendingIds?: ReadonlySet<string>;
@@ -79,6 +83,8 @@ export const JournalView: React.FC<JournalViewProps> = ({
   onOpenAdd,
   onEditBook,
   onPreviewBook,
+  timer,
+  onOpenTimer,
   sendingId,
   sendingIds,
   kindleConfigured = false,
@@ -362,9 +368,12 @@ export const JournalView: React.FC<JournalViewProps> = ({
         </div>
       </header>
 
-      <p className="font-serif-editorial italic text-[13.5px] sm:text-[14px] text-[#8f887d] mt-0 mb-5">
-        {subtitle}
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 mt-0 mb-5">
+        <p className="font-serif-editorial italic text-[13.5px] sm:text-[14px] text-[#8f887d] m-0">
+          {subtitle}
+        </p>
+        {timer && onOpenTimer && <ReadingTimerChip timer={timer} onClick={onOpenTimer} />}
+      </div>
 
       {book ? (
         <div className="grid grid-cols-1 sm:grid-cols-[224px_minmax(0,1fr)] gap-6 sm:gap-10 items-center pt-1 pb-8 text-center sm:text-left">

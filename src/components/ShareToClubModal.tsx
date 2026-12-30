@@ -12,6 +12,8 @@ export interface ShareToClubModalProps {
   initialQuote: string;
   initialChapter?: string;
   bookTitle?: string;
+  /** Suspends capture-phase Escape dismissal while a higher modal (e.g. Command Palette) is open. */
+  suspended?: boolean;
   onShared: (clubName: string) => void;
   onClose: () => void;
 }
@@ -26,6 +28,7 @@ export const ShareToClubModal: React.FC<ShareToClubModalProps> = ({
   initialQuote,
   initialChapter = '',
   bookTitle = '',
+  suspended = false,
   onShared,
   onClose
 }) => {
@@ -48,11 +51,14 @@ export const ShareToClubModal: React.FC<ShareToClubModalProps> = ({
   const [reloadNonce, setReloadNonce] = useState(0);
 
   const submittingRef = useRef(false);
+  const suspendedRef = useRef(suspended);
+  suspendedRef.current = suspended;
 
   useDialogFocus(dialogRef);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (suspendedRef.current) return;
       if (e.key === 'Escape') {
         if (document.querySelector('[data-folio-select-listbox]')) return;
         e.preventDefault();

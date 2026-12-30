@@ -21,6 +21,8 @@ interface BookPeekProps {
   origin: HTMLElement | null;
   desk: Desk;
   onClose: () => void;
+  /** Suspends Escape handling while a higher modal (Command Palette, Timer, or Reader) is open. */
+  suspended?: boolean;
 }
 
 /** How long the book takes to travel back (.peek-book in index.css). */
@@ -174,7 +176,13 @@ const Lining: React.FC<{ version: Version; look: Look | null }> = ({ version, lo
  * a copy opens the cover onto that copy's first pages; nothing is fetched for
  * keeps until someone asks for it.
  */
-export const BookPeek: React.FC<BookPeekProps> = ({ versions, origin, desk, onClose }) => {
+export const BookPeek: React.FC<BookPeekProps> = ({
+  versions,
+  origin,
+  desk,
+  onClose,
+  suspended = false
+}) => {
   const [stage, setStage] = useState<'page' | 'held' | 'open' | 'back'>('page');
   const [chosen, setChosen] = useState<Version>(versions[0]);
   const [looks, setLooks] = useState<Record<string, Look>>({});
@@ -227,17 +235,19 @@ export const BookPeek: React.FC<BookPeekProps> = ({ versions, origin, desk, onCl
     leaving.current = window.setTimeout(onClose, window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : TRAVEL_MS);
   }, [origin, onClose]);
 
-  // Keys are taken before the page underneath sees them.
+  // Keys are taken before the page underneath sees them, unless a higher modal is active.
+  const keyStateRef = useRef({ open, putBack, suspended });
+  keyStateRef.current = { open, putBack, suspended };
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
+      if (keyStateRef.current.suspended || e.key !== 'Escape') return;
       e.stopPropagation();
-      if (open) setStage('held');
-      else putBack();
+      if (keyStateRef.current.open) setStage('held');
+      else keyStateRef.current.putBack();
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [open, putBack]);
+  }, []);
 
   // ── What it is about ──
 

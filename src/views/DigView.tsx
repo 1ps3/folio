@@ -44,6 +44,7 @@ export interface DigViewProps {
   directories: DirectorySource[];
   onOpenDirectories: () => void;
   onOpenScanner: () => void;
+  modalSuspended?: boolean;
   /** Optional joined Book Clubs for nominating search results to open club polls. */
   clubs?: ClubSummary[];
   /** Called after a search result is nominated to a club poll. */
@@ -384,6 +385,7 @@ export const DigView: React.FC<DigViewProps> = ({
   directories,
   onOpenDirectories,
   onOpenScanner,
+  modalSuspended = false,
   clubs,
   onNominatedToClub
 }) => {
@@ -969,6 +971,7 @@ export const DigView: React.FC<DigViewProps> = ({
           origin={held.origin}
           desk={desk}
           onClose={putBack}
+          suspended={modalSuspended}
         />
       )}
 

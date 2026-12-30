@@ -18,6 +18,7 @@ export interface TbrViewProps {
   /** Optional directory list so Row 2 mirrors DigView's Directories button identically. */
   directories?: DirectorySource[];
   onOpenDirectories?: () => void;
+  modalSuspended?: boolean;
 }
 
 /** Books to be read: saved from a search, fetched whenever their turn comes. */
@@ -27,7 +28,8 @@ export const TbrView: React.FC<TbrViewProps> = ({
   onFind,
   onRemove,
   directories,
-  onOpenDirectories
+  onOpenDirectories,
+  modalSuspended = false
 }) => {
   const { tbr: items, queue } = desk;
   const [query, setQuery] = useState('');
@@ -261,7 +263,14 @@ export const TbrView: React.FC<TbrViewProps> = ({
       )}
 
       {held && (
-        <BookPeek key={held.item.id} versions={[held.item]} origin={held.origin} desk={desk} onClose={putBack} />
+        <BookPeek
+          key={held.item.id}
+          versions={[held.item]}
+          origin={held.origin}
+          desk={desk}
+          onClose={putBack}
+          suspended={modalSuspended}
+        />
       )}
     </section>
   );

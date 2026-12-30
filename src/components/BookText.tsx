@@ -4,11 +4,13 @@ import type { PreviewChapter } from '../types';
 /** The colours of a paper page. BookText reads them from these variables; the reader has dark and sepia sets as well. */
 export const PAPER = {
   '--r-page': '#f3efe8', '--r-ink': '#171614', '--r-text': '#2b2824', '--r-muted': '#6f6a62', '--r-accent': '#a8385f',
+  '--r-brass': '#7a5b28', '--r-brass-deep': '#5d4520',
   '--r-rule': 'rgba(23, 22, 20, 0.16)', '--r-chip': '#e8e2d7', '--r-chip-hover': '#ddd5c7', colorScheme: 'light'
 } as React.CSSProperties;
 
 export const SEPIA = {
   '--r-page': '#ece2cf', '--r-ink': '#1d1711', '--r-text': '#332a20', '--r-muted': '#746656', '--r-accent': '#a8385f',
+  '--r-brass': '#6e5122', '--r-brass-deep': '#533d1a',
   '--r-rule': 'rgba(45, 34, 22, 0.16)', '--r-chip': '#e1d5be', '--r-chip-hover': '#d6c7ac', colorScheme: 'light'
 } as React.CSSProperties;
 
