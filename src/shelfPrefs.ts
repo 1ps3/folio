@@ -1,22 +1,26 @@
 import { useEffect, useState } from 'react';
 
-export type CabinetStyle = 'recessed' | 'paneled' | 'gallery' | 'rail' | 'original';
+import { DEFAULT_DESIGN, validateDesign } from './lib/shelfExport.ts';
+import type { BookPlacement, ShelfDesign } from './lib/shelfExport.ts';
+
 export type PropStyle = 'warm' | 'aged' | 'stamped' | 'original';
 export type CoverStatusStyle = 'ribbon' | 'baseline';
 export type EmptySceneVariant = 'waiting' | 'candle' | 'moth' | 'bookshop';
 
 export interface ShelfPrefs {
-  cabinetStyle: CabinetStyle;
+  library: ShelfDesign;
+  designs: Record<string, ShelfDesign>;
+  placements: Record<string, BookPlacement>;
   propStyle: PropStyle;
   coverStatusStyle: CoverStatusStyle;
-  decorEnabled: boolean;
 }
 
 export const DEFAULT_SHELF_PREFS: ShelfPrefs = {
-  cabinetStyle: 'recessed',
+  library: DEFAULT_DESIGN,
+  designs: {},
+  placements: {},
   propStyle: 'warm',
-  coverStatusStyle: 'ribbon',
-  decorEnabled: true
+  coverStatusStyle: 'ribbon'
 };
 
 const STORAGE_KEY = 'folio-shelf-prefs';
@@ -24,36 +28,50 @@ const LEGACY_DECOR_KEY = 'folio-shelf-decor';
 const EMPTY_SCENE_KEY = 'folio-empty-scene';
 const CHANGE_EVENT = 'folio-shelf-prefs-change';
 
-const CABINET_VALUES: readonly CabinetStyle[] = ['recessed', 'paneled', 'gallery', 'rail', 'original'];
 const PROP_VALUES: readonly PropStyle[] = ['warm', 'aged', 'stamped', 'original'];
 const COVER_STATUS_VALUES: readonly CoverStatusStyle[] = ['ribbon', 'baseline'];
 const EMPTY_SCENES: readonly EmptySceneVariant[] = ['waiting', 'candle', 'moth', 'bookshop'];
 
 let fallbackPrefs: ShelfPrefs | null = null;
 
+export function migrateShelfPrefs(input: unknown, legacyDecor: string | null = null): ShelfPrefs {
+  const old = (input ?? {}) as Partial<ShelfPrefs> & { decorEnabled?: boolean };
+  const prefs: ShelfPrefs = {
+    library: {
+      ...DEFAULT_DESIGN,
+      decor: typeof old.decorEnabled === 'boolean' ? old.decorEnabled : legacyDecor !== 'off'
+    },
+    designs: {},
+    placements: {},
+    propStyle: old.propStyle && PROP_VALUES.includes(old.propStyle) ? old.propStyle : DEFAULT_SHELF_PREFS.propStyle,
+    coverStatusStyle: old.coverStatusStyle && COVER_STATUS_VALUES.includes(old.coverStatusStyle)
+      ? old.coverStatusStyle : DEFAULT_SHELF_PREFS.coverStatusStyle
+  };
+  if (old.library) {
+    try { prefs.library = validateDesign(old.library); } catch { /* Keep migrated defaults. */ }
+  }
+  for (const [id, value] of Object.entries(old.designs ?? {})) {
+    if (id === '__proto__') continue;
+    try { prefs.designs[id] = validateDesign(value); } catch { /* Ignore just this damaged override. */ }
+  }
+  for (const [id, p] of Object.entries(old.placements ?? {})) {
+    if (id !== '__proto__' && (p?.display === 'face' || p?.display === 'spine') &&
+        (p.lean_deg === null || (Number.isFinite(p.lean_deg) && Math.abs(p.lean_deg) <= 3.5))) {
+      prefs.placements[id] = { display: p.display, lean_deg: p.lean_deg };
+    }
+  }
+  return prefs;
+}
+
+export function designFor(prefs: ShelfPrefs, id: string): ShelfDesign {
+  return Object.hasOwn(prefs.designs, id) ? prefs.designs[id] : prefs.library;
+}
+
 export function readShelfPrefs(): ShelfPrefs {
   if (fallbackPrefs) return fallbackPrefs;
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    const parsed = raw ? (JSON.parse(raw) as Partial<ShelfPrefs>) : {};
-    const legacyDecor = window.localStorage.getItem(LEGACY_DECOR_KEY);
-    return {
-      cabinetStyle: CABINET_VALUES.includes(parsed.cabinetStyle as CabinetStyle)
-        ? (parsed.cabinetStyle as CabinetStyle)
-        : DEFAULT_SHELF_PREFS.cabinetStyle,
-      propStyle: PROP_VALUES.includes(parsed.propStyle as PropStyle)
-        ? (parsed.propStyle as PropStyle)
-        : DEFAULT_SHELF_PREFS.propStyle,
-      coverStatusStyle: COVER_STATUS_VALUES.includes(parsed.coverStatusStyle as CoverStatusStyle)
-        ? (parsed.coverStatusStyle as CoverStatusStyle)
-        : DEFAULT_SHELF_PREFS.coverStatusStyle,
-      decorEnabled:
-        typeof parsed.decorEnabled === 'boolean'
-          ? parsed.decorEnabled
-          : legacyDecor !== null
-            ? legacyDecor !== 'off'
-            : DEFAULT_SHELF_PREFS.decorEnabled
-    };
+    return migrateShelfPrefs(raw ? JSON.parse(raw) : {}, window.localStorage.getItem(LEGACY_DECOR_KEY));
   } catch {
     return DEFAULT_SHELF_PREFS;
   }
@@ -63,7 +81,7 @@ export function writeShelfPrefs(patch: Partial<ShelfPrefs>): ShelfPrefs {
   const next: ShelfPrefs = { ...(fallbackPrefs ?? readShelfPrefs()), ...patch };
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    window.localStorage.setItem(LEGACY_DECOR_KEY, next.decorEnabled ? 'on' : 'off');
+    window.localStorage.setItem(LEGACY_DECOR_KEY, next.library.decor ? 'on' : 'off');
     fallbackPrefs = null;
   } catch {
     // Storage unavailable; keep updated prefs in memory for this session.
@@ -76,7 +94,6 @@ export function writeShelfPrefs(patch: Partial<ShelfPrefs>): ShelfPrefs {
 export function useShelfPrefs(): {
   prefs: ShelfPrefs;
   updatePrefs: (patch: Partial<ShelfPrefs>) => void;
-  resetPrefs: () => void;
 } {
   const [prefs, setPrefs] = useState<ShelfPrefs>(readShelfPrefs);
 
@@ -91,8 +108,7 @@ export function useShelfPrefs(): {
 
   return {
     prefs,
-    updatePrefs: (patch) => setPrefs(writeShelfPrefs(patch)),
-    resetPrefs: () => setPrefs(writeShelfPrefs(DEFAULT_SHELF_PREFS))
+    updatePrefs: (patch) => setPrefs(writeShelfPrefs(patch))
   };
 }
 

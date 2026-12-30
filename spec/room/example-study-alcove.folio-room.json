@@ -1,0 +1,179 @@
+{
+  "schema": "folio.room.v2",
+  "mode": "full_room",
+  "name": "Study Alcove Hybrid",
+  "preset_id": "study_alcove",
+  "wall": { "finish": "espresso_plaster", "tint": "#2b211e" },
+  "grid_unit": 24,
+  "tier_pitch": 288,
+  "bay_width": 456,
+  "shelves": [
+    {
+      "id": "classics", "x": 0, "y": 0, "w": 456, "kind": "shelf", "joinable": true,
+      "name": "The Classics", "finish": "foil", "material": "smoked_walnut", "wood": "#493427",
+      "light": "spot", "light_color": "#ffcd88", "light_power": 77,
+      "bind": { "kind": "tag", "value": "Classics Archive" }
+    },
+    {
+      "id": "study", "x": 456, "y": 0, "w": 456, "kind": "shelf", "joinable": true,
+      "name": "Study · Wall A", "finish": "plaque", "material": "smoked_walnut", "wood": "#493427",
+      "light": "spot", "light_color": "#ffcd88", "light_power": 99,
+      "bind": { "kind": "room_name", "value": "Study" }
+    },
+    {
+      "id": "own", "x": 0, "y": 288, "w": 456, "kind": "shelf", "joinable": true,
+      "name": "A Room of One’s Own", "finish": "foil", "material": "smoked_walnut", "wood": "#493427",
+      "light": "spot", "light_color": "#ffcd88", "light_power": 69,
+      "bind": { "kind": "tag", "value": "Classics Archive" }
+    },
+    {
+      "id": "voyages", "x": 456, "y": 288, "w": 456, "kind": "shelf", "joinable": true,
+      "name": "Voyages", "finish": "foil", "material": "smoked_walnut", "wood": "#493427",
+      "light": "spot", "light_color": "#ffcd88", "light_power": 74,
+      "bind": { "kind": "room_name", "value": "Study" }
+    },
+    {
+      "id": "midnight", "x": 1008, "y": 0, "w": 456, "kind": "shelf", "joinable": true,
+      "name": "After Midnight", "finish": "foil", "material": "smoked_walnut", "wood": "#493427",
+      "light": "led", "light_color": "#ff9d81", "light_power": 82,
+      "bind": { "kind": "tag", "value": "Gothic Corner" }
+    },
+    {
+      "id": "bedside", "x": 1056, "y": 288, "w": 384, "kind": "stack", "joinable": false,
+      "name": "Bedside Stack", "finish": "foil", "material": "smoked_walnut", "wood": "#493427",
+      "light": "fairy", "light_color": "#ffbf67", "light_power": 93,
+      "bind": { "kind": "tag", "value": "Bedside Stack" }
+    }
+  ],
+  "objects": [
+    {
+      "id": "ivy", "type": "ivy", "shelf_id": "classics", "x": 365, "y": 0, "angle": 0, "scale": 0.96,
+      "text": "", "by": "", "variant": null
+    },
+    {
+      "id": "sphere", "type": "sphere", "shelf_id": "voyages", "x": 350, "y": 0, "angle": 0, "scale": 1,
+      "text": "", "by": "", "variant": null
+    },
+    {
+      "id": "candle", "type": "candle", "shelf_id": "bedside", "x": 315, "y": 0, "angle": 0, "scale": 1.12,
+      "text": "", "by": "", "variant": null
+    },
+    {
+      "id": "note", "type": "note", "shelf_id": "midnight", "x": 348, "y": -117, "angle": 6, "scale": 0.94,
+      "text": "Whatever our souls are made of, his and mine are the same.", "by": "Emily Brontë", "variant": null
+    },
+    {
+      "id": "wax", "type": "wax", "shelf_id": "midnight", "x": 403, "y": -42, "angle": 12, "scale": 0.84,
+      "text": "", "by": "", "variant": null
+    },
+    {
+      "id": "moon", "type": "moon", "shelf_id": "midnight", "x": 384, "y": -242, "angle": 7, "scale": 0.94,
+      "text": "", "by": "", "variant": null
+    },
+    {
+      "id": "lamp", "type": "lamp", "shelf_id": "own", "x": 75, "y": 0, "angle": 0, "scale": 0.76,
+      "text": "", "by": "", "variant": null
+    },
+    {
+      "id": "coffee", "type": "coffee", "shelf_id": "voyages", "x": 69, "y": 0, "angle": 0, "scale": 0.84,
+      "text": "", "by": "", "variant": null
+    },
+    {
+      "id": "end", "type": "end", "shelf_id": "classics", "x": 54, "y": 0, "angle": 0, "scale": 0.78,
+      "text": "", "by": "", "variant": null
+    },
+    {
+      "id": "badge", "type": "badge", "shelf_id": null, "x": 1164, "y": -317, "angle": -4, "scale": 1,
+      "text": "Midnight Reads", "by": "", "variant": "parchment"
+    },
+    {
+      "id": "extra_plate", "type": "extra_plate", "shelf_id": "study", "x": 228, "y": -284, "angle": 0, "scale": 1,
+      "text": "EX LIBRIS · STUDY", "by": "", "variant": null
+    },
+    {
+      "id": "due", "type": "due", "shelf_id": null, "x": -75, "y": 164, "angle": -9, "scale": 0.84,
+      "text": "", "by": "", "variant": null
+    },
+    {
+      "id": "crest", "type": "crest", "shelf_id": "own", "x": 383, "y": 17, "angle": 0, "scale": 0.77,
+      "text": "", "by": "", "variant": null
+    },
+    {
+      "id": "folio_seal", "type": "folio_seal", "shelf_id": "classics", "x": 90, "y": 17, "angle": 8, "scale": 0.77,
+      "text": "", "by": "", "variant": null
+    },
+    {
+      "id": "cat_sticker", "type": "cat_sticker", "shelf_id": null, "x": 1510, "y": -48, "angle": 8, "scale": 0.92,
+      "text": "", "by": "", "variant": null
+    },
+    {
+      "id": "cup_sticker", "type": "cup_sticker", "shelf_id": null, "x": 1492, "y": 238, "angle": -7, "scale": 0.9,
+      "text": "", "by": "", "variant": null
+    }
+  ],
+  "strings": [],
+  "book_overrides": [
+    { "book_ref": "bk-dalloway", "shelf_id": "classics", "order": 0, "pose": "spine", "binding_style": "modern_cloth", "ribbon": false },
+    { "book_ref": "bk-janeeyre", "shelf_id": "classics", "order": 1, "pose": "face", "binding_style": "raised_hub", "ribbon": false },
+    { "book_ref": "bk-gatsby", "shelf_id": "study", "order": 0, "pose": "lean", "binding_style": "ornamental", "ribbon": false },
+    { "book_ref": "bk-montecristo", "shelf_id": "study", "order": 1, "pose": "face", "binding_style": "raised_hub", "ribbon": true },
+    { "book_ref": "bk-doriangray", "shelf_id": "study", "order": 2, "pose": "face", "binding_style": "pasted_label", "ribbon": false },
+    { "book_ref": "bk-wuthering", "shelf_id": "own", "order": 0, "pose": "face", "binding_style": "raised_hub", "ribbon": false },
+    { "book_ref": "bk-pride", "shelf_id": "own", "order": 1, "pose": "face", "binding_style": "ornamental", "ribbon": false },
+    { "book_ref": "bk-mobydick", "shelf_id": "voyages", "order": 0, "pose": "face", "binding_style": "pasted_label", "ribbon": false },
+    { "book_ref": "bk-dracula", "shelf_id": "midnight", "order": 0, "pose": "face", "binding_style": "ornamental", "ribbon": false },
+    { "book_ref": "bk-frankenstein", "shelf_id": "midnight", "order": 1, "pose": "spine", "binding_style": "chapbook", "ribbon": false },
+    { "book_ref": "bk-treasure", "shelf_id": "bedside", "order": 0, "pose": "stack", "binding_style": "raised_hub", "ribbon": false },
+    { "book_ref": "bk-warworlds", "shelf_id": "bedside", "order": 1, "pose": "stack", "binding_style": "ornamental", "ribbon": false }
+  ],
+  "books": [
+    {
+      "book_ref": "bk-dalloway", "title": "Mrs. Dalloway", "author": "Virginia Woolf", "isbn": "", "pages": 194,
+      "cover_url": "/covers/dalloway.jpg", "spine_color": "#dec8a6", "spine_dark": "#8f7556", "marginalia": ""
+    },
+    {
+      "book_ref": "bk-janeeyre", "title": "Jane Eyre", "author": "Charlotte Brontë", "isbn": "", "pages": 532,
+      "cover_url": "/covers/janeeyre.jpg", "spine_color": "#39382c", "spine_dark": "#24231b", "marginalia": ""
+    },
+    {
+      "book_ref": "bk-gatsby", "title": "The Great Gatsby", "author": "F. Scott Fitzgerald", "isbn": "", "pages": 180,
+      "cover_url": "/covers/gatsby.jpg", "spine_color": "#125163", "spine_dark": "#0b323e", "marginalia": ""
+    },
+    {
+      "book_ref": "bk-montecristo", "title": "The Count of Monte Cristo", "author": "Alexandre Dumas", "isbn": "", "pages": 1276,
+      "cover_url": "/covers/montecristo.jpg", "spine_color": "#802722", "spine_dark": "#521915", "marginalia": ""
+    },
+    {
+      "book_ref": "bk-doriangray", "title": "The Picture of Dorian Gray", "author": "Oscar Wilde", "isbn": "", "pages": 254,
+      "cover_url": "/covers/doriangray.jpg", "spine_color": "#273e31", "spine_dark": "#18261e", "marginalia": ""
+    },
+    {
+      "book_ref": "bk-wuthering", "title": "Wuthering Heights", "author": "Emily Brontë", "isbn": "", "pages": 416,
+      "cover_url": "/covers/wuthering.jpg", "spine_color": "#344c3c", "spine_dark": "#203025", "marginalia": ""
+    },
+    {
+      "book_ref": "bk-pride", "title": "Pride and Prejudice", "author": "Jane Austen", "isbn": "", "pages": 432,
+      "cover_url": "/covers/pride.jpg", "spine_color": "#934951", "spine_dark": "#5c2e33", "marginalia": ""
+    },
+    {
+      "book_ref": "bk-mobydick", "title": "Moby Dick", "author": "Herman Melville", "isbn": "", "pages": 720,
+      "cover_url": "/covers/mobydick.jpg", "spine_color": "#19384b", "spine_dark": "#10232f", "marginalia": ""
+    },
+    {
+      "book_ref": "bk-dracula", "title": "Dracula", "author": "Bram Stoker", "isbn": "", "pages": 418,
+      "cover_url": "/covers/dracula.jpg", "spine_color": "#571a21", "spine_dark": "#361014", "marginalia": ""
+    },
+    {
+      "book_ref": "bk-frankenstein", "title": "Frankenstein", "author": "Mary Shelley", "isbn": "", "pages": 280,
+      "cover_url": "/covers/frankenstein.jpg", "spine_color": "#3c503c", "spine_dark": "#253225", "marginalia": ""
+    },
+    {
+      "book_ref": "bk-treasure", "title": "Treasure Island", "author": "R. L. Stevenson", "isbn": "", "pages": 292,
+      "cover_url": "/covers/treasure.jpg", "spine_color": "#78432c", "spine_dark": "#4b2a1b", "marginalia": ""
+    },
+    {
+      "book_ref": "bk-warworlds", "title": "The War of the Worlds", "author": "H. G. Wells", "isbn": "", "pages": 224,
+      "cover_url": "/covers/warworlds.jpg", "spine_color": "#803023", "spine_dark": "#501e16", "marginalia": ""
+    }
+  ]
+}

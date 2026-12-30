@@ -52,12 +52,12 @@ export function liveVersion<T extends WantedBook>(versions: T[], { books, queue,
 
 const formatWord = (format: string) => (/pdf/i.test(format) ? 'PDF' : 'EPUB');
 
-const LINK_BTN =
-  'inline-flex items-center justify-center min-h-[40px] sm:min-h-0 [@media(pointer:coarse)]:min-h-[42px] py-2 sm:py-0 px-1 sm:px-0 bg-transparent border-0 font-mono-editorial text-[11px] whitespace-nowrap cursor-pointer transition-colors';
+const LINK =
+  'touch-target inline-flex items-center justify-center min-h-11 md:min-h-0 bg-transparent border-0 p-0 font-mono-editorial text-[11px] whitespace-nowrap cursor-pointer transition-colors';
 const BUTTON =
   'h-11 px-3.5 sm:px-5 rounded-full text-[13px] sm:text-[13.5px] font-medium whitespace-nowrap cursor-pointer transition-colors';
-const COMPACT_BTN =
-  'inline-flex items-center justify-center min-h-[40px] sm:min-h-[32px] [@media(pointer:coarse)]:min-h-[42px] px-3 py-1.5 rounded-md font-mono-editorial text-[11px] whitespace-nowrap cursor-pointer transition-colors';
+const COMPACT =
+  'touch-target inline-flex items-center justify-center min-h-11 md:min-h-8 px-3 py-1.5 rounded-md font-mono-editorial text-[11px] whitespace-nowrap cursor-pointer transition-colors';
 
 interface ResultActionsProps {
   item: WantedBook;
@@ -162,7 +162,7 @@ export const ResultActions: React.FC<ResultActionsProps> = ({
               type="button"
               autoFocus
               onClick={() => setConfirming(false)}
-              className="min-h-[40px] sm:min-h-0 [@media(pointer:coarse)]:min-h-[40px] bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/15 rounded-md px-2.5 py-1.5 font-mono-editorial text-[11px] text-[#f4f1ea] cursor-pointer"
+              className="touch-target min-h-11 md:min-h-0 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/15 rounded-md px-3 md:px-2.5 py-2 md:py-1.5 font-mono-editorial text-[11px] text-[#f4f1ea] cursor-pointer"
             >
               No, keep one
             </button>
@@ -171,7 +171,7 @@ export const ResultActions: React.FC<ResultActionsProps> = ({
               disabled={offline}
               title={offline ? offlineTitle : undefined}
               onClick={acquire}
-              className="min-h-[40px] sm:min-h-0 [@media(pointer:coarse)]:min-h-[40px] bg-transparent border border-[#f4f1ea]/15 hover:border-[#e2729b] rounded-md px-2.5 py-1.5 font-mono-editorial text-[11px] text-[#968f84] hover:text-[#f4f1ea] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+              className="touch-target-sq min-h-11 min-w-11 md:min-h-0 md:min-w-0 bg-transparent border border-[#f4f1ea]/15 hover:border-[#e2729b] rounded-md px-3 md:px-2.5 py-2 md:py-1.5 font-mono-editorial text-[11px] text-[#968f84] hover:text-[#f4f1ea] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             >
               Yes
             </button>
@@ -180,7 +180,7 @@ export const ResultActions: React.FC<ResultActionsProps> = ({
       ) : (
         <div
           className={`flex items-center flex-wrap ${side} ${
-            buttons ? 'gap-x-2 sm:gap-x-3 gap-y-1.5' : compact ? 'gap-2' : 'gap-x-3 gap-y-0.5 sm:gap-y-1.5 mt-0.5'
+            buttons ? 'gap-x-2 sm:gap-x-3 gap-y-1.5' : compact ? 'gap-2' : 'gap-x-3 gap-y-1.5 mt-0.5'
           }`}
         >
           <button
@@ -199,14 +199,14 @@ export const ResultActions: React.FC<ResultActionsProps> = ({
                         : 'bg-[#a8385f] hover:bg-[#b63b66] text-[#f4f1ea]'
                   }`
                 : compact
-                  ? `${COMPACT_BTN} border ${
+                  ? `${COMPACT} border ${
                       done
                         ? 'border-[#86efac]/30 bg-[#86efac]/10 text-[#86efac] cursor-default'
                         : offline
                           ? 'border-[#f4f1ea]/12 bg-[#1e1d1b]/60 text-[#968f84] opacity-55 cursor-not-allowed'
                           : 'border-[#f4f1ea]/15 hover:border-[#e2729b]/60 bg-[#1e1d1b] hover:bg-[#262421] text-[#f4f1ea] hover:text-[#e2729b]'
                     }`
-                  : `${LINK_BTN} ${
+                  : `${LINK} ${
                       done
                         ? 'text-[#86efac] cursor-default'
                         : offline
@@ -255,7 +255,7 @@ export const ResultActions: React.FC<ResultActionsProps> = ({
                           ? 'border-[#86efac]/50 text-[#86efac]'
                           : 'border-[#f4f1ea]/20 hover:border-[#f4f1ea]/50 text-[#c9c4ba]'
                     }`
-                  : `${LINK_BTN} ${
+                  : `${LINK} ${
                       offline
                         ? 'text-[#968f84] opacity-50 cursor-not-allowed'
                         : listed

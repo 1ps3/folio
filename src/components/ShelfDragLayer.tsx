@@ -51,7 +51,7 @@ const LIFT: Modifier[] = [({ transform }) => ({ ...transform, y: transform.y - 2
 // Above every spine (up to 20), below the marker, and below the app's header and bottom bar (40).
 const LIFTED_Z = 30;
 
-const SETTLE = { duration: 200, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' };
+const SETTLE = { duration: 360, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' };
 
 const SPINE_STYLE: React.CSSProperties = {
   touchAction: 'manipulation',
@@ -173,6 +173,8 @@ function followPointer(onMove: (point: Point) => void): () => void {
 }
 
 interface ShelfSpineProps {
+  display?: 'spine' | 'face';
+  narrow?: boolean;
   book: Book;
   pulled: boolean;
   /** Organic lean in degrees on the shelf. */
@@ -193,6 +195,8 @@ interface ShelfSpineProps {
 /** A spine on the shelf that can be picked up. The spine itself is the unified Book3D. */
 export const ShelfSpine: React.FC<ShelfSpineProps> = ({
   book,
+  display,
+  narrow,
   pulled,
   tilt = 0,
   marginLeft = 0,
@@ -206,6 +210,8 @@ export const ShelfSpine: React.FC<ShelfSpineProps> = ({
   return (
     <SpineBook
       book={book}
+      display={display}
+      narrow={narrow}
       pulled={pulled}
       tilt={chosen !== undefined || Boolean(book.lent_to) ? 0 : tilt}
       ribbonTone={ribbonTone}
@@ -237,6 +243,8 @@ type SpineBookProps = Omit<ShelfSpineProps, 'chosen' | 'fixed' | 'marginLeft'> &
 const SpineBook: React.FC<SpineBookProps> = ({ book, tilt, ribbonTone, rouletteLit, ...rest }) => (
   <Book3D
     title={book.title}
+    bookId={book.id}
+    author={book.author}
     coverUrl={book.cover_url}
     spineColor={book.spine_color}
     spineDark={book.spine_dark}
@@ -253,6 +261,8 @@ const SpineBook: React.FC<SpineBookProps> = ({ book, tilt, ribbonTone, rouletteL
 );
 
 interface ShelfDragLayerProps {
+  narrow: boolean;
+  placements: Record<string, { display: 'spine' | 'face' }>;
   /** The bookcase around the tiers. A drop outside it changes nothing. */
   bookcase: HTMLElement | null;
   /** The books on show, in order. */
@@ -265,6 +275,8 @@ interface ShelfDragLayerProps {
 /** Lets the spines inside it be dragged to another place: the lifted copy, the marker and the drop. */
 export const ShelfDragLayer: React.FC<ShelfDragLayerProps> = ({
   bookcase,
+  narrow,
+  placements,
   books,
   pulledId,
   onPlaceBook,
@@ -384,6 +396,8 @@ export const ShelfDragLayer: React.FC<ShelfDragLayerProps> = ({
             >
               <SpineBook
                 book={lifted}
+                display={placements[lifted.id]?.display}
+                narrow={narrow}
                 pulled={lifted.id === pulledId}
                 onClick={() => undefined}
                 slotProps={{ 'aria-hidden': true, tabIndex: -1 }}

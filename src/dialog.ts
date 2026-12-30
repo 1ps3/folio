@@ -43,6 +43,7 @@ function addSiblingInertTargets(from: HTMLElement, stopAt: HTMLElement, targets:
         child instanceof HTMLElement &&
         child.tagName !== 'SCRIPT' &&
         child.tagName !== 'STYLE' &&
+        !child.hasAttribute('data-folio-select-listbox') &&
         !isLiveRegion(child) &&
         !child.contains(from)
       ) {
@@ -140,7 +141,7 @@ export function useDialogFocus(dialog: RefObject<HTMLElement | null>, active = t
     }
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Tab') return;
+      if (e.defaultPrevented || e.key !== 'Tab') return;
       if (dialogStack[dialogStack.length - 1] !== entry) return;
 
       const focusables = getFocusableElements(el);

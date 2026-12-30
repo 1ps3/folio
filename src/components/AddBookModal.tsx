@@ -27,11 +27,14 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
   const dialogRef = useRef<HTMLDivElement>(null);
   useDialogFocus(dialogRef, open);
 
-  // Escape closes the dialog, like tapping outside it.
+  // Escape closes the dialog, like tapping outside it, unless a portaled FolioSelect or higher modal is open.
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key !== 'Escape') return;
+      if (dialogRef.current?.inert || dialogRef.current?.closest('[inert]')) return;
+      if (e.defaultPrevented || document.querySelector('[data-folio-select-listbox]')) return;
+      onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -40,13 +43,12 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
   return (
     <div
       aria-hidden={!open}
-      className={`${open ? 'flex' : 'hidden'} fixed inset-0 z-50 bg-black/70 backdrop-blur-sm items-end sm:items-center justify-center p-0 sm:p-4`}
+      className={`${open ? 'flex' : 'hidden'} fixed inset-0 z-50 bg-black/70 backdrop-blur-sm items-end sm:items-center justify-center p-0 sm:p-5`}
       onMouseDown={(e) => {
         // A press on the dimmed backdrop itself, not one that started inside the dialog.
-        if (e.target === e.currentTarget) {
-          e.preventDefault();
-          onClose();
-        }
+        if (e.target !== e.currentTarget) return;
+        e.preventDefault();
+        onClose();
       }}
     >
       <div
@@ -55,25 +57,27 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({
         aria-modal={open ? 'true' : undefined}
         aria-labelledby="add-book-title"
         tabIndex={-1}
-        className="w-full sm:max-w-[460px] max-h-[calc(100dvh-env(safe-area-inset-top,0px)-12px)] overflow-y-auto bg-[#171614] border border-[#f4f1ea]/15 rounded-t-2xl sm:rounded-2xl p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:pb-5 shadow-2xl focus:outline-none"
+        className="w-full sm:max-w-[468px] max-h-[calc(100dvh-env(safe-area-inset-top,0px)-12px)] sm:max-h-[min(90dvh,820px)] flex flex-col overflow-hidden bg-[#171614] border border-[#f4f1ea]/15 rounded-t-[24px] sm:rounded-[24px] shadow-2xl focus:outline-none"
       >
-        <div className="flex items-center justify-between pb-3 mb-4 border-b border-[#f4f1ea]/10">
-          <h3 id="add-book-title" className="font-serif-editorial italic text-[22px] text-[#f4f1ea] m-0">
+        <div className="shrink-0 flex items-center justify-between gap-3 pl-5 pr-3.5 pt-3.5 pb-3.5 sm:pl-6 sm:pr-4 sm:pt-4 sm:pb-4 border-b border-[#f4f1ea]/10">
+          <h3 id="add-book-title" className="font-serif-editorial italic text-[22px] leading-tight text-[#f4f1ea] m-0">
             Add to your shelf
           </h3>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="w-11 h-11 sm:w-9 sm:h-9 -mr-2 grid place-items-center rounded-lg bg-transparent border-0 text-[#968f84] hover:text-[#f4f1ea] cursor-pointer"
+            className="touch-target-sq shrink-0 w-11 h-11 md:w-9 md:h-9 grid place-items-center rounded-full bg-[#f4f1ea]/[0.05] hover:bg-[#f4f1ea]/[0.11] border border-[#f4f1ea]/10 text-[#968f84] hover:text-[#f4f1ea] cursor-pointer transition-colors"
           >
-            <X size={18} />
+            <X size={17} />
           </button>
         </div>
 
         <AddBookForm
           active={open}
           offline={offline}
+          modalFooter
+          onCancel={onClose}
           books={books}
           shelves={shelves}
           onCreated={onCreated}

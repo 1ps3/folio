@@ -1,3 +1,4 @@
+import { roomRoutes } from './room.mjs';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -17,6 +18,7 @@ import {
   getBookRow,
   getSettingsMap,
   insertBook,
+  initPersonalLibrary,
   internalSecret,
   listBooks,
   moveBookToPosition,
@@ -40,11 +42,21 @@ import {
   validateServerDirPath
 } from './directories.mjs';
 import { cacheCover, enqueueAcquisition, fetchOfferedCover, removeStaleDownloads, sniffBookFile } from './acquire.mjs';
-import { parseAllowedOrigins, parseTrustProxy, registerSecurity } from './auth.mjs';
+import {
+  clubCorsHeaders,
+  matchedAllowedOrigin,
+  parseAllowedOrigins,
+  parseClubsEnabled,
+  parseMode,
+  parseTrustProxy,
+  registerSecurity
+} from './auth.mjs';
+import { createClubsAuth } from './clubs-auth.mjs';
+import { registerClubRoutes } from './clubs.mjs';
 import { readEpubChapter, readEpubInfo } from './epub.mjs';
 import { UserError, errorMessage } from './errors.mjs';
 import { extractDigScope, scoreSearchResult, suggestDigCorrection } from './fuzzy.mjs';
-import { deliverBookToKindle, safeFileBase, sendKindleTest } from './kindle.mjs';
+import { deliverBookToKindle, isKindleConfigured, safeFileBase, sendKindleTest } from './kindle.mjs';
 import { classifyAddress } from './net.mjs';
 import {
   DEFAULT_COVER,
@@ -224,40 +236,71 @@ function previewFile(bookId) {
   return file;
 }
 
+export { parseClubsEnabled, parseMode };
+
 /**
  * Builds the Fastify app.
  *
  * options:
  *   distDir         folder holding the built front end (default: dist/ next to server/)
- *   auth            { username, password }; an empty password leaves sign-in off
- *   allowedOrigins  a Set of extra origins whose pages may send writes (reverse proxies)
+ *   mode            'all' (default) or 'clubs' (dedicated Book Clubs Hub)
+ *   clubsEnabled    whether /api/clubs/* is enabled (default true; required true in 'clubs' mode)
+ *   clubsAuth       options object for createClubsAuth(), or an already-created clubsAuth instance
+ *   auth            { username, password }; an empty password leaves sign-in off (always off in 'clubs' mode)
+ *   allowedOrigins  a Set (or comma-separated string/array) of extra origins allowed for writes & club CORS
  *   trustProxy      addresses or ranges of the reverse proxies whose X-Forwarded-For is believed, or false
  *   logLevel        pino level, or 'silent'
  */
 export async function buildApp(options = {}) {
-  const {
-    distDir = path.join(ROOT_DIR, 'dist'),
-    auth = { username: process.env.FOLIO_USER || 'folio', password: process.env.FOLIO_PASSWORD || '' },
-    allowedOrigins = parseAllowedOrigins(process.env.FOLIO_ALLOWED_ORIGINS),
-    trustProxy = parseTrustProxy(process.env.FOLIO_TRUST_PROXY),
-    logLevel = process.env.LOG_LEVEL || 'warn'
-  } = options;
+  const mode = parseMode(options.mode ?? process.env.FOLIO_MODE);
+  const clubsEnabled = parseClubsEnabled(options.clubsEnabled ?? process.env.FOLIO_CLUBS_ENABLED, mode);
+
+  const distDir = options.distDir ?? path.join(ROOT_DIR, 'dist');
+  const auth = options.auth ?? {
+    username: process.env.FOLIO_USER || 'folio',
+    password: process.env.FOLIO_PASSWORD || ''
+  };
+  const allowedOrigins =
+    options.allowedOrigins instanceof Set
+      ? options.allowedOrigins
+      : Array.isArray(options.allowedOrigins)
+        ? parseAllowedOrigins(options.allowedOrigins.join(','))
+        : parseAllowedOrigins(options.allowedOrigins ?? process.env.FOLIO_ALLOWED_ORIGINS);
+  const trustProxy =
+    options.trustProxy !== undefined ? options.trustProxy : parseTrustProxy(process.env.FOLIO_TRUST_PROXY);
+  const logLevel = options.logLevel ?? (process.env.LOG_LEVEL || 'warn');
+
+  const resolvedClubsAuth = clubsEnabled
+    ? typeof options.clubsAuth?.registerClubAuthRoutes === 'function'
+      ? options.clubsAuth
+      : createClubsAuth({ trustProxy: Boolean(trustProxy), ...(options.clubsAuth || {}) })
+    : null;
 
   // With a proxy named, `req.ip` is the visitor's own address as that proxy
   // reports it. The sign-in lockout counts by it (auth.mjs).
   const app = Fastify({ logger: logLevel === 'silent' ? false : { level: logLevel }, trustProxy });
+  const personalPassword = mode === 'clubs' ? '' : auth.password || '';
   const { authEnabled, hasSignedSession } = registerSecurity(app, {
     username: auth.username || 'folio',
-    password: auth.password || '',
-    sessionSecret: auth.password ? internalSecret('session') : '',
+    password: personalPassword,
+    sessionSecret: personalPassword ? internalSecret('session') : '',
     allowedOrigins,
-    trustProxy: Boolean(trustProxy)
+    trustProxy: Boolean(trustProxy),
+    clubsEnabled
   });
   app.decorate('authEnabled', authEnabled);
+  app.decorate('mode', mode);
+  app.decorate('clubsEnabled', clubsEnabled);
+  app.decorate(
+    'clubAuthProviders',
+    resolvedClubsAuth ? resolvedClubsAuth.providers() : { local: false, apple: false, google: false }
+  );
 
   // A JSON content type on a request that has no body (older builds of the
   // front end sent that on every DELETE) is a request without a body, not an error.
   app.addHook('onRequest', async (req) => {
+    // A room replacement always expects JSON, even on a lengthless stream.
+    if (req.method === 'PUT' && req.routeOptions.url === '/api/room') return;
     if (!String(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) return;
     const length = req.headers['content-length'];
     if (req.headers['transfer-encoding'] === undefined && (length === undefined || length === '0')) {
@@ -265,6 +308,139 @@ export async function buildApp(options = {}) {
     }
   });
 
+  if (clubsEnabled) {
+    app.addHook('onRequest', async (req, reply) => {
+      const pathname = req.url.split('?')[0];
+      if (pathname !== '/api/clubs' && !pathname.startsWith('/api/clubs/')) return undefined;
+      const origin = matchedAllowedOrigin(req, allowedOrigins);
+      if (!origin) return undefined;
+      if (req.method === 'OPTIONS') {
+        for (const [k, v] of Object.entries(clubCorsHeaders(origin))) {
+          reply.header(k, v);
+        }
+        reply.code(204).send();
+        return reply;
+      }
+      return undefined;
+    });
+
+    app.addHook('onSend', async (req, reply, payload) => {
+      const pathname = req.url.split('?')[0];
+      if (pathname !== '/api/clubs' && !pathname.startsWith('/api/clubs/')) return payload;
+      const origin = matchedAllowedOrigin(req, allowedOrigins);
+      if (!origin) return payload;
+      for (const [k, v] of Object.entries(clubCorsHeaders(origin))) {
+        if (k === 'Vary') {
+          const existing = reply.getHeader('vary');
+          if (!existing) {
+            reply.header('Vary', 'Origin');
+          } else if (
+            !String(existing)
+              .toLowerCase()
+              .split(',')
+              .map((s) => s.trim())
+              .includes('origin')
+          ) {
+            reply.header('Vary', `${existing}, Origin`);
+          }
+        } else {
+          reply.header(k, v);
+        }
+      }
+      return payload;
+    });
+  }
+
+  const hasFrontEnd = fs.existsSync(path.join(distDir, 'index.html'));
+
+  app.setErrorHandler((err, req, reply) => {
+    if (err instanceof UserError) {
+      if (err.statusCode === 429 && err.details?.retry_after) {
+        reply.header('Retry-After', String(err.details.retry_after));
+      }
+      return reply.code(err.statusCode).send({ error: err.message, ...err.details });
+    }
+    if (err?.code === 'FST_REQ_FILE_TOO_LARGE') {
+      return reply.code(413).send({ error: 'That file is larger than the 100 MB upload limit.' });
+    }
+    const status = Number(err?.statusCode);
+    if (status >= 400 && status < 500) {
+      return reply.code(status).send({ error: errorMessage(err) });
+    }
+    req.log.error({ err }, 'request failed');
+    return reply.code(500).send({ error: 'Something went wrong on the Folio server.' });
+  });
+
+  function notFoundHandler(req, reply) {
+    const pathname = req.url.split('?')[0];
+    if (pathname.startsWith('/api/')) {
+      return reply.code(404).send({ error: 'API route not found' });
+    }
+    if (pathname.startsWith('/opds')) {
+      return reply.code(404).type('text/plain').send('OPDS feed not found');
+    }
+    // Only page navigations fall back to the app shell. A missing script or
+    // image stays a 404 instead of answering with HTML.
+    const isPage = req.method === 'GET' && !path.extname(pathname) && !pathname.startsWith('/data/');
+    if (!isPage) return reply.code(404).type('text/plain').send('Not found');
+    if (!hasFrontEnd) {
+      return reply.code(503).type('text/plain').send('Folio has not been built yet. Run "npm run build" first.');
+    }
+    return reply.header('Cache-Control', 'no-cache').sendFile('index.html');
+  }
+
+  async function registerFrontEndStatic() {
+    if (!hasFrontEnd) return;
+    await app.register(fastifyStatic, {
+      root: distDir,
+      prefix: '/',
+      setHeaders(reply, filePath) {
+        // Vite fingerprints everything under /assets, so those never change.
+        if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+          reply.header('Cache-Control', 'public, max-age=31536000, immutable');
+        } else if (filePath.endsWith('.html') || filePath.endsWith(`${path.sep}sw.js`)) {
+          reply.header('Cache-Control', 'no-cache');
+        }
+      }
+    });
+  }
+
+  // ── Health ──
+  app.get('/api/health', async (req) => {
+    if (mode === 'all' && app.authEnabled && !hasSignedSession(req)) return { ok: true };
+    const authProviders = resolvedClubsAuth
+      ? resolvedClubsAuth.providers()
+      : { local: false, apple: false, google: false };
+    if (mode === 'clubs') {
+      return {
+        ok: true,
+        mode,
+        clubsEnabled: true,
+        authProviders
+      };
+    }
+    const settings = getSettingsMap();
+    return {
+      ok: true,
+      mode,
+      clubsEnabled,
+      authProviders,
+      books: db.prepare('SELECT COUNT(*) as c FROM books').get().c,
+      activeDirectories: db.prepare('SELECT COUNT(*) as c FROM directories WHERE enabled = 1').get().c,
+      smtpConfigured: Boolean(settings.smtpHost && settings.kindleEmail),
+      kindleConfigured: isKindleConfigured(settings)
+    };
+  });
+
+  if (mode === 'clubs') {
+    await registerFrontEndStatic();
+    resolvedClubsAuth.registerClubAuthRoutes(app, { includeProfileRoutes: false });
+    registerClubRoutes(app, resolvedClubsAuth, { allowedOrigins, trustProxy, mode });
+    app.setNotFoundHandler(notFoundHandler);
+    return app;
+  }
+
+  initPersonalLibrary();
   removeStaleDownloads();
 
   await app.register(multipart, {
@@ -291,51 +467,18 @@ export async function buildApp(options = {}) {
     }
   });
 
-  const hasFrontEnd = fs.existsSync(path.join(distDir, 'index.html'));
-  if (hasFrontEnd) {
-    await app.register(fastifyStatic, {
-      root: distDir,
-      prefix: '/',
-      setHeaders(reply, filePath) {
-        // Vite fingerprints everything under /assets, so those never change.
-        if (filePath.includes(`${path.sep}assets${path.sep}`)) {
-          reply.header('Cache-Control', 'public, max-age=31536000, immutable');
-        } else if (filePath.endsWith('.html') || filePath.endsWith(`${path.sep}sw.js`)) {
-          reply.header('Cache-Control', 'no-cache');
-        }
-      }
-    });
-  }
+  await registerFrontEndStatic();
 
-  app.setErrorHandler((err, req, reply) => {
-    if (err instanceof UserError) {
-      return reply.code(err.statusCode).send({ error: err.message, ...err.details });
-    }
-    if (err?.code === 'FST_REQ_FILE_TOO_LARGE') {
-      return reply.code(413).send({ error: 'That file is larger than the 100 MB upload limit.' });
-    }
-    const status = Number(err?.statusCode);
-    if (status >= 400 && status < 500) {
-      return reply.code(status).send({ error: errorMessage(err) });
-    }
-    req.log.error({ err }, 'request failed');
-    return reply.code(500).send({ error: 'Something went wrong on the Folio server.' });
-  });
+  // ── Book Clubs Hub ──
+  if (clubsEnabled && resolvedClubsAuth) {
+    resolvedClubsAuth.registerClubAuthRoutes(app, { includeProfileRoutes: false });
+    registerClubRoutes(app, resolvedClubsAuth, { allowedOrigins, trustProxy, mode });
+  }
 
   // ── OPDS 1.2 Catalog Server ──
   registerOpdsRoutes(app);
 
-  // ── Health ──
-  app.get('/api/health', async (req) => {
-    if (app.authEnabled && !hasSignedSession(req)) return { ok: true };
-    const settings = getSettingsMap();
-    return {
-      ok: true,
-      books: db.prepare('SELECT COUNT(*) as c FROM books').get().c,
-      activeDirectories: db.prepare('SELECT COUNT(*) as c FROM directories WHERE enabled = 1').get().c,
-      smtpConfigured: Boolean(settings.smtpHost && settings.kindleEmail)
-    };
-  });
+  await app.register(roomRoutes);
 
   // ── Shelves ──
   app.get('/api/shelves', async () => {
@@ -405,7 +548,9 @@ export async function buildApp(options = {}) {
     const cover = coverReference(b.cover_url);
 
     const id = newId('bk');
-    const localCover = cover ? await cacheCover(cover, id) : '';
+    // A portable shelf must never inherit access to configured private catalog hosts.
+    const coverPolicy = b.shelf_import === true ? { allowPrivateHost: () => false, maxRedirects: 0 } : {};
+    const localCover = cover ? await cacheCover(cover, id, coverPolicy) : '';
     try {
       if (shelfId !== undefined) existingShelf(shelfId);
       insertBook({
@@ -968,8 +1113,9 @@ export async function buildApp(options = {}) {
     const body = bodyOf(req);
     const patch = {};
 
+    // Internal keys (prefixed with `_` or `internal.`) are never writable via /api/settings.
     for (const key of SETTING_KEYS) {
-      if (!(key in body)) continue;
+      if (key.startsWith('_') || !(key in body)) continue;
       const value = body[key];
       if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') {
         throw new UserError(`${key} must be text.`, 400);
@@ -1041,24 +1187,7 @@ export async function buildApp(options = {}) {
 
   app.post('/api/settings/test-kindle', async () => ({ ok: true, ...(await sendKindleTest()) }));
 
-  // ── Everything else: the single-page app, or a plain 404 ──
-  app.setNotFoundHandler((req, reply) => {
-    const pathname = req.url.split('?')[0];
-    if (pathname.startsWith('/api/')) {
-      return reply.code(404).send({ error: 'API route not found' });
-    }
-    if (pathname.startsWith('/opds')) {
-      return reply.code(404).type('text/plain').send('OPDS feed not found');
-    }
-    // Only page navigations fall back to the app shell. A missing script or
-    // image stays a 404 instead of answering with HTML.
-    const isPage = req.method === 'GET' && !path.extname(pathname) && !pathname.startsWith('/data/');
-    if (!isPage) return reply.code(404).type('text/plain').send('Not found');
-    if (!hasFrontEnd) {
-      return reply.code(503).type('text/plain').send('Folio has not been built yet. Run "npm run build" first.');
-    }
-    return reply.header('Cache-Control', 'no-cache').sendFile('index.html');
-  });
+  app.setNotFoundHandler(notFoundHandler);
 
   return app;
 }

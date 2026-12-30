@@ -1,0 +1,132 @@
+{
+  "schema": "folio.room.v2",
+  "mode": "blueprint",
+  "name": "Midnight Conservatory",
+  "preset_id": "custom",
+  "wall": { "finish": "deep_forest", "tint": "#132d26" },
+  "grid_unit": 24,
+  "tier_pitch": 288,
+  "bay_width": 456,
+  "shelves": [
+    {
+      "id": "glasshouse", "x": 0, "y": 0, "w": 456, "kind": "shelf", "joinable": true,
+      "name": "Glasshouse", "finish": "plaque", "material": "custom", "wood": "#284339",
+      "light": "spot", "light_color": "#6ee7b7", "light_power": 77,
+      "bind": { "kind": "tag", "value": "Classics Archive" }
+    },
+    {
+      "id": "conservatory", "x": 456, "y": 0, "w": 456, "kind": "shelf", "joinable": true,
+      "name": "Midnight Conservatory", "finish": "plaque", "material": "custom", "wood": "#284339",
+      "light": "spot", "light_color": "#ffcd88", "light_power": 99,
+      "bind": { "kind": "currently_reading", "value": "" }
+    },
+    {
+      "id": "botanical", "x": 0, "y": 288, "w": 456, "kind": "shelf", "joinable": true,
+      "name": "Botanical Studies", "finish": "plaque", "material": "custom", "wood": "#876838",
+      "light": "spot", "light_color": "#6ee7b7", "light_power": 69,
+      "bind": { "kind": "tag", "value": "Classics Archive" }
+    },
+    {
+      "id": "atlas", "x": 456, "y": 288, "w": 456, "kind": "shelf", "joinable": true,
+      "name": "The Atlas", "finish": "plaque", "material": "custom", "wood": "#284339",
+      "light": "spot", "light_color": "#ffcd88", "light_power": 74,
+      "bind": { "kind": "room_name", "value": "Study" }
+    },
+    {
+      "id": "garden", "x": 912, "y": 0, "w": 456, "kind": "shelf", "joinable": true,
+      "name": "Moon Garden", "finish": "plaque", "material": "custom", "wood": "#284339",
+      "light": "spot", "light_color": "#6ee7b7", "light_power": 82,
+      "bind": { "kind": "tag", "value": "Gothic Corner" }
+    },
+    {
+      "id": "starlight", "x": 912, "y": 288, "w": 456, "kind": "shelf", "joinable": true,
+      "name": "Starlight", "finish": "plaque", "material": "custom", "wood": "#876838",
+      "light": "fairy", "light_color": "#ffbf67", "light_power": 93,
+      "bind": { "kind": "unassigned", "value": "" }
+    }
+  ],
+  "objects": [
+    {
+      "id": "ivy", "type": "ivy", "shelf_id": "glasshouse", "x": 365, "y": 0, "angle": 0, "scale": 0.96,
+      "text": "", "by": "", "variant": null
+    },
+    {
+      "id": "sphere", "type": "sphere", "shelf_id": "atlas", "x": 350, "y": 0, "angle": 0, "scale": 1,
+      "text": "", "by": "", "variant": null
+    },
+    {
+      "id": "candle", "type": "candle", "shelf_id": "starlight", "x": 387, "y": 0, "angle": 0, "scale": 1.12,
+      "text": "", "by": "", "variant": null
+    },
+    {
+      "id": "note", "type": "note", "shelf_id": "garden", "x": 348, "y": -117, "angle": 6, "scale": 0.94,
+      "text": "Whatever our souls are made of, his and mine are the same.", "by": "Emily Brontë", "variant": null
+    },
+    {
+      "id": "wax", "type": "wax", "shelf_id": "garden", "x": 403, "y": -42, "angle": 12, "scale": 0.84,
+      "text": "", "by": "", "variant": null
+    },
+    {
+      "id": "sprig", "type": "sprig", "shelf_id": "glasshouse", "x": 65, "y": -177, "angle": -37, "scale": 1,
+      "text": "", "by": "", "variant": null
+    },
+    {
+      "id": "moon", "type": "moon", "shelf_id": "starlight", "x": 72, "y": -174, "angle": 0, "scale": 1,
+      "text": "", "by": "", "variant": null
+    },
+    {
+      "id": "fern", "type": "ivy", "shelf_id": "starlight", "x": 55, "y": 0, "angle": 0, "scale": 0.77,
+      "text": "", "by": "", "variant": null
+    },
+    {
+      "id": "pillar", "type": "pillar", "shelf_id": "conservatory", "x": 76, "y": 0, "angle": 0, "scale": 0.92,
+      "text": "", "by": "", "variant": null
+    },
+    {
+      "id": "cat", "type": "cat", "shelf_id": "garden", "x": 74, "y": 0, "angle": 0, "scale": 0.9,
+      "text": "", "by": "", "variant": null
+    },
+    {
+      "id": "clock", "type": "clock", "shelf_id": "conservatory", "x": 361, "y": 0, "angle": 0, "scale": 0.82,
+      "text": "", "by": "", "variant": null
+    },
+    {
+      "id": "box", "type": "box", "shelf_id": "botanical", "x": 365, "y": 0, "angle": 0, "scale": 0.78,
+      "text": "", "by": "", "variant": null
+    },
+    {
+      "id": "print", "type": "print", "shelf_id": "botanical", "x": 98, "y": 0, "angle": 0, "scale": 0.82,
+      "text": "", "by": "", "variant": null
+    },
+    {
+      "id": "badge", "type": "badge", "shelf_id": null, "x": 684, "y": -374, "angle": 0, "scale": 1,
+      "text": "Midnight Conservatory", "by": "", "variant": "espresso"
+    },
+    {
+      "id": "moth", "type": "moth", "shelf_id": null, "x": 486, "y": -371, "angle": -12, "scale": 0.9,
+      "text": "", "by": "", "variant": null
+    },
+    {
+      "id": "poppy", "type": "poppy", "shelf_id": null, "x": -63, "y": 169, "angle": -15, "scale": 0.95,
+      "text": "", "by": "", "variant": null
+    },
+    {
+      "id": "star", "type": "star", "shelf_id": null, "x": 884, "y": -368, "angle": 12, "scale": 0.9,
+      "text": "", "by": "", "variant": null
+    },
+    {
+      "id": "celestial", "type": "celestial", "shelf_id": null, "x": 1430, "y": -141, "angle": 8, "scale": 1,
+      "text": "", "by": "", "variant": null
+    }
+  ],
+  "strings": [
+    {
+      "id": "canopy",
+      "a": { "shelf_id": "glasshouse", "x": 0, "y": -251 },
+      "b": { "shelf_id": "garden", "x": 456, "y": -251 },
+      "color": "#ffcd88", "power": 84, "sag": 57
+    }
+  ],
+  "book_overrides": [],
+  "books": []
+}

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Palette, Trash, X } from '@phosphor-icons/react';
 import { api } from '../api';
 import { CLOTHS, STOCK_COVER, clothFrom, clothFromPicture } from '../cover';
@@ -10,6 +10,7 @@ import { useArmedConfirm } from '../motion';
 import type { Book, ReadingStatus, Shelf } from '../types';
 import { Book3D } from './Book3D';
 import { CoverTrimmer } from './CoverTrimmer';
+import { FolioSelect, type FolioSelectOption } from './FolioSelect';
 
 interface EditBookSheetProps {
   book: Book;
@@ -70,17 +71,21 @@ const sameColour = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 
 const label = 'font-mono-editorial text-[10px] tracking-[0.12em] uppercase text-[#8c8579]';
 const field =
-  'w-full min-w-0 bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 text-[13px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]';
-const selectField =
-  'w-full min-w-0 bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg pl-3 pr-8 py-2 text-[12px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]';
+  'w-full min-w-0 bg-[#12110f] border border-[#f4f1ea]/15 rounded-xl px-3 py-2 text-[13px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b] transition-colors';
 // The two below also dress <label>s that hold a hidden file or colour input, hence focus-within.
 const chip =
-  'relative inline-flex items-center gap-1 min-h-8 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/10 focus-within:border-[#e2729b] rounded-md px-2.5 font-mono-editorial text-[10.5px] text-[#c9c4ba] cursor-pointer';
+  'touch-target relative inline-flex items-center gap-1 min-h-11 md:min-h-8 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/10 focus-within:border-[#e2729b] rounded-lg px-3 md:px-2.5 font-mono-editorial text-[10.5px] text-[#c9c4ba] cursor-pointer transition-colors';
 const quietLink =
-  'relative bg-transparent border-0 border-b border-[#f4f1ea]/20 hover:border-[#f4f1ea] focus-within:border-[#e2729b] p-0 pb-0.5 text-[12.5px] text-[#968f84] hover:text-[#f4f1ea] no-underline cursor-pointer transition-colors';
+  'touch-target relative inline-flex items-center min-h-11 md:min-h-0 bg-transparent border-0 border-b border-[#f4f1ea]/20 hover:border-[#f4f1ea] focus-within:border-[#e2729b] p-0 pb-0.5 text-[12.5px] text-[#968f84] hover:text-[#f4f1ea] no-underline cursor-pointer transition-colors';
 
 /** What a colour box can show: it takes nothing but #rrggbb. */
 const pickerValue = (colour: string) => (/^#[0-9a-f]{6}$/i.test(colour) ? colour.toLowerCase() : '#7d1d1c');
+
+const READING_STATUS_OPTIONS: ReadonlyArray<FolioSelectOption> = [
+  { value: 'unread', label: 'Unread', dot: '#8f887d' },
+  { value: 'reading', label: 'Reading', subtitle: 'Ribbon on shelf', dot: '#e2729b' },
+  { value: 'finished', label: 'Finished', dot: '#7fa886' }
+];
 
 /**
  * Everything about one shelved book that can be changed: its details, the
@@ -117,6 +122,22 @@ export const EditBookSheet: React.FC<EditBookSheetProps> = ({
     disarm: disarmRemove,
     containerRef: removeRef
   } = useArmedConfirm<HTMLButtonElement>(4500);
+  const formId = useId();
+  const shelfSelectId = useId();
+  const shelfLabelId = `${shelfSelectId}-label`;
+  const statusSelectId = useId();
+  const statusLabelId = `${statusSelectId}-label`;
+
+  const shelfOptions = useMemo<FolioSelectOption[]>(
+    () =>
+      shelves.map((s) => ({
+        value: s.id,
+        label: s.name,
+        subtitle: s.room || undefined,
+        dot: s.color || undefined
+      })),
+    [shelves]
+  );
 
   const set = (changes: Partial<Draft>) => setDraft((current) => ({ ...current, ...changes }));
 
@@ -169,6 +190,10 @@ export const EditBookSheet: React.FC<EditBookSheetProps> = ({
     if (!dirty || trimming) setConfirmDiscard(false);
   }, [dirty, trimming]);
 
+  useEffect(() => {
+    if (offline) disarmRemove();
+  }, [offline, disarmRemove]);
+
   const requestClose = useCallback(() => {
     if (busy) return;
     if (trimming) {
@@ -182,12 +207,13 @@ export const EditBookSheet: React.FC<EditBookSheetProps> = ({
     onClose();
   }, [busy, trimming, dirty, confirmDiscard, onClose]);
 
-  // Escape backs out one step: off the trimming table first, then guards unsaved edits.
-  // Ignored while a nested dialog (such as ReaderSheet) lies on top of this sheet.
+  // Escape backs out one step: off an open select, off the trimming table, then guards unsaved edits.
+  // Ignored while a nested dialog (such as ReaderSheet or CommandPalette) lies on top of this sheet.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
       if (dialogRef.current?.inert || dialogRef.current?.closest('[inert]')) return;
+      if (document.querySelector('[data-folio-select-listbox]')) return;
       e.preventDefault();
       requestClose();
     };
@@ -281,7 +307,7 @@ export const EditBookSheet: React.FC<EditBookSheetProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-5"
       onMouseDown={(e) => {
         if (e.target !== e.currentTarget || busy) return;
         // Otherwise the press itself would take the keyboard away from the button it returns to.
@@ -295,22 +321,23 @@ export const EditBookSheet: React.FC<EditBookSheetProps> = ({
         aria-modal="true"
         aria-labelledby="edit-book-title"
         tabIndex={-1}
-        className="w-full sm:max-w-[540px] max-h-[calc(100dvh-env(safe-area-inset-top,0px)-12px)] overflow-y-auto bg-[#171614] border border-[#f4f1ea]/15 rounded-t-2xl sm:rounded-2xl p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:pb-5 shadow-2xl focus:outline-none"
+        className="w-full sm:max-w-[548px] max-h-[calc(100dvh-env(safe-area-inset-top,0px)-12px)] sm:max-h-[min(90dvh,860px)] flex flex-col overflow-hidden bg-[#171614] border border-[#f4f1ea]/15 rounded-t-[24px] sm:rounded-[24px] shadow-2xl focus:outline-none"
       >
-        <div className="flex items-center justify-between pb-3 mb-4 border-b border-[#f4f1ea]/10">
-          <h3 id="edit-book-title" className="font-serif-editorial italic text-[22px] text-[#f4f1ea] m-0">
+        <div className="shrink-0 flex items-center justify-between gap-3 pl-5 pr-3.5 pt-3.5 pb-3.5 sm:pl-6 sm:pr-4 sm:pt-4 sm:pb-4 border-b border-[#f4f1ea]/10">
+          <h3 id="edit-book-title" className="font-serif-editorial italic text-[22px] leading-tight text-[#f4f1ea] m-0">
             {trimming ? 'Trim the cover' : 'Edit this book'}
           </h3>
           <button
             type="button"
             onClick={requestClose}
             aria-label={trimming ? 'Back to the book' : 'Close'}
-            className="w-11 h-11 sm:w-9 sm:h-9 -mr-2 grid place-items-center rounded-lg bg-transparent border-0 text-[#968f84] hover:text-[#f4f1ea] cursor-pointer"
+            className="touch-target-sq shrink-0 w-11 h-11 md:w-9 md:h-9 grid place-items-center rounded-full bg-[#f4f1ea]/[0.05] hover:bg-[#f4f1ea]/[0.11] border border-[#f4f1ea]/10 text-[#968f84] hover:text-[#f4f1ea] cursor-pointer transition-colors"
           >
-            <X size={18} />
+            <X size={17} />
           </button>
         </div>
 
+        <div className={`flex-1 min-h-0 overflow-y-auto px-5 sm:px-6 pt-5 ${trimming ? 'pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] sm:pb-6' : 'pb-5'}`}>
         {confirmDiscard && !trimming && (
           <div
             role="alert"
@@ -321,14 +348,14 @@ export const EditBookSheet: React.FC<EditBookSheetProps> = ({
               <button
                 type="button"
                 onClick={() => setConfirmDiscard(false)}
-                className="min-h-9 px-3 rounded-md bg-[#1e1d1b] hover:bg-[#171614] border border-[#f4f1ea]/15 text-[12px] text-[#c9c4ba] cursor-pointer"
+                className="touch-target min-h-11 md:min-h-9 px-3 rounded-md bg-[#1e1d1b] hover:bg-[#171614] border border-[#f4f1ea]/15 text-[12px] text-[#c9c4ba] cursor-pointer"
               >
                 Keep editing
               </button>
               <button
                 type="button"
                 onClick={onClose}
-                className="min-h-9 px-3 rounded-md bg-[#a8385f] hover:bg-[#b63b66] border-0 text-[12px] font-medium text-[#f4f1ea] cursor-pointer"
+                className="touch-target min-h-11 md:min-h-9 px-3 rounded-md bg-[#a8385f] hover:bg-[#b63b66] border-0 text-[12px] font-medium text-[#f4f1ea] cursor-pointer"
               >
                 Discard
               </button>
@@ -341,7 +368,6 @@ export const EditBookSheet: React.FC<EditBookSheetProps> = ({
             Offline · saved copy. Changes, file attachments, and removal resume when Folio reconnects.
           </div>
         )}
-
         {trimming ? (
           <CoverTrimmer
             picture={trimming}
@@ -354,30 +380,28 @@ export const EditBookSheet: React.FC<EditBookSheetProps> = ({
             }}
           />
         ) : (
-          <form onSubmit={handleSave} className="flex flex-col gap-5">
-            <div className="grid grid-cols-1 sm:grid-cols-[150px_minmax(0,1fr)] gap-5 items-start">
-              <div className="flex flex-col items-center gap-1.5">
-                <Book3D
-                  title={draft.title || book.title}
-                  coverUrl={coverSrc}
-                  spineColor={draft.spine_color}
-                  spineDark={draft.spine_dark}
-                  pages={pages}
-                  size="sm"
-                  pose={spineOut ? 'turned' : 'angled'}
-                  onClick={() => setSpineOut((v) => !v)}
-                  ariaLabel={
-                    spineOut
-                      ? `${draft.title || book.title} — show front cover`
-                      : `${draft.title || book.title} — inspect spine`
-                  }
-                />
+          <form id={formId} onSubmit={handleSave} className="flex flex-col gap-5">
+            <div className="grid grid-cols-1 sm:grid-cols-[150px_minmax(0,1fr)] gap-5 items-center sm:items-start">
+              <div className="flex flex-col items-center justify-center pt-1">
                 <button
                   type="button"
                   onClick={() => setSpineOut((v) => !v)}
-                  className="bg-transparent border-0 cursor-pointer font-mono-editorial text-[10.5px] tracking-[0.09em] uppercase text-[#8c8579] hover:text-[#c9c4ba] py-1 px-2 transition-colors"
+                  aria-pressed={spineOut}
+                  aria-label={spineOut ? 'Show front cover' : 'Inspect book spine'}
+                  title={spineOut ? 'Click to show front cover' : 'Click to inspect spine'}
+                  className="bg-transparent border-0 p-1 rounded-2xl cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e2729b]/70 focus-visible:ring-offset-2 focus-visible:ring-offset-[#171614]"
                 >
-                  {spineOut ? 'Show front cover ↻' : 'Inspect spine ↻'}
+                  <Book3D
+                    title={draft.title || book.title}
+                    bookId={book.id}
+                    author={draft.author}
+                    coverUrl={coverSrc}
+                    spineColor={draft.spine_color}
+                    spineDark={draft.spine_dark}
+                    pages={pages}
+                    size="sm"
+                    pose={spineOut ? 'turned' : 'angled'}
+                  />
                 </button>
               </div>
 
@@ -431,7 +455,7 @@ export const EditBookSheet: React.FC<EditBookSheetProps> = ({
                   <div id="edit-cloth-label" className={label}>
                     Spine cloth
                   </div>
-                  <div className="flex items-center gap-2 flex-wrap">
+                  <div className="flex items-center gap-1 md:gap-1.5 flex-wrap">
                     {CLOTHS.map(({ name, cloth }) => {
                       const chosen = sameColour(draft.spine_color, cloth[0]) && sameColour(draft.spine_dark, cloth[1]);
                       return (
@@ -442,13 +466,17 @@ export const EditBookSheet: React.FC<EditBookSheetProps> = ({
                           aria-pressed={chosen}
                           aria-label={`${name} cloth`}
                           title={name}
-                          className={`w-7 h-9 rounded-[2px] p-0 cursor-pointer border ${
-                            chosen ? 'border-[#f4f1ea] outline outline-1 outline-offset-2 outline-[#e2729b]' : 'border-[#f4f1ea]/15'
-                          }`}
-                          style={{
-                            background: `linear-gradient(90deg, rgba(0,0,0,0.4), rgba(255,255,255,0.16) 30%, rgba(0,0,0,0.3)), ${cloth[0]}`
-                          }}
-                        />
+                          className="touch-target-sq w-11 h-11 md:w-auto md:h-auto grid place-items-center bg-transparent border-0 p-0 cursor-pointer rounded-lg"
+                        >
+                          <span
+                            className={`block w-[18px] h-8 rounded-[2px] border ${
+                              chosen ? 'border-[#f4f1ea] outline outline-1 outline-offset-2 outline-[#e2729b]' : 'border-[#f4f1ea]/15'
+                            }`}
+                            style={{
+                              background: `linear-gradient(90deg, rgba(0,0,0,0.4), rgba(255,255,255,0.16) 30%, rgba(0,0,0,0.3)), ${cloth[0]}`
+                            }}
+                          />
+                        </button>
                       );
                     })}
                     <label className={`${chip} ml-1`} title="Any colour, deepened to a cloth the title can be read on">
@@ -539,39 +567,40 @@ export const EditBookSheet: React.FC<EditBookSheetProps> = ({
                   className={field}
                 />
               </label>
-              <label className="flex flex-col gap-1 min-w-0">
-                <span className={label}>Shelf</span>
-                <select
+              <div className="flex flex-col gap-1 min-w-0">
+                <label id={shelfLabelId} htmlFor={shelfSelectId} className={label}>
+                  Shelf
+                </label>
+                <FolioSelect
+                  id={shelfSelectId}
+                  ariaLabelledBy={shelfLabelId}
+                  variant="default"
                   value={draft.shelf_id}
-                  onChange={(e) => set({ shelf_id: e.target.value })}
-                  className={selectField}
-                >
-                  {shelves.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="flex flex-col gap-1 min-w-0">
-                <span className={label}>Reading status</span>
-                <select
+                  onChange={(val) => set({ shelf_id: val })}
+                  placeholder="Unshelved"
+                  options={shelfOptions}
+                />
+              </div>
+              <div className="flex flex-col gap-1 min-w-0">
+                <label id={statusLabelId} htmlFor={statusSelectId} className={label}>
+                  Reading status
+                </label>
+                <FolioSelect
+                  id={statusSelectId}
+                  ariaLabelledBy={statusLabelId}
+                  variant="default"
                   value={draft.reading_status}
-                  onChange={(e) => {
-                    const next = e.target.value as ReadingStatus;
+                  onChange={(val) => {
+                    const next = val as ReadingStatus;
                     const today = todayIso();
                     set({
                       reading_status: next,
                       finished_at: next === 'finished' ? draft.finished_at || today : ''
                     });
                   }}
-                  className={selectField}
-                >
-                  <option value="unread">Unread</option>
-                  <option value="reading">Reading (ribbon on shelf)</option>
-                  <option value="finished">Finished</option>
-                </select>
-              </label>
+                  options={READING_STATUS_OPTIONS}
+                />
+              </div>
               <label className="flex flex-col gap-1 min-w-0">
                 <span className={label}>Date finished</span>
                 <input
@@ -729,47 +758,52 @@ export const EditBookSheet: React.FC<EditBookSheetProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-2 flex-wrap pt-4 border-t border-[#f4f1ea]/10">
-              {/* Remove from the library: a second tap confirms, tapping elsewhere or waiting backs out */}
-              <button
-                ref={removeRef}
-                type="button"
-                onClick={handleRemove}
-                disabled={busy || offline}
-                title={
-                  offline
-                    ? 'Connect to the server to remove this book'
-                    : hasFile
-                      ? 'Remove this book and its stored file from Folio'
-                      : 'Remove this book from Folio'
-                }
-                className={`inline-flex items-center gap-1 min-h-10 bg-[#1e1d1b] hover:bg-[#262421] border rounded-lg px-3 font-mono-editorial text-[11px] cursor-pointer disabled:opacity-45 disabled:cursor-default ${
-                  confirmRemove ? 'border-[#f87171] text-[#f87171]' : 'border-[#f4f1ea]/10 text-[#c9c4ba]'
-                }`}
-              >
-                <Trash size={12} />
-                {removing ? 'Removing…' : confirmRemove ? 'Tap again to remove' : 'Remove'}
-              </button>
-
-              <div className="flex items-center gap-2 ml-auto">
-                <button
-                  type="button"
-                  onClick={requestClose}
-                  className="min-h-10 bg-transparent hover:text-[#f4f1ea] text-[#968f84] text-[13px] px-3 border-0 cursor-pointer"
-                >
-                  {confirmDiscard ? 'Discard changes?' : 'Cancel'}
-                </button>
-                <button
-                  type="submit"
-                  disabled={busy || offline}
-                  title={offline ? 'Connect to the server to save changes' : undefined}
-                  className="min-h-10 bg-[#a8385f] hover:bg-[#b63b66] disabled:opacity-45 disabled:cursor-default text-[#f4f1ea] text-[13px] font-medium px-4 rounded-lg border-0 cursor-pointer transition-colors"
-                >
-                  {saving ? 'Saving…' : offline ? 'Offline' : 'Save changes'}
-                </button>
-              </div>
-            </div>
           </form>
+        )}
+        </div>
+
+        {!trimming && (
+          <div className="shrink-0 flex items-center justify-between gap-2 flex-wrap px-5 sm:px-6 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] sm:pb-4 border-t border-[#f4f1ea]/10 bg-[#171614]">
+            {/* Remove from the library: a second tap confirms, tapping elsewhere or waiting backs out */}
+            <button
+              ref={removeRef}
+              type="button"
+              onClick={handleRemove}
+              disabled={busy || offline}
+              title={
+                offline
+                  ? 'Connect to the server to remove this book'
+                  : hasFile
+                    ? 'Remove this book and its stored file from Folio'
+                    : 'Remove this book from Folio'
+              }
+              className={`touch-target inline-flex items-center gap-1 min-h-11 md:min-h-10 bg-[#1e1d1b] hover:bg-[#262421] border rounded-xl px-3.5 font-mono-editorial text-[11px] cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-default ${
+                confirmRemove ? 'border-[#f87171] text-[#f87171]' : 'border-[#f4f1ea]/10 text-[#c9c4ba]'
+              }`}
+            >
+              <Trash size={12} />
+              {removing ? 'Removing…' : confirmRemove ? 'Tap again to remove' : 'Remove'}
+            </button>
+
+            <div className="flex items-center gap-2 ml-auto">
+              <button
+                type="button"
+                onClick={requestClose}
+                className="touch-target min-h-11 md:min-h-10 bg-transparent hover:text-[#f4f1ea] text-[#968f84] text-[13px] px-3.5 md:px-3 rounded-xl border-0 cursor-pointer transition-colors"
+              >
+                {confirmDiscard ? 'Discard changes?' : 'Cancel'}
+              </button>
+              <button
+                type="submit"
+                form={formId}
+                disabled={busy || offline}
+                title={offline ? 'Connect to the server to save changes' : undefined}
+                className="touch-target min-h-11 md:min-h-10 bg-[#a8385f] hover:bg-[#b63b66] disabled:opacity-45 disabled:cursor-default text-[#f4f1ea] text-[13px] font-medium px-4 rounded-xl border-0 cursor-pointer transition-colors"
+              >
+                {saving ? 'Saving…' : offline ? 'Offline' : 'Save changes'}
+              </button>
+            </div>
+          </div>
         )}
       </div>
     </div>

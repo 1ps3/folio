@@ -74,8 +74,39 @@ html, body {
 @media (max-width: 767px), (hover: none) and (pointer: coarse) {
   input:not([type='checkbox'], [type='radio'], [type='range']),
   select,
-  textarea {
+  textarea,
+  .folio-select-trigger {
     font-size: 16px;
+  }
+  .folio-select-trigger,
+  .folio-select-option {
+    min-height: 44px;
+  }
+  .folio-status-tab,
+  .folio-status-tabs > button {
+    min-height: 44px;
+    min-width: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding-inline: 8px;
+  }
+  .touch-target {
+    min-height: 44px;
+  }
+  .touch-target-sq {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .touch-group {
+    height: auto;
+    min-height: 44px;
+  }
+  .touch-pr-11 {
+    padding-right: 2.75rem;
+  }
+  .now-reading-pill-bar {
+    padding-block: 4px;
   }
 }
 
@@ -91,7 +122,7 @@ html, body {
     outline-offset: 2px;
   }
 
-  /* Crisp, consistently aligned chevron for every native <select> across browsers */
+  /* Crisp, consistently aligned chevron for any fallback select */
   select {
     appearance: none;
     -webkit-appearance: none;
@@ -114,32 +145,6 @@ html, body {
   text-wrap: pretty;
   orphans: 2;
   widows: 2;
-}
-
-/* Subtle vertical edge fade for un-boxed bounded scroll lists (3D Covers, Dig, TBR), preserving 1px border-y hairlines */
-.scroll-fade-y {
-  -webkit-mask-image: linear-gradient(
-    to bottom,
-    #000 0,
-    #000 1px,
-    rgba(0, 0, 0, 0.55) 1px,
-    #000 16px,
-    #000 calc(100% - 20px),
-    rgba(0, 0, 0, 0.32) calc(100% - 1px),
-    #000 calc(100% - 1px),
-    #000 100%
-  );
-  mask-image: linear-gradient(
-    to bottom,
-    #000 0,
-    #000 1px,
-    rgba(0, 0, 0, 0.55) 1px,
-    #000 16px,
-    #000 calc(100% - 20px),
-    rgba(0, 0, 0, 0.32) calc(100% - 1px),
-    #000 calc(100% - 1px),
-    #000 100%
-  );
 }
 
 .no-scrollbar { scrollbar-width: none; }
@@ -167,231 +172,218 @@ button.book3d-scene {
   border-radius: 6px;
 }
 
+.book3d-scene, .book3d-shelf-slot {
+  --book-motion: 360ms cubic-bezier(0.22, 1, 0.36, 1);
+}
 .book3d {
-  width: var(--bw, 186px);
-  height: var(--bh, 278px);
+  width: var(--bw);
+  height: var(--bh);
   position: relative;
   transform-style: preserve-3d;
-  transform: rotateY(26deg) rotateX(-2deg);
-  transition: transform 0.62s cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: transform;
-}
-
-.book3d-scene.interactive:hover .book3d {
-  transform: rotateY(10deg) rotateX(0deg) translateY(-4px);
-}
-.book3d.pose-turned {
-  transform: rotateY(74deg) rotateX(-1deg) translateY(-2px) !important;
+  transform: rotateY(16deg) rotateX(-2deg);
+  transition: transform var(--book-motion);
+  --weave:
+    repeating-linear-gradient(90deg, #fff9e808 0 1px, transparent 1px 3px),
+    repeating-linear-gradient(#0909080c 0 1px, transparent 1px 3px);
 }
 .book3d.pose-angled {
-  transform: rotateY(var(--book-yaw, 22deg)) rotateX(-2deg) rotateZ(var(--book-tilt, 0deg));
+  transform: rotateY(var(--book-yaw, 18deg)) rotateX(-2deg) rotateZ(var(--book-tilt, 0deg));
 }
-.book3d-scene.interactive:hover .book3d.pose-angled {
-  transform: rotateY(6deg) rotateX(0deg) rotateZ(0deg) translateY(-6px);
+.book3d-scene.interactive:is(:hover,:focus-visible) .book3d:not(.pose-turned,.open) {
+  transform: rotateY(12deg) rotateX(0deg) translateY(-3px);
 }
-.book3d.pose-resting {
-  transform: rotateY(26deg) rotateX(-2deg);
-}
+.book3d.pose-turned { transform: rotateY(72deg) rotateX(-1deg) translateY(-2px); }
 
-/* Spine-out bookcase pose: exact same 3D book rotated 90deg so its real cloth spine faces straight out!
-   Pointer events stay strictly on the slot button so neighboring 3D faces NEVER steal hover or clicks. */
+/* The slot alone owns pointer events, including during the hinged pull. */
 .book3d-shelf-slot {
   perspective: 1100px;
   position: relative;
   display: inline-flex;
   align-items: flex-end;
-  justify-content: flex-start;
-  flex: 0 0 auto;
-  height: var(--bh, 184px);
-  width: var(--bd, 32px);
+  flex: none;
+  height: var(--bh);
+  width: var(--bd);
   padding: 0;
   border: 0;
   background: transparent;
   z-index: 1;
-  transition: width 0.42s cubic-bezier(0.22, 1, 0.36, 1), margin 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: width var(--book-motion), margin var(--book-motion);
   cursor: pointer;
+  --hinge: calc(var(--bd) / 2);
+  --lift: var(--tilt-lift, 0px);
+  --angle: 90deg;
+  --lean: var(--tilt, 0deg);
 }
-
-.book3d-shelf-slot:hover,
-.book3d-shelf-slot:focus-visible {
-  z-index: 10;
+.book3d-shelf-slot::before {
+  content: '';
+  position: absolute;
+  inset: auto 2px 0;
+  height: 4px;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 40%), 0 3px 9px rgb(0 0 0 / 28%);
 }
+.book3d-shelf-slot:is(:hover,:focus-visible) { --lift: 3px; --lean: 0deg; z-index: 10; }
 .book3d-shelf-slot:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
   border-radius: 3px;
 }
-
 .book3d-shelf-slot.pulled {
-  width: calc(var(--bd, 32px) + 56px);
-  margin-left: 2px;
-  margin-right: 6px;
+  width: calc(var(--bd) + 64px);
+  --lift: 6px;
+  --angle: 60deg;
+  --lean: 0deg;
   z-index: 20;
 }
-
+@media (max-width: 519px) {
+  .book3d-shelf-slot.pulled { width: calc(var(--bd) + 56px); }
+}
+.book3d-shelf-slot.face-out {
+  width: calc(var(--bw) + 6px);
+  --angle: -7deg;
+  --hinge: 4px;
+}
+.book3d-shelf-slot.face-out.pulled { --angle: -12deg; }
 .book3d-shelf-slot .book3d.pose-spine {
   position: absolute;
   bottom: 0;
   left: 0;
   pointer-events: none;
-  transform-origin: 0% 100%;
-  /* Spine sits at x=0, z=[-bd/2..+bd/2]. TranslateX(bd/2) then rotateY(90deg) aligns spine
-     pixel-for-pixel inside x=[0..bd] with book depth extending cleanly back into -Z.
-     --tilt leans the spine naturally on the shelf; --tilt-lift keeps the lower corner flush on the plank. */
-  transform: translateX(calc(var(--bd) / 2)) translateY(calc(var(--tilt-lift, 0px) * -1)) rotateZ(var(--tilt, 0deg)) rotateY(90deg);
-  transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+  transform-origin: 0 100%;
+  transform: translateX(var(--hinge)) translateY(calc(-1 * var(--lift))) rotateZ(var(--lean)) rotateY(var(--angle));
 }
-
-.book3d-shelf-slot:hover:not(.pulled) .book3d.pose-spine,
-.book3d-shelf-slot:focus-visible:not(.pulled) .book3d.pose-spine {
-  transform: translateX(calc(var(--bd) / 2)) translateY(-9px) rotateZ(0deg) rotateY(90deg);
-}
-
-.book3d-shelf-slot.pulled .book3d.pose-spine {
-  transform: translateX(calc(var(--bd) / 2)) translateY(-10px) translateZ(20px) rotateZ(0deg) rotateY(64deg);
-}
-
-/* Choosing several books: a chosen spine stands proud in a rosewood frame, the others step back. */
-.book3d-shelf-slot[data-chosen='false'] {
-  opacity: 0.55;
-}
-.book3d-shelf-slot[data-chosen='true'] .book3d.pose-spine,
-.book3d-shelf-slot[data-chosen='true']:hover:not(.pulled) .book3d.pose-spine {
-  transform: translateX(calc(var(--bd) / 2)) translateY(-14px) rotateZ(0deg) rotateY(90deg);
-}
+.book3d-shelf-slot[data-chosen='false'] { opacity: 0.55; }
+.book3d-shelf-slot[data-chosen='true'], .book3d-shelf-slot.roulette-lit { --lift: 6px; --lean: 0deg; }
 .book3d-shelf-slot[data-chosen='true']::after {
   content: '';
   position: absolute;
-  inset: -17px -3px 11px;
+  inset: -9px -2px 3px;
   border: 2px solid var(--accent);
-  border-radius: 5px;
+  border-radius: 4px;
   pointer-events: none;
 }
 
-/* A see-through rim on every face. Without it some graphics setups draw the tilted
-   edges as hard stair-steps, and the page block shows through the cover as pale dashes. */
-.book3d-front,
-.book3d-spine,
-.book3d-back,
-.book3d-top {
+.book3d-front, .book3d-spine, .book3d-back, .book3d-top, .book3d-fore-edge {
+  position: absolute;
   outline: 1px solid transparent;
 }
-
-/* Front Hardcover Face */
 .book3d-front {
-  position: absolute;
   inset: 0;
   transform: translateZ(calc(var(--bd) / 2));
-  border-radius: 2px 5px 5px 2px;
+  border-radius: 1.5px 3px 3px 1.5px;
   overflow: hidden;
-  background: var(--spine-dark, #1c1b19);
+  background: var(--spine-dark);
   backface-visibility: hidden;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
 }
-
 .book3d-front img {
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
 }
-
-/* Tactile French-groove hinge + studio directional lighting */
 .book3d-front::before {
   content: "";
   position: absolute;
-  inset: 0;
-  background: linear-gradient(
-    90deg,
-    rgba(255, 255, 255, 0.22) 0%,
-    rgba(255, 255, 255, 0.06) 2%,
-    rgba(0, 0, 0, 0.44) 4.2%,
-    rgba(255, 255, 255, 0.16) 6.4%,
-    rgba(0, 0, 0, 0.08) 9.5%,
-    transparent 18%,
-    rgba(0, 0, 0, 0.16) 100%
-  );
+  inset: 0 auto 0 4.5%;
+  width: clamp(2px, 1.8%, 3px);
+  background: linear-gradient(90deg, rgb(0 0 0 / 23%), rgb(0 0 0 / 8%));
+  box-shadow: 1px 0 rgb(244 241 234 / 12%);
   pointer-events: none;
   z-index: 2;
 }
-
 .book3d-front::after {
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(125deg, rgba(255, 250, 242, 0.13) 0%, transparent 46%, rgba(0, 0, 0, 0.24) 100%);
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px rgb(244 241 234 / 7%);
+  background: linear-gradient(rgb(244 241 234 / 3.5%), transparent 46%, rgb(0 0 0 / 6%));
   pointer-events: none;
-  z-index: 3;
 }
-
-/* Visible 3D Left Cloth Spine (THE ONE SINGLE SPINE USED EVERYWHERE) */
-.book3d-spine {
+.book3d-cloth {
   position: absolute;
+  inset: 0;
+  text-align: center;
+  background: var(--weave), linear-gradient(165deg, var(--spine-col) 14%, var(--spine-dark) 135%);
+  color: #eee5d4;
+}
+.book3d-cloth::before {
+  content: '';
+  position: absolute;
+  inset: 13% 12% 13% 15%;
+  border-block: 1px solid rgb(0 0 0 / 23%);
+  box-shadow: 0 1px #fff4, inset 0 1px #fff2;
+}
+.cloth-title, .cloth-author {
+  position: absolute;
+  left: 13%;
+  right: 9%;
+  transform: translateY(-50%);
+  overflow-wrap: anywhere;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+}
+.cloth-title {
+  top: 43%;
+  font: 500 calc(var(--bh) * 0.086)/1.08 var(--font-serif);
+  -webkit-line-clamp: 4;
+}
+.cloth-author {
+  top: 68%;
+  font: 400 calc(var(--bh) * 0.044)/1.15 var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: .09em;
+  -webkit-line-clamp: 2;
+}
+.book3d-cloth i {
+  position: absolute;
+  top: 81%;
+  left: 52%;
+  width: 3px;
+  height: 3px;
+  background: #c6b18c;
+  border-radius: 50%;
+}
+.book3d-spine {
   top: 0;
   left: 0;
   width: var(--bd);
   height: var(--bh);
   transform-origin: left center;
   transform: translateZ(calc(var(--bd) / -2)) rotateY(-90deg);
-  background-color: var(--spine-col, #7d1d1c);
-  background-image:
-    linear-gradient(
-      90deg,
-      rgba(0, 0, 0, 0.44) 0%,
-      rgba(255, 255, 255, 0.18) 28%,
-      rgba(255, 255, 255, 0.06) 56%,
-      rgba(0, 0, 0, 0.26) 86%,
-      rgba(0, 0, 0, 0.48) 100%
-    ),
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='4' viewBox='0 0 4 4'%3E%3Crect x='0' y='0' width='2' height='1' fill='%23fff' fill-opacity='0.065'/%3E%3Crect x='2' y='2' width='2' height='1' fill='%23fff' fill-opacity='0.065'/%3E%3Crect x='0' y='1' width='2' height='1' fill='%23000' fill-opacity='0.07'/%3E%3Crect x='2' y='3' width='2' height='1' fill='%23000' fill-opacity='0.07'/%3E%3Crect x='2' y='0' width='1' height='2' fill='%23fff' fill-opacity='0.045'/%3E%3Crect x='0' y='2' width='1' height='2' fill='%23fff' fill-opacity='0.045'/%3E%3C/svg%3E");
-  background-size: 100% 100%, 4px 4px;
-  background-repeat: no-repeat, repeat;
-  border-radius: 3px 0 0 3px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: space-between;
-  padding: 14px 2px 12px;
+  background:
+    linear-gradient(90deg, #0004, #fff1 29%, #ffffff04 58%, #0002 88%, #0004),
+    var(--weave), var(--spine-col);
+  border-radius: 2px;
+  display: grid;
+  place-items: center;
   overflow: hidden;
   backface-visibility: hidden;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 -1px 0 rgba(0, 0, 0, 0.45);
+  box-shadow: inset 0 1px #fff2, inset 0 -1px #0004;
 }
-
-.book3d-spine::before,
-.book3d-spine::after {
+.book3d-spine::before, .book3d-spine::after {
   content: "";
   position: absolute;
-  left: 3px;
-  right: 3px;
-  height: 1.5px;
-  background: var(--spine-foil, #e8d9be);
-  opacity: 0.38;
+  left: 15%;
+  right: 15%;
+  height: 1px;
+  background: #c6b18c;
+  opacity: 0.35;
 }
-.book3d-spine::before { top: 18px; }
-.book3d-spine::after { bottom: 18px; }
-
-.book3d.compact .book3d-spine { padding: 10px 1px; }
-.book3d.compact .book3d-spine::before { top: 12px; }
-.book3d.compact .book3d-spine::after { bottom: 12px; }
-
+.book3d-spine::before { top: 9%; }
+.book3d-spine::after { bottom: 9%; }
 .book3d-spine-text {
   writing-mode: vertical-rl;
-  /* Not mixed: that stands a curly apostrophe upright, with a gap around it. */
   text-orientation: sideways;
-  font-family: var(--font-serif);
-  font-size: var(--spine-fs, 11px);
-  font-weight: 500;
-  letter-spacing: 0.04em;
-  color: var(--spine-foil, #e8d9be);
-  opacity: 0.92;
-  max-height: calc(var(--bh) - 54px);
+  font: 500 var(--spine-fs)/1.2 var(--font-serif);
+  letter-spacing: .025em;
+  color: #e4d8bf;
+  max-height: calc(var(--bh) * .74);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  margin: auto 0;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  text-shadow: 0 1px 1px #0004;
 }
-.book3d.compact .book3d-spine-text { max-height: calc(var(--bh) - 26px); }
 
 /* ── A book that opens: the cover turns on its hinge, the first page lies flat behind it ── */
 .book3d-page {
@@ -408,7 +400,7 @@ button.book3d-scene {
   inset: 0;
   transform-origin: left center;
   transform: translateZ(calc(var(--bd) / 2)) rotateY(0deg) translateX(var(--bw)) rotateY(180deg);
-  transition: transform 0.85s cubic-bezier(0.45, 0.05, 0.25, 1);
+  transition: transform var(--book-motion);
   backface-visibility: hidden;
   border-radius: 5px 2px 2px 5px;
   overflow: hidden;
@@ -421,7 +413,7 @@ button.book3d-scene {
 }
 .book3d-lining ~ .book3d-front {
   transform-origin: left center;
-  transition: transform 0.85s cubic-bezier(0.45, 0.05, 0.25, 1);
+  transition: transform var(--book-motion);
 }
 .book3d.open .book3d-front {
   transform: translateZ(calc(var(--bd) / 2)) rotateY(-174deg);
@@ -437,7 +429,7 @@ button.book3d-scene {
   left: 0;
   top: 0;
   transform-origin: 0 0;
-  transition: transform 0.62s cubic-bezier(0.22, 0.9, 0.3, 1), opacity 0.3s ease;
+  transition: transform 360ms cubic-bezier(0.22, 1, 0.36, 1), opacity 0.3s ease;
 }
 /* As wide as the book itself, not as its shadow, so that the book lies exactly where it was put. */
 .peek-book .book3d-scene { perspective: var(--peek-depth); width: 100%; }
@@ -445,34 +437,30 @@ button.book3d-scene {
 .peek-book.opened .book3d-shadow { opacity: 0; }
 .peek-fade { transition: opacity 0.28s ease, transform 0.42s cubic-bezier(0.22, 0.9, 0.3, 1); }
 
-.book3d-back {
-  position: absolute;
-  inset: 0;
-  transform: translateZ(calc(var(--bd) / -2)) rotateY(180deg);
-  background: var(--spine-dark, #1c1b19);
-  border-radius: 5px 2px 2px 5px;
+@media (prefers-reduced-motion: reduce) {
+  .peek-book, .peek-fade, .peek-book .book3d, .book3d-lining, .book3d-lining ~ .book3d-front { transition: none; }
 }
 
-/* Top-edge textblock only (zero right-side paper slab): recessed striations, board-lip shadow & woven headband */
+.book3d-back {
+  inset: 0;
+  transform: translateZ(calc(var(--bd) / -2)) rotateY(180deg);
+  background: var(--spine-dark);
+  border-radius: 3px 1.5px 1.5px 3px;
+}
+.book3d-top, .book3d-fore-edge {
+  --paper-block: #d5cdbf, #eee8dd 34%, #f3efe8 60%, #ded6c8;
+  --leaf: rgb(118 107 89 / 8%) 0 1px, transparent 1px 2.5px;
+  box-shadow: inset 0 0 3px #22190940;
+  pointer-events: none;
+}
 .book3d-top {
-  position: absolute;
   top: 2px;
   left: 1px;
   width: calc(var(--bw) - 4px);
-  height: calc(var(--bd) - 4px);
+  height: calc(var(--bd) - 3px);
   transform-origin: top center;
-  transform: translateZ(calc(var(--bd) / -2 + 2px)) rotateX(90deg);
-  background:
-    repeating-linear-gradient(
-      180deg,
-      rgba(112, 96, 76, 0.14) 0px 1px,
-      rgba(255, 252, 246, 0.26) 1px 2.5px
-    ),
-    linear-gradient(180deg, #d6cebe 0%, #eae3d5 48%, #ddd5c6 100%);
-  box-shadow:
-    inset 0 2px 3px rgba(23, 18, 13, 0.36),
-    inset 0 -2px 3px rgba(23, 18, 13, 0.3),
-    inset 3px 0 4px rgba(23, 18, 13, 0.26);
+  transform: translateZ(calc(var(--bd) / -2 + 1.5px)) rotateX(90deg);
+  background: repeating-linear-gradient(var(--leaf)), linear-gradient(var(--paper-block));
 }
 .book3d-top::before {
   content: "";
@@ -491,177 +479,328 @@ button.book3d-scene {
   opacity: 0.85;
   pointer-events: none;
 }
-
+.book3d-fore-edge {
+  top: 2px;
+  left: calc(100% - 3px);
+  width: calc(var(--bd) - 1.5px);
+  height: calc(100% - 4px);
+  transform-origin: left;
+  transform: translateZ(calc(var(--bd) / 2 - 1.5px)) rotateY(90deg);
+  background: repeating-linear-gradient(90deg, var(--leaf)), linear-gradient(90deg, var(--paper-block));
+  border-right: 1.5px solid var(--spine-dark);
+  box-shadow: inset 2px 0 3px #22190933, 1px 0 2px #0003;
+  backface-visibility: hidden;
+}
 .book3d-shadow {
   width: calc(var(--bw) * 1.06);
   height: 22px;
   margin-top: -6px;
-  background: radial-gradient(ellipse at 44% 50%, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0.26) 48%, transparent 74%);
-  filter: blur(6px);
-  transform: translateX(-6px);
+  background: radial-gradient(ellipse 48% 16% at 49% 37%, rgb(0 0 0 / 40%), transparent),
+              radial-gradient(ellipse 50% 45% at 49% 42%, rgb(0 0 0 / 28%), transparent);
+  filter: blur(2px);
   pointer-events: none;
-  transition: transform 0.55s ease, opacity 0.55s ease;
+  transition: opacity var(--book-motion);
 }
+.book3d-scene.interactive:hover .book3d-shadow { opacity: .75; }
 
-.book3d-scene.interactive:hover .book3d-shadow {
-  transform: translateX(-2px) scale(0.95);
-  opacity: 0.8;
+/* The page owns the scroll. Only the controls, never the ledges, carry page insets. */
+.folio-page.library-wall { max-width: none; padding-inline: 0; }
+.library-tools { padding-inline: 16px; }
+@media (min-width: 768px) { .library-tools { padding-inline: 36px; } }
+@media (min-width: 1024px) { .library-tools { padding-inline: 40px; } }
+.gallery-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 19px 20px 10px;
+  font: 400 10.5px/1.4 var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: .12em;
+  color: #c9c4ba;
 }
-
-.walnut-plank {
+.gallery-divider i { flex: none; width: 5px; height: 5px; border-radius: 50%; }
+.gallery-divider [aria-current] { color: var(--accent); }
+.gallery-rule { height: 1px; background: rgb(244 241 234 / 12%); flex: 1 0 15px; }
+.gallery-tier { position: relative; scroll-margin-top: 66px; }
+.gallery-recess {
   position: relative;
+  display: flex;
+  align-items: flex-end;
+  gap: var(--gap);
+  padding-inline: 20px;
+  background: linear-gradient(#0000002e, transparent 16px), linear-gradient(var(--niche-top), var(--niche-base));
+}
+.density-compact { --tier: 212px; }
+.density-standard { --tier: 224px; }
+.density-airy { --tier: 244px; }
+.tier-rack .gallery-recess { height: calc(var(--tier) - 10px); }
+.tier-empty .gallery-recess {
+  min-height: var(--tier);
+  padding: 36px 24px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+.tier-preview .gallery-recess { height: 108px; }
+.tier-swatch .gallery-recess { height: 32px; }
+.tier-preview { margin-block: 4px 12px; }
+.sample-bindings {
+  display: flex;
+  align-items: flex-end;
+  height: 85%;
+  gap: calc(var(--gap) * .36);
+  pointer-events: none;
+  position: relative;
+}
+.sample-bindings i {
+  width: 13px;
+  background: linear-gradient(90deg, #0003, #fff1 35%, #0002);
+  border-radius: 1px;
+  transform-origin: bottom;
+  box-shadow: 1px 1px 3px #0004;
+}
+.sample-bindings i::after {
+  content: '';
+  display: block;
+  height: 78%;
+  margin: 5px 2px;
+  border-block: 1px solid #c6b18c77;
+}
+.tier-swatch .gallery-recess { padding-inline: 8px; }
+.tier-swatch .sample-bindings i { width: 5px; }
+.tier-swatch .sample-bindings i::after { margin: 2px 1px; }
+.gallery-ledge {
+  position: relative;
+  height: 10px;
+  background:
+    linear-gradient(var(--lip) 1px, transparent 1px 9px, rgb(9 9 8 / 65%) 9px),
+    linear-gradient(color-mix(in srgb, var(--ledge-high), #f4f1ea 5%) 2px, transparent 2px),
+    linear-gradient(var(--ledge-high) 2px, var(--ledge-mid) 5.5px, var(--ledge-low) 9px);
+}
+.gallery-ledge::after {
+  content: '';
+  position: absolute;
+  inset: 100% 0 auto;
+  height: 10px;
+  z-index: 1;
+  background: linear-gradient(rgb(0 0 0 / 32%), rgb(0 0 0 / 10%) 52%, transparent);
+  pointer-events: none;
+}
+.shelf-light {
+  position: absolute;
+  inset: 0;
+  opacity: var(--power);
+  pointer-events: none;
+  overflow: hidden;
+  --wash: color-mix(in srgb, var(--light) 14%, transparent);
+}
+.light-gallery {
+  background: radial-gradient(ellipse 55% 92% at 50% 0%, var(--wash), transparent 98%) center top / 460px 100% repeat-x;
+}
+.light-candlelight {
+  background: radial-gradient(ellipse at 18% 90%, color-mix(in srgb, var(--light) 28%, transparent), transparent 60%);
+}
+.light-daylight { background: linear-gradient(160deg, color-mix(in srgb, var(--light) 24%, transparent), transparent 85%); }
+.light-led_strip { background: linear-gradient(var(--light) 1px, var(--wash) 4px, transparent 52%); box-shadow: inset 0 6px 19px -9px var(--light); }
+.light-fairy_lights svg { filter: drop-shadow(0 0 3px var(--light)) drop-shadow(0 0 7px var(--light)); }
+.ledge-inscription {
+  position: absolute;
+  inset: 0 6%;
+  display: flex;
+  align-items: center;
+  pointer-events: none;
   z-index: 2;
-  height: 14px;
-  background:
-    repeating-linear-gradient(
-      180deg,
-      rgba(255, 232, 200, 0.04) 0px 1px,
-      transparent 1px 3px,
-      rgba(0, 0, 0, 0.1) 3px 4px,
-      transparent 4px 6px
-    ),
-    linear-gradient(
-      90deg,
-      rgba(0, 0, 0, 0.22) 0%,
-      rgba(255, 224, 184, 0.05) 18%,
-      rgba(0, 0, 0, 0.06) 44%,
-      rgba(255, 224, 184, 0.045) 72%,
-      rgba(0, 0, 0, 0.24) 100%
-    ),
-    linear-gradient(180deg, #3d2e23 0%, #271d16 55%, #18110c 100%);
-  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 244, 230, 0.16);
+  font: 500 9px/10px var(--font-serif);
+  letter-spacing: .045em;
 }
-
-.walnut-plank-shadow {
-  height: 18px;
-  background: linear-gradient(180deg, rgba(0, 0, 0, 0.42), transparent);
-  pointer-events: none;
+.ledge-inscription span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.ledge-inscription.align-center { justify-content: center; }
+.ledge-inscription.align-right { justify-content: flex-end; }
+.ledge-inscription .type-italic { font-style: italic; }
+.ledge-inscription .type-mono { font: 8px/10px var(--font-mono); text-transform: uppercase; }
+.engrave-carved { color: #141311; text-shadow: 0 .7px 0 #fff6, 0 -1px 1px #000a; }
+.engrave-brass_foil { color: #d8c092; text-shadow: 0 1px #090908; }
+.engrave-plaque {
+  padding: 3px 14px;
+  border-radius: 2px;
+  color: #332719;
+  background: radial-gradient(circle at 6px 50%, #715636 1px, transparent 1.5px),
+    radial-gradient(circle at calc(100% - 6px) 50%, #715636 1px, transparent 1.5px),
+    linear-gradient(105deg, #b69b6d, #dcc79f, #b69b6d);
+  box-shadow: 0 1px 3px #0005;
 }
-
-/* Shelf tier row sits ABOVE the walnut plank so bottom ribbons, due slips, and trailing vines drape over the front edge. */
-.shelf-tier-row {
-  position: relative;
-  z-index: 5;
-  isolation: isolate;
-  box-shadow: inset 0 -8px 12px -5px rgba(0, 0, 0, 0.72);
-}
-
-/* Separate the desktop bookcase scrollbar cleanly from the right cabinet walnut stile without shifting row packing width. */
-@media (min-width: 768px) {
-  .overflow-y-auto:has([data-shelf-tier]) {
-    scrollbar-gutter: stable;
-    padding-right: 6px;
-  }
-  .overflow-y-auto:has([data-shelf-tier]) .shelf-tier-row {
-    padding-right: 14px;
-  }
-}
-
-/* ── Bookcase Cabinet Backdrop Styles (1A–1D + Original) ── */
-.cabinet-original {
-  background: linear-gradient(180deg, #131210 0%, #191714 100%);
-  box-shadow: inset 0 -10px 14px -6px rgba(0, 0, 0, 0.65);
-}
-.cabinet-recessed {
-  background:
-    radial-gradient(ellipse 65% 85% at 50% 0%, rgba(255, 196, 120, 0.068), transparent 78%),
-    linear-gradient(180deg, #191510, #14110e 65%, #100e0c);
-  box-shadow:
-    inset 0 18px 24px -12px rgba(0, 0, 0, 0.72),
-    inset 0 -10px 18px -12px rgba(0, 0, 0, 0.65),
-    inset 0 -6px 10px -4px rgba(0, 0, 0, 0.78);
-}
-.cabinet-recessed::before,
-.cabinet-recessed::after,
-.cabinet-paneled::before,
-.cabinet-paneled::after {
-  content: "";
+.sticker-layer {
   position: absolute;
-  inset-block: 0;
-  width: 10px;
-  background: linear-gradient(90deg, #30241b, #241b15 58%, #19130f);
-  box-shadow: inset -1px 0 rgba(255, 218, 173, 0.08), 5px 0 12px rgba(0, 0, 0, 0.36);
+  inset: 0;
   pointer-events: none;
-  z-index: -1;
+  z-index: 23;
 }
-.cabinet-recessed::before,
-.cabinet-paneled::before { left: 0; }
-.cabinet-recessed::after,
-.cabinet-paneled::after { right: 0; transform: scaleX(-1); }
+.placed-sticker {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  transform: translate(-50%, -50%) rotate(var(--rotation)) scale(calc(var(--scale) * var(--mobile-scale, 1)));
+  pointer-events: none;
+  filter: drop-shadow(0 1px 2px #0007);
+}
+.placed-sticker.movable {
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.placed-sticker.movable[aria-pressed=true] { outline: 1px dashed var(--accent); border-radius: 5px; }
+.sticker-art { display: grid; place-items: center; position: relative; color: #ead6a4; }
+.sticker-wax_seal, .sticker-rosewood_heart { color: #b24960; }
+.sticker-wax_seal svg + svg { position: absolute; color: #ffdd94; }
+.sticker-black_cat { color: #1a1916; filter: drop-shadow(0 0 1px #ded4bb); }
+.sticker-ex_libris { background: #eddfc4; color: #633741; padding: 2px; border-radius: 2px; }
+.sticker-ex_libris svg { width: 20px; height: 19px; }
+.sticker-art small { font: 5px var(--font-mono); white-space: nowrap; }
+.sticker-badge {
+  display: block;
+  padding: 3px 5px;
+  max-width: 60px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 500 11px var(--font-serif);
+  color: #652c3d;
+  background: #f3e5cc;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1px #a8385f55;
+}
+@media (max-width: 519px) {
+  .gallery-divider { padding: 11px 12px 7px; }
+  .tier-rack .gallery-recess { padding-inline: 12px; }
+  .density-compact { --tier: 188px; }
+  .density-standard { --tier: 198px; }
+  .density-airy { --tier: 216px; }
+  .placed-sticker { --mobile-scale: .8; }
+  .sticker-badge { max-width: 34px; }
+}
 
-.cabinet-paneled {
-  background:
-    radial-gradient(ellipse 85% 90% at 50% 0%, rgba(241, 183, 108, 0.058), transparent 75%),
-    repeating-linear-gradient(
-      90deg,
-      transparent 0 117px,
-      rgba(0, 0, 0, 0.24) 117px 118px,
-      rgba(255, 223, 181, 0.036) 118px 119px,
-      transparent 119px 120px
-    ),
-    linear-gradient(180deg, #1d1813, #15120f);
-  box-shadow:
-    inset 0 18px 24px -12px rgba(0, 0, 0, 0.72),
-    inset 0 -10px 18px -12px rgba(0, 0, 0, 0.65),
-    inset 0 -6px 10px -4px rgba(0, 0, 0, 0.78);
+/* Shelf Studio */
+.studio-veil {
+  position: fixed;
+  inset: 0;
+  z-index: 55;
+  background: rgb(0 0 0 / 22%);
+  display: flex;
+  justify-content: flex-end;
+  align-items: flex-end;
 }
-
-.cabinet-gallery {
-  background:
-    radial-gradient(ellipse 34% 105% at 25% -12%, rgba(255, 204, 135, 0.098), transparent 78%),
-    radial-gradient(ellipse 34% 105% at 75% -12%, rgba(255, 204, 135, 0.098), transparent 78%),
-    #141210;
-  box-shadow:
-    inset 0 14px 26px -12px rgba(0, 0, 0, 0.62),
-    inset 0 -8px 12px -5px rgba(0, 0, 0, 0.72);
+.shelf-studio {
+  background: var(--bg-main);
+  color: var(--ink-2);
+  font: 13px/1.5 var(--font-sans);
+  width: min(100%, 432px);
+  height: 100dvh;
+  box-shadow: -10px 0 40px #0004;
+  border-left: 1px solid var(--rule-strong);
+  padding: max(18px, env(safe-area-inset-top)) 20px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  outline: none;
+  accent-color: var(--accent);
 }
-@media (max-width: 639px) {
-  .cabinet-gallery {
-    background:
-      radial-gradient(ellipse 68% 100% at 50% -10%, rgba(255, 204, 135, 0.1), transparent 78%),
-      #141210;
+.studio-tabs { display: flex; justify-content: space-between; border-bottom: 1px solid var(--rule-strong); }
+.studio-tabs button { padding: 8px 2px; border-bottom: 2px solid transparent; }
+.studio-tabs button[aria-pressed=true] { border-color: var(--accent); color: var(--accent); }
+.studio-heading { color: var(--accent); text-transform: uppercase; font: 10.5px var(--font-mono); letter-spacing: .12em; }
+.studio-scroll {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 20px max(24px, env(safe-area-inset-bottom));
+  margin-inline: -20px;
+}
+.studio-stack, .studio-scroll, .studio-field { display: grid; align-content: start; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.studio-field { gap: 5px; }
+.studio-field > span { color: var(--muted); font-size: 12px; }
+.studio-check { display: flex; align-items: center; gap: 7px; min-height: 28px; }
+.studio-icon, .studio-stamp, .studio-button, .studio-finish, .studio-text {
+  border-radius: 8px;
+  background: var(--bg-rail);
+  border: 1px solid var(--rule-strong);
+}
+.studio-finish { overflow: hidden; padding-bottom: 6px; font-size: 11px; }
+.studio-finish .gallery-tier { margin-bottom: 7px; }
+.studio-text { padding: 8px 10px; width: 100%; color: var(--ink); }
+.studio-text:focus-visible { outline: 1px solid var(--accent); }
+.studio-stamp { min-width: 0; height: 44px; }
+.studio-icon, .studio-stamp { display: grid; place-items: center; }
+.studio-icon { width: 34px; height: 34px; cursor: pointer; }
+.studio-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 7px 12px;
+}
+.studio-button.primary { background: var(--accent-deep); color: var(--ink); }
+.shelf-studio button:enabled, .shelf-studio input:not([type=text]) { cursor: pointer; }
+.shelf-studio button:disabled { opacity: .5; }
+.shelf-studio input[type=color] { width: 32px; height: 32px; }
+.shelf-studio button:not(:disabled):hover, .studio-button[aria-pressed=true], .studio-finish[aria-pressed=true] {
+  color: var(--ink);
+  border-color: var(--accent);
+}
+@media (max-width: 767px) {
+  .shelf-studio {
+    width: 100%;
+    height: min(60dvh, 520px);
+    gap: 7px;
+    padding-top: 12px;
+    border: none;
+    border-top: 1px solid var(--rule-strong);
+    border-radius: 20px 20px 0 0;
+    box-shadow: 0 -8px 30px #0004;
+  }
+  .tier-preview .gallery-recess { height: 76px; }
+  .studio-tabs button { font-size: 12px; }
+}
+@media (max-height: 650px) {
+  .shelf-studio { height: 90dvh; }
+  .studio-scroll .sticky { position: static; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .book3d, .book3d-shelf-slot, .book3d-shadow, .book3d-shelf-slot *, .library-wall *,
+  .shelf-ghost-spine, .peek-book, .peek-book .book3d, .peek-book .book3d-shadow, .peek-fade, .spine-pile-group {
+    transition: none !important;
+    animation: none !important;
+  }
+  .receipt-paper.receipt-tearing {
+    animation: none;
+    opacity: 0;
+  }
+  .spine-pile-group.clearing {
+    transform: none;
+    opacity: 0;
+  }
+  .spine-pile-book {
+    animation: none;
+    opacity: 1;
+    transform: translate(var(--ox, 0px), 0px) rotate(var(--end-rot, 0deg));
+  }
+  .spine-pile-puff {
+    animation: none;
+    opacity: 0;
+  }
+  .spine-pile-slip {
+    animation: none;
+    opacity: 1;
+    transform: rotate(-3.5deg);
   }
 }
-.cabinet-gallery::before,
-.cabinet-gallery::after {
-  content: "";
-  position: absolute;
-  inset-block: 0;
-  width: 5px;
-  background: linear-gradient(90deg, #2a2018, #1a1410);
-  pointer-events: none;
-  z-index: -1;
-}
-.cabinet-gallery::before { left: 0; }
-.cabinet-gallery::after { right: 0; transform: scaleX(-1); }
-
-.cabinet-rail {
-  background:
-    radial-gradient(ellipse 52% 72% at 32% -4%, rgba(255, 198, 126, 0.095), transparent 74%),
-    linear-gradient(180deg, transparent 22px, rgba(212, 180, 124, 0.16) 22px, rgba(90, 68, 36, 0.22) 24px, transparent 25px),
-    linear-gradient(180deg, #1b1611 0%, #15110d 62%, #110e0b 100%);
-  box-shadow:
-    inset 0 20px 26px -14px rgba(0, 0, 0, 0.78),
-    inset 0 -14px 20px -12px rgba(59, 45, 34, 0.35),
-    inset 0 -7px 11px -4px rgba(0, 0, 0, 0.78);
-}
-.cabinet-rail::before,
-.cabinet-rail::after {
-  content: "";
-  position: absolute;
-  inset-block: 0;
-  width: 12px;
-  background: linear-gradient(90deg, #36291e 0%, #261d16 55%, #18120e 85%, #2b2119 100%);
-  box-shadow: inset -1px 0 rgba(232, 206, 158, 0.11), 6px 0 14px rgba(0, 0, 0, 0.45);
-  pointer-events: none;
-  z-index: -1;
-}
-.cabinet-rail::before { left: 0; }
-.cabinet-rail::after { right: 0; transform: scaleX(-1); }
 
 /* ── Lamp-Lit Paper Shelf Props (3A Warm Stock [default], 3B Aged, 3C Stamped, Original) ── */
-.shelf-props-warm .shelf-postcard,
-.shelf-props-warm .shelf-due-slip {
+.shelf-props-warm .shelf-postcard {
   background:
     radial-gradient(ellipse at 24% 8%, rgba(255, 244, 211, 0.24), transparent 68%),
     linear-gradient(155deg, #ebe3d4 0%, #e1d7c5 54%, #d5cbb8 100%);
@@ -683,7 +822,6 @@ button.book3d-scene {
   mix-blend-mode: multiply;
   pointer-events: none;
 }
-.shelf-props-warm .shelf-due-slip-tag { color: #8f3451; }
 .shelf-props-warm .shelf-postcard-cap { color: #453729; }
 .shelf-props-warm .shelf-postcard-art {
   background: linear-gradient(155deg, #873849, #542b34 52%, #281d1c);
@@ -743,7 +881,7 @@ button.book3d-scene {
 }
 .cover-stage-ghost .book3d-front {
   background: rgba(20, 18, 15, 0.85);
-  border: 2px dashed rgba(232, 206, 158, 0.86);
+  border: 1px dashed rgba(232, 222, 204, 0.35);
   border-left: 0;
   box-shadow: 0 0 14px rgba(212, 180, 124, 0.18);
 }
@@ -764,8 +902,8 @@ button.book3d-scene {
       rgba(0, 0, 0, 0.32) 100%
     ),
     color-mix(in srgb, var(--spine-col, #2b3d4a) 32%, #141210);
-  border-top: 2px dashed rgba(232, 206, 158, 0.86);
-  border-bottom: 2px dashed rgba(232, 206, 158, 0.86);
+  border-top: 1px dashed rgba(232, 222, 204, 0.35);
+  border-bottom: 1px dashed rgba(232, 222, 204, 0.35);
   border-left: 0;
   border-right: 0;
   box-shadow: none;
@@ -781,7 +919,7 @@ button.book3d-scene {
   top: 0;
   bottom: 0;
   right: -2px;
-  border-right: 2px dashed rgba(232, 206, 158, 0.86);
+  border-right: 1px dashed rgba(232, 222, 204, 0.35);
   pointer-events: none;
 }
 .cover-stage-ghost .book3d-spine::before,
@@ -794,28 +932,34 @@ button.book3d-scene {
 .cover-stage-ghost .book3d-top {
   opacity: 0.32;
 }
-.cover-corner-ribbon {
+.cover-corner-ribbon, .shelf-ribbon-hang {
   position: absolute;
-  left: 14px;
-  bottom: 8px;
-  width: 9px;
+  width: 7px;
   height: 22px;
-  z-index: 6;
+  background: linear-gradient(100deg, #df89a7, #bd587d 50%, #8d3858);
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 77%, 0 100%);
+  z-index: 12;
   pointer-events: none;
-  filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.6));
+}
+.cover-corner-ribbon { left: 14px; bottom: 6px; }
+.shelf-ribbon-hang {
+  left: calc(var(--bd) / 2);
+  bottom: -16px;
+  transform: translate(-50%, calc(-1 * var(--lift)));
+  transition: transform var(--book-motion);
 }
 .cover-foot-slip {
   position: absolute;
   left: 50%;
   bottom: 14px;
   transform: translateX(-50%) rotate(-2.5deg);
-  background: linear-gradient(155deg, #ebe3d4, #d5cbb8);
-  color: #382d24;
+  background: linear-gradient(#f3efe8, #e9e3d8);
+  color: #a8385f;
   padding: 2px 7px;
   border-radius: 2px;
   font-family: var(--font-mono);
   font-size: 8.5px;
-  font-weight: 600;
+  font-weight: 700;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   white-space: nowrap;
@@ -916,56 +1060,6 @@ button.book3d-scene {
   background: rgba(143, 52, 81, 0.45);
 }
 
-/* Engraved brass room plaque for Room Bays */
-.brass-plaque {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 3px 10px;
-  border-radius: 3px;
-  background: linear-gradient(180deg, rgba(212, 180, 124, 0.16), rgba(168, 134, 78, 0.07));
-  border: 1px solid rgba(212, 180, 124, 0.34);
-  font-family: var(--font-mono);
-  font-size: 9.5px;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: #e4cfa5;
-}
-.brass-plaque-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  flex: 0 0 auto;
-}
-
-/* Bottom-only silk ribbon bookmark hanging over the front edge of the walnut plank (Currently Reading) */
-.shelf-ribbon-hang {
-  position: absolute;
-  left: calc(var(--bd, 32px) / 2);
-  bottom: -24px;
-  width: 9px;
-  height: 28px;
-  transform: translateX(-50%) translateY(calc(var(--tilt-lift, 0px) * -1)) rotate(var(--rib-rot, -3deg));
-  transform-origin: top center;
-  z-index: 12;
-  pointer-events: none;
-  transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
-  filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.55));
-}
-.book3d-shelf-slot:hover:not(.pulled) .shelf-ribbon-hang,
-.book3d-shelf-slot:focus-visible:not(.pulled) .shelf-ribbon-hang {
-  transform: translateX(-50%) translateY(-9px) rotate(3.5deg);
-}
-.book3d-shelf-slot.pulled .shelf-ribbon-hang {
-  transform: translateX(calc(-50% + 7px)) translateY(-10px) translateZ(20px) rotate(5deg);
-}
-.book3d-shelf-slot[data-chosen='true'] .shelf-ribbon-hang {
-  transform: translateX(-50%) translateY(-14px) rotate(0deg);
-}
-.book3d-shelf-slot.roulette-lit:not(.pulled) .shelf-ribbon-hang {
-  transform: translateX(-50%) translateY(-13px) rotate(4deg);
-}
-
 /* Lent-out ghost book: faint dashed outline keeping the book's title visible + overhanging cream due-date slip */
 .book3d-shelf-slot.lent {
   align-items: flex-end;
@@ -980,7 +1074,7 @@ button.book3d-scene {
   width: var(--bd, 32px);
   height: var(--bh, 174px);
   border-radius: 3px 2px 0 0;
-  border: 1.5px dashed rgba(232, 206, 158, 0.48);
+  border: 1px dashed rgba(232, 222, 204, 0.32);
   border-bottom: 0;
   background:
     linear-gradient(90deg, rgba(0, 0, 0, 0.2), rgba(255, 255, 255, 0.06) 35%, rgba(0, 0, 0, 0.18)),
@@ -1016,11 +1110,11 @@ button.book3d-scene {
   left: 50%;
   transform: translateX(-50%) rotate(-3.5deg);
   width: 64px;
-  background: var(--paper);
+  background: linear-gradient(#f3efe8, #e9e3d8);
   color: var(--paper-ink);
   border-radius: 2px;
   padding: 4px 6px;
-  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.62);
+  box-shadow: 0 4px 9px rgba(0, 0, 0, 0.28);
   font-family: var(--font-mono);
   font-size: 7.5px;
   line-height: 1.25;
@@ -1028,7 +1122,7 @@ button.book3d-scene {
   z-index: 15;
   pointer-events: none;
 }
-/* Keep the due slip inside the left walnut cabinet stile when the first book on a tier is lent out */
+/* Keep the due slip inside the left cabinet edge when the first book on a tier is lent out */
 .book3d-shelf-slot:first-child .shelf-due-slip {
   left: -4px;
   transform: rotate(-2deg);
@@ -1050,9 +1144,6 @@ button.book3d-scene {
 /* Shelf Roulette ("Pull one for me") highlight pulse */
 .book3d-shelf-slot.roulette-lit {
   z-index: 22;
-}
-.book3d-shelf-slot.roulette-lit:not(.pulled) .book3d.pose-spine {
-  transform: translateX(calc(var(--bd) / 2)) translateY(-13px) rotateZ(0deg) rotateY(90deg);
 }
 .book3d-shelf-slot.roulette-lit .book3d-spine {
   box-shadow:
@@ -1384,42 +1475,331 @@ body:has(.receipt) .library-jump-bar { display: none; }
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .book3d,
-  .book3d-shadow,
-  .book3d-lining,
-  .book3d-lining ~ .book3d-front,
-  .book3d-shelf-slot,
-  .book3d-shelf-slot .book3d.pose-spine,
-  .shelf-ribbon-hang,
-  .shelf-ghost-spine,
-  .peek-book,
-  .peek-book .book3d,
-  .peek-book .book3d-shadow,
-  .peek-fade,
-  .spine-pile-group {
-    transition: none;
+/* ══════════════════════════════════════════════════
+   UNIFIED PAGE RHYTHM, EDITORIAL CONTROLS & CLUBS
+══════════════════════════════════════════════════ */
+@layer components {
+  /* Flush-left canvas shared across all views + ClubView so sidebar switching never jumps. */
+  .folio-page {
+    width: 100%;
+    max-width: 1380px;
+    min-width: 0;
+    margin-left: 0;
+    margin-right: auto;
+    padding: 16px max(16px, env(safe-area-inset-right, 0px)) 40px max(16px, env(safe-area-inset-left, 0px));
   }
-  .receipt-paper.receipt-tearing {
-    animation: none;
+
+  @media (min-width: 768px) {
+    .folio-page {
+      padding: 72px max(36px, env(safe-area-inset-right, 0px)) 56px max(36px, env(safe-area-inset-left, 0px));
+    }
+  }
+
+  @media (min-width: 1024px) {
+    .folio-page {
+      padding-left: max(40px, env(safe-area-inset-left, 0px));
+      padding-right: max(40px, env(safe-area-inset-right, 0px));
+    }
+  }
+
+  /* Shared header rhythm locking Shelves, Dig Next, and sibling views to identical baselines. */
+  .folio-page-header {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding-bottom: 16px;
+    margin-bottom: 18px;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .folio-eyebrow {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    line-height: 1.2;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--accent);
+    margin-bottom: 6px;
+  }
+
+  .folio-page-title {
+    font-family: var(--font-sans);
+    font-size: 28px;
+    line-height: 1.06;
+    letter-spacing: -0.045em;
+    font-weight: 600;
+    color: var(--ink);
+    margin: 0;
+  }
+
+  @media (min-width: 768px) {
+    .folio-page-title {
+      font-size: 34px;
+    }
+  }
+
+  /* Archival paper due-slip tucked onto the lower-right corner of a hero <Book3D />. */
+  .folio-due-slip {
+    position: absolute;
+    right: -10px;
+    bottom: 10px;
+    z-index: 12;
+    min-width: 104px;
+    max-width: 152px;
+    padding: 6px 9px 7px;
+    border-radius: 2.5px;
+    background:
+      linear-gradient(
+        180deg,
+        rgba(168, 56, 95, 0.1) 0 18px,
+        rgba(168, 56, 95, 0.28) 18px 19px,
+        transparent 19px
+      ),
+      linear-gradient(155deg, #f6f2eb 0%, var(--paper) 62%, #e6dfd2 100%);
+    color: var(--paper-ink);
+    border: 1px solid rgba(23, 22, 20, 0.12);
+    box-shadow:
+      0 8px 20px rgba(0, 0, 0, 0.56),
+      0 2px 5px rgba(0, 0, 0, 0.32),
+      inset 0 1px 0 rgba(255, 255, 255, 0.55);
+    transform: rotate(-2deg);
+    text-align: left;
+    pointer-events: none;
+  }
+
+  .folio-due-slip-tag {
+    font-family: var(--font-mono);
+    font-size: 8.5px;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--accent-deep);
+    line-height: 1.2;
+    margin-bottom: 5px;
+  }
+
+  .folio-due-slip-who {
+    font-family: var(--font-sans);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--paper-ink);
+    line-height: 1.25;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .folio-due-slip-date {
+    font-family: var(--font-mono);
+    font-size: 9px;
+    letter-spacing: 0.04em;
+    color: rgba(23, 22, 20, 0.62);
+    margin-top: 2px;
+  }
+
+  /* Centered editorial text reading-status switcher over a subtle hairline baseline. */
+  .folio-status-tabs {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 18px;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .folio-status-tab,
+  .folio-status-tabs > button {
+    position: relative;
+    background: transparent;
+    border: 0;
+    padding: 6px 2px 8px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--faint);
+    cursor: pointer;
+    transition: color 180ms ease;
+  }
+
+  .folio-status-tab:hover,
+  .folio-status-tabs > button:hover {
+    color: var(--ink-2);
+  }
+
+  .folio-status-tab::after,
+  .folio-status-tabs > button::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -1px;
+    height: 2px;
+    border-radius: 99px;
+    background: var(--status-accent, var(--muted));
+    transform: scaleX(0);
+    transform-origin: center;
     opacity: 0;
+    transition:
+      transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 180ms ease,
+      background-color 180ms ease;
   }
-  .spine-pile-group.clearing {
-    transform: none;
-    opacity: 0;
+
+  .folio-status-tab[data-status="unread"],
+  .folio-status-tabs > button[data-status="unread"] {
+    --status-accent: var(--muted);
   }
-  .spine-pile-book {
-    animation: none;
+
+  .folio-status-tab[data-status="reading"],
+  .folio-status-tabs > button[data-status="reading"] {
+    --status-accent: var(--accent);
+  }
+
+  .folio-status-tab[data-status="finished"],
+  .folio-status-tabs > button[data-status="finished"] {
+    --status-accent: #7fa886;
+  }
+
+  .folio-status-tab.is-active,
+  .folio-status-tab[aria-pressed="true"],
+  .folio-status-tab[aria-selected="true"],
+  .folio-status-tab[data-active="true"],
+  .folio-status-tabs > button.is-active,
+  .folio-status-tabs > button[aria-pressed="true"],
+  .folio-status-tabs > button[aria-selected="true"],
+  .folio-status-tabs > button[data-active="true"] {
+    color: var(--ink);
+  }
+
+  .folio-status-tab.is-active::after,
+  .folio-status-tab[aria-pressed="true"]::after,
+  .folio-status-tab[aria-selected="true"]::after,
+  .folio-status-tab[data-active="true"]::after,
+  .folio-status-tabs > button.is-active::after,
+  .folio-status-tabs > button[aria-pressed="true"]::after,
+  .folio-status-tabs > button[aria-selected="true"]::after,
+  .folio-status-tabs > button[data-active="true"]::after {
+    transform: scaleX(1);
     opacity: 1;
-    transform: translate(var(--ox, 0px), 0px) rotate(var(--end-rot, 0deg));
   }
-  .spine-pile-puff {
-    animation: none;
-    opacity: 0;
+
+  .folio-status-tab[data-status="reading"].is-active,
+  .folio-status-tab[data-status="reading"][aria-pressed="true"],
+  .folio-status-tab[data-status="reading"][aria-selected="true"],
+  .folio-status-tab[data-status="reading"][data-active="true"],
+  .folio-status-tabs > button[data-status="reading"].is-active,
+  .folio-status-tabs > button[data-status="reading"][aria-pressed="true"],
+  .folio-status-tabs > button[data-status="reading"][aria-selected="true"],
+  .folio-status-tabs > button[data-status="reading"][data-active="true"] {
+    color: var(--accent);
   }
-  .spine-pile-slip {
-    animation: none;
-    opacity: 1;
-    transform: rotate(-3.5deg);
+
+  .folio-status-tab[data-status="finished"].is-active,
+  .folio-status-tab[data-status="finished"][aria-pressed="true"],
+  .folio-status-tab[data-status="finished"][aria-selected="true"],
+  .folio-status-tab[data-status="finished"][data-active="true"],
+  .folio-status-tabs > button[data-status="finished"].is-active,
+  .folio-status-tabs > button[data-status="finished"][aria-pressed="true"],
+  .folio-status-tabs > button[data-status="finished"][aria-selected="true"],
+  .folio-status-tabs > button[data-status="finished"][data-active="true"] {
+    color: #7fa886;
+  }
+
+  /* Spoiler blur for locked checkpoint thread previews in Book Clubs. */
+  .folio-club-spoiler-blur {
+    filter: blur(5px);
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  /* Shared marginalia / reader quote card with rosewood left border. */
+  .folio-quote-card {
+    border-left: 3px solid var(--accent);
+    background: rgba(244, 241, 234, 0.035);
+    border-radius: 0 8px 8px 0;
+    padding: 10px 13px;
+  }
+
+  .folio-quote-card-text {
+    font-family: var(--font-serif);
+    font-style: italic;
+    font-size: 13.5px;
+    line-height: 1.5;
+    color: var(--ink);
+    margin: 0;
+  }
+
+  .folio-quote-card-chapter {
+    display: inline-block;
+    margin-top: 6px;
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  /* Quiet editorial toast positioning with automatic clearance for BatchBar & LibrarySlip. */
+  .folio-toast {
+    position: fixed;
+    z-index: 70;
+    left: 16px;
+    right: 16px;
+    bottom: calc(82px + env(safe-area-inset-bottom, 0px));
+    margin-inline: auto;
+    width: fit-content;
+    max-width: min(360px, calc(100vw - 32px));
+    transition: bottom 180ms ease, top 180ms ease;
+  }
+
+  @media (min-width: 768px) {
+    .folio-toast {
+      left: 204px;
+      right: 0;
+      bottom: 24px;
+    }
+  }
+
+  body:has(.receipt) .folio-toast {
+    bottom: calc(140px + env(safe-area-inset-bottom, 0px));
+  }
+
+  @media (min-width: 768px) {
+    body:has(.receipt) .folio-toast {
+      bottom: 92px;
+    }
+  }
+
+  body:has(.receipt.receipt-paper) .folio-toast {
+    top: calc(64px + env(safe-area-inset-top, 0px));
+    bottom: auto;
+  }
+
+  @media (min-width: 768px) {
+    body:has(.receipt.receipt-paper) .folio-toast {
+      top: 72px;
+      bottom: auto;
+    }
+  }
+
+  body:has(.batch-bar) .folio-toast {
+    top: auto;
+    bottom: calc(196px + env(safe-area-inset-bottom, 0px));
+  }
+
+  @media (min-width: 768px) {
+    body:has(.batch-bar) .folio-toast {
+      top: auto;
+      bottom: 144px;
+    }
+  }
+
+  @media (min-width: 1024px) {
+    body:has(.batch-bar) .folio-toast {
+      top: auto;
+      bottom: 96px;
+    }
   }
 }

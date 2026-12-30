@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { MagnifyingGlass, X } from '@phosphor-icons/react';
+import { Globe, MagnifyingGlass, X } from '@phosphor-icons/react';
 import { Book3D } from '../components/Book3D';
 import { BookPeek } from '../components/BookPeek';
 import { DigTabs } from '../components/DigTabs';
@@ -7,19 +7,32 @@ import { DownloadBar, isActiveJob } from '../components/DownloadBar';
 import type { Desk } from '../components/ResultActions';
 import { canLookInside, isFetchable } from '../editions';
 import { cleanIsbn, parseSearchQuery, scoreQueryAgainstFields } from '../fuzzy';
-import type { TbrItem } from '../types';
+import type { DirectorySource, TbrItem } from '../types';
 
-interface TbrViewProps {
+export interface TbrViewProps {
   desk: Desk;
   onOpenTab: (view: 'dig' | 'tbr') => void;
   /** Looks for a copy in the directories; for an entry that came without a download link. */
   onFind: (item: TbrItem) => void;
-  onRemove: (item: TbrItem) => void;
+  onRemove: (item: TbrItem) => void | Promise<void>;
+  /** Optional directory list so Row 2 mirrors DigView's Directories button identically. */
+  directories?: DirectorySource[];
+  onOpenDirectories?: () => void;
+  modalSuspended?: boolean;
   offline?: boolean;
 }
 
 /** Books to be read: saved from a search, fetched whenever their turn comes. */
-export const TbrView: React.FC<TbrViewProps> = ({ desk, onOpenTab, onFind, onRemove, offline }) => {
+export const TbrView: React.FC<TbrViewProps> = ({
+  desk,
+  onOpenTab,
+  onFind,
+  onRemove,
+  directories,
+  onOpenDirectories,
+  modalSuspended = false,
+  offline
+}) => {
   const { tbr: items, queue } = desk;
   const isOffline = Boolean(offline || desk.offline);
   const effectiveDesk = useMemo<Desk>(
@@ -31,6 +44,34 @@ export const TbrView: React.FC<TbrViewProps> = ({ desk, onOpenTab, onFind, onRem
   const [held, setHeld] = useState<{ item: TbrItem; origin: HTMLElement | null } | null>(null);
   const putBack = useCallback(() => setHeld(null), []);
   const places = useRef(new Map<string, HTMLElement>());
+  const removingRef = useRef<Set<string>>(new Set());
+  const [removingIds, setRemovingIds] = useState<ReadonlySet<string>>(() => new Set());
+
+  const handleRemove = async (item: TbrItem) => {
+    if (isOffline || removingRef.current.has(item.id)) return;
+    removingRef.current.add(item.id);
+    setRemovingIds((prev) => {
+      const next = new Set(prev);
+      next.add(item.id);
+      return next;
+    });
+    try {
+      await Promise.resolve(onRemove(item));
+    } finally {
+      removingRef.current.delete(item.id);
+      setRemovingIds((prev) => {
+        if (!prev.has(item.id)) return prev;
+        const next = new Set(prev);
+        next.delete(item.id);
+        return next;
+      });
+    }
+  };
+
+  const enabledCount = useMemo(
+    () => (directories ? directories.filter((d) => d.enabled).length : 0),
+    [directories]
+  );
 
   const visibleItems = useMemo(() => {
     const { filters, freeText } = parseSearchQuery(query);
@@ -75,17 +116,37 @@ export const TbrView: React.FC<TbrViewProps> = ({ desk, onOpenTab, onFind, onRem
   }, [items, query]);
 
   return (
-    <section>
-      <div className="flex items-end justify-between gap-3 pb-4 border-b border-[#f4f1ea]/10 mb-5 flex-wrap">
+    <section className="folio-page">
+      {/* Row 1: Unified Folio Page Header (matches Dig Next & Shelves pixel-for-pixel) */}
+      <header className="folio-page-header">
         <div>
-          <div className="font-mono-editorial text-[10px] tracking-[0.14em] text-[#e2729b] uppercase mb-0.5">
-            SAVED FOR LATER
-          </div>
-          <h1 className="text-[28px] sm:text-[34px] font-bold tracking-[-0.04em] leading-none m-0">
+          <div className="folio-eyebrow">SAVED FOR LATER</div>
+          <h1 className="folio-page-title">
             To be <em className="font-serif-editorial italic font-normal text-[#e2729b]">read.</em>
           </h1>
         </div>
+      </header>
+
+      {/* Row 2: [Search | TBR (N)] leading · Directories trailing */}
+      <div className="flex items-center justify-between gap-2 min-h-11 md:min-h-9 mb-3.5">
         <DigTabs current="tbr" tbrCount={items.length} onOpen={onOpenTab} />
+        {onOpenDirectories && (
+          <button
+            type="button"
+            onClick={onOpenDirectories}
+            className="touch-target h-11 md:h-9 inline-flex items-center gap-2 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/14 rounded-lg px-3 font-mono-editorial text-[11px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors whitespace-nowrap shrink-0"
+          >
+            <Globe size={14} className="text-[#c9c4ba] shrink-0" />
+            <span>Directories</span>
+            {enabledCount > 0 && (
+              <span
+                className="w-1.5 h-1.5 rounded-full bg-[#7fa886] shrink-0"
+                title={`${enabledCount} connected`}
+                aria-hidden="true"
+              />
+            )}
+          </button>
+        )}
       </div>
 
       {isOffline && (
@@ -98,10 +159,10 @@ export const TbrView: React.FC<TbrViewProps> = ({ desk, onOpenTab, onFind, onRem
       )}
 
       {items.length > 0 && (
-        <div className="relative mb-4">
+        <div className="relative mb-5">
           <MagnifyingGlass
-            size={14}
-            className="absolute left-3 top-1/2 -translate-y-1/2 text-[#968f84] pointer-events-none"
+            size={15}
+            className="absolute left-3 top-1/2 -translate-y-1/2 text-[#e2729b] pointer-events-none"
           />
           <input
             type="text"
@@ -116,14 +177,14 @@ export const TbrView: React.FC<TbrViewProps> = ({ desk, onOpenTab, onFind, onRem
             aria-label="Filter your to be read list"
             maxLength={200}
             autoComplete="off"
-            className="w-full h-11 sm:h-10 bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg pl-9 pr-11 sm:pr-9 text-[13px] text-[#f4f1ea] placeholder:text-[#968f84] focus:outline-none focus:border-[#e2729b]"
+            className="touch-target touch-pr-11 w-full min-h-11 md:min-h-0 md:h-10 bg-[#12110f] border border-[#f4f1ea]/15 rounded-[10px] pl-9 pr-11 md:pr-9 text-[13px] text-[#f4f1ea] placeholder:text-[#968f84] focus:outline-none focus:border-[#e2729b]"
           />
           {query && (
             <button
               type="button"
               onClick={() => setQuery('')}
               aria-label="Clear filter"
-              className="absolute right-0 top-0 w-11 h-11 sm:w-10 sm:h-10 grid place-items-center bg-transparent border-0 text-[#968f84] hover:text-[#f4f1ea] cursor-pointer"
+              className="touch-target-sq absolute right-0 top-0 w-11 h-11 md:w-10 md:h-10 grid place-items-center bg-transparent border-0 text-[#968f84] hover:text-[#f4f1ea] cursor-pointer"
             >
               <X size={13} />
             </button>
@@ -142,14 +203,14 @@ export const TbrView: React.FC<TbrViewProps> = ({ desk, onOpenTab, onFind, onRem
             <button
               type="button"
               onClick={() => setQuery('')}
-              className="bg-transparent border border-[#f4f1ea]/15 rounded-lg px-3.5 py-1.5 text-[12.5px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer"
+              className="touch-target min-h-11 md:min-h-0 bg-transparent border border-[#f4f1ea]/15 rounded-lg px-3.5 py-2 md:py-1.5 text-[12.5px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer"
             >
               Clear filter
             </button>
           </div>
         </div>
       ) : (
-        <div className="max-h-[min(68dvh,680px)] lg:max-h-[min(72dvh,820px)] overflow-y-auto overscroll-contain border-y border-[#f4f1ea]/10 bg-[#171614] scroll-fade-y px-1 sm:px-2 py-5 mb-8">
+        <div className="md:max-h-[min(68dvh,680px)] lg:max-h-[min(72dvh,820px)] md:overflow-y-auto md:overscroll-contain rounded-[10px] border border-[#f4f1ea]/10 bg-[#12110f]/45 px-4 sm:px-5 py-5 mb-8">
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-x-5 gap-y-7">
             {visibleItems.map((item) => {
               const job = item.downloadUrl ? queue.find((j) => j.download_url === item.downloadUrl) : undefined;
@@ -164,6 +225,7 @@ export const TbrView: React.FC<TbrViewProps> = ({ desk, onOpenTab, onFind, onRem
                   >
                     <Book3D
                       title={item.title}
+                      author={item.author}
                       coverUrl={item.coverUrl}
                       spineColor={item.spineColor || undefined}
                       spineDark={item.spineDark || undefined}
@@ -190,7 +252,7 @@ export const TbrView: React.FC<TbrViewProps> = ({ desk, onOpenTab, onFind, onRem
                           {job.error || 'The download failed.'}
                         </div>
                       )}
-                      <div className="flex items-center gap-2.5 sm:gap-3 mt-0.5">
+                      <div className="flex items-center gap-3 mt-0.5">
                         <button
                           type="button"
                           disabled={isOffline}
@@ -200,7 +262,7 @@ export const TbrView: React.FC<TbrViewProps> = ({ desk, onOpenTab, onFind, onRem
                             if (isFetchable(item)) void desk.onAcquire(item);
                             else onFind(item);
                           }}
-                          className="inline-flex items-center min-h-[40px] sm:min-h-0 [@media(pointer:coarse)]:min-h-[42px] py-2 sm:py-0 px-1 sm:px-0 bg-transparent border-0 font-mono-editorial text-[11px] text-[#f4f1ea] hover:text-[#e2729b] cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+                          className="touch-target min-h-11 md:min-h-0 inline-flex items-center bg-transparent border-0 p-0 font-mono-editorial text-[11px] text-[#f4f1ea] hover:text-[#e2729b] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
                         >
                           <span className="border-b border-[#e2729b] pb-0.5">
                             {!isFetchable(item) ? 'Find a copy →' : job?.status === 'failed' ? 'Try again →' : 'Get it →'}
@@ -208,15 +270,13 @@ export const TbrView: React.FC<TbrViewProps> = ({ desk, onOpenTab, onFind, onRem
                         </button>
                         <button
                           type="button"
-                          disabled={isOffline}
-                          onClick={() => {
-                            if (!isOffline) onRemove(item);
-                          }}
+                          disabled={isOffline || removingIds.has(item.id)}
+                          onClick={() => void handleRemove(item)}
                           aria-label={`Take “${item.title}” off your TBR`}
                           title={isOffline ? 'Available when connected to your Folio server' : 'Take it off the list'}
-                          className="grid place-items-center w-11 h-11 sm:w-8 sm:h-8 [@media(pointer:coarse)]:w-11 [@media(pointer:coarse)]:h-11 rounded-md bg-transparent border border-[#f4f1ea]/10 hover:border-[#f87171] text-[#968f84] hover:text-[#f87171] cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+                          className="touch-target-sq grid place-items-center w-11 h-11 md:w-8 md:h-8 rounded-md bg-transparent border border-[#f4f1ea]/10 hover:border-[#f87171] text-[#968f84] hover:text-[#f87171] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                         >
-                          <X size={13} />
+                          <X size={13} className="md:w-3 md:h-3" />
                         </button>
                       </div>
                     </>
@@ -229,7 +289,14 @@ export const TbrView: React.FC<TbrViewProps> = ({ desk, onOpenTab, onFind, onRem
       )}
 
       {held && (
-        <BookPeek key={held.item.id} versions={[held.item]} origin={held.origin} desk={effectiveDesk} onClose={putBack} />
+        <BookPeek
+          key={held.item.id}
+          versions={[held.item]}
+          origin={held.origin}
+          desk={effectiveDesk}
+          onClose={putBack}
+          suspended={modalSuspended}
+        />
       )}
     </section>
   );

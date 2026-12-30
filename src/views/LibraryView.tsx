@@ -1,36 +1,51 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDown,
   ArrowLeft,
   ArrowRight,
+  CaretDown,
   Check,
-  GearSix,
+  HandArrowDown,
   MagnifyingGlass,
+  Plant,
   Plus,
-  Shuffle,
   SlidersHorizontal,
+  Sparkle,
   Trash,
   X
 } from '@phosphor-icons/react';
 import { api } from '../api';
 import { BatchBar } from '../components/BatchBar';
-import { Book3D, getBook3DDimensions } from '../components/Book3D';
-import { BookDeskControls } from '../components/BookDeskControls';
+import { Book3D } from '../components/Book3D';
 import { DownloadBar } from '../components/DownloadBar';
 import { EmptyShelfScene } from '../components/EmptyShelfScene';
+import { FolioSelect } from '../components/FolioSelect';
+import type { FolioSelectOption } from '../components/FolioSelect';
 import { BrassBookend, CandleSideStack, LeaningPostcard, TrailingPlant } from '../components/ShelfDecor';
 import { ShelfDragLayer, ShelfSpine } from '../components/ShelfDragLayer';
 import { ShelfSettingsSheet } from '../components/ShelfSettingsSheet';
 import { coverPostureFor } from '../cover';
 import { useDialogFocus } from '../dialog';
-import { NO_FILE_LABEL, fileKind, fileSizeLabel, isOnKindle } from '../format';
+import { NO_FILE_LABEL, fileKind, fileSizeLabel, isOnKindle, todayIso } from '../format';
 import { playShelfSlide, playShelfTick } from '../foley';
-import { SORTS, facetsOf, matchesFacet, matchesStatusFilter, sameWords, searchBooks, seriesLabel, sortBooks, tagsOf } from '../libraryList';
+import {
+  SORTS,
+  facetsOf,
+  matchesFacet,
+  matchesStatusFilter,
+  sameWords,
+  searchBooks,
+  seriesLabel,
+  sortBooks,
+  tagsOf
+} from '../libraryList';
 import type { Facet, SortId, StatusFilter } from '../libraryList';
 import { prefersReducedMotion, scrollBehavior, useArmedConfirm } from '../motion';
 import type { DropTarget } from '../shelfOrder';
-import { useShelfPrefs } from '../shelfPrefs';
-import type { Book, LibraryFilterState, QueueJob, Shelf } from '../types';
+import { designFor, useShelfPrefs } from '../shelfPrefs';
+import { packShelfRows } from '../lib/shelfLayout';
+import type { ShelfTierLayout } from '../lib/shelfLayout';
+import { ShelfTier } from '../components/ShelfTier';
+import type { Book, LibraryFilterState, QueueJob, ReadingStatus, Shelf } from '../types';
 
 const SORT_KEY = 'folio-library-sort';
 const VIEW_KEY = 'folio-library-view';
@@ -51,7 +66,7 @@ function storedSort(): SortId {
   }
 }
 
-/** The library layout (3D Covers or Spine Shelf) chosen last time on this device. */
+/** The library layout (Grid or Spines) chosen last time on this device. */
 function storedViewMode(): 'grid' | 'spine' {
   try {
     const saved = window.localStorage.getItem(VIEW_KEY);
@@ -59,110 +74,6 @@ function storedViewMode(): 'grid' | 'spine' {
   } catch {
     return 'spine';
   }
-}
-
-/** Deterministic 0..1 hash from a book id so each volume keeps its own organic posture across renders. */
-function bookUnit(id: string, salt = 0): number {
-  let h = (2166136261 ^ salt) >>> 0;
-  for (let i = 0; i < id.length; i++) {
-    h ^= id.charCodeAt(i);
-    h = Math.imul(h, 16777619) >>> 0;
-  }
-  return (h % 10000) / 10000;
-}
-
-/** Subtle spine tilt in degrees: some books stand straight, most lean a touch, a few lean a little more. */
-function spineTiltFor(id: string): number {
-  const r = bookUnit(id, 17);
-  const sign = bookUnit(id, 53) < 0.5 ? -1 : 1;
-  if (r < 0.3) return Number((sign * (0.15 + (r / 0.3) * 0.55)).toFixed(2));
-  if (r < 0.8) return Number((sign * (1.0 + ((r - 0.3) / 0.5) * 1.4)).toFixed(2));
-  return Number((sign * (2.5 + ((r - 0.8) / 0.2) * 1.1)).toFixed(2));
-}
-
-interface ShelfSlotLayout {
-  book: Book;
-  bh: number;
-  tilt: number;
-  marginLeft: number;
-}
-
-interface ShelfTierLayout {
-  slots: ShelfSlotLayout[];
-  remainingWidth: number;
-  usedBookend: boolean;
-}
-
-const GAP = 7;
-const MIN_TOP_GAP = 2;
-
-function marginForSpine(prev: { bh: number; tilt: number } | null, curr: { bh: number; tilt: number }): number {
-  const currRad = (curr.tilt * Math.PI) / 180;
-  if (!prev) return curr.tilt < 0 ? Math.ceil(curr.bh * Math.sin(-currRad)) : 0;
-  const h = Math.min(prev.bh, curr.bh);
-  const prevTopRight = h * Math.sin((prev.tilt * Math.PI) / 180);
-  const currTopLeft = h * Math.sin(currRad);
-  return Math.max(0, Math.ceil(prevTopRight - currTopLeft - (GAP - MIN_TOP_GAP)));
-}
-
-function packShelfRows(list: Book[], shelfWidth: number, decorEnabled: boolean): ShelfTierLayout[] {
-  const rows: ShelfTierLayout[] = [];
-  let current: Array<{ book: Book; bh: number; bd: number; tilt: number; marginLeft: number }> = [];
-  let used = 0;
-  const PULL_RESERVE = 68;
-  const maxRowWidth = Math.max(180, shelfWidth - PULL_RESERVE);
-
-  const finalizeRow = () => {
-    if (current.length === 0) return;
-    const remaining = Math.max(0, maxRowWidth - used);
-    const last = current[current.length - 1];
-    // If decor is on and there is open space, place a sleek brass bookend snugly beside an upright last book.
-    // Otherwise let a loose end book lean casually back against its neighbor.
-    let usedBookend = false;
-    if (decorEnabled && remaining >= 48 && !last.book.lent_to) {
-      usedBookend = true;
-      if (last.tilt > 0.6) last.tilt = 0.25;
-    } else if (current.length >= 2 && !last.book.lent_to) {
-      const prev = current[current.length - 2];
-      const lean = Number((-6.8 - bookUnit(last.book.id, 97) * 3.0).toFixed(2));
-      const leanMargin = marginForSpine(prev, { bh: last.bh, tilt: lean });
-      const extra = leanMargin - last.marginLeft;
-      if (used + extra <= maxRowWidth) {
-        last.tilt = lean;
-        last.marginLeft = leanMargin;
-        used += extra;
-      }
-    }
-    rows.push({
-      slots: current.map(({ book, bh, tilt, marginLeft }) => ({ book, bh, tilt, marginLeft })),
-      remainingWidth: Math.max(0, maxRowWidth - used),
-      usedBookend
-    });
-  };
-
-  for (const b of list) {
-    const { bh, bd } = getBook3DDimensions('shelf', b.pages);
-    const tilt = b.lent_to ? 0 : spineTiltFor(b.id);
-    const prev = current.length > 0 ? current[current.length - 1] : null;
-    const marginLeft = marginForSpine(prev, { bh, tilt });
-    const nextWidth = current.length === 0 ? marginLeft + bd : used + GAP + marginLeft + bd;
-    if (current.length > 0 && nextWidth > maxRowWidth) {
-      finalizeRow();
-      const firstMargin = marginForSpine(null, { bh, tilt });
-      current = [{ book: b, bh, bd, tilt, marginLeft: firstMargin }];
-      used = firstMargin + bd;
-    } else {
-      current.push({ book: b, bh, bd, tilt, marginLeft });
-      used = nextWidth;
-    }
-  }
-  finalizeRow();
-  return rows;
-}
-
-function ribbonToneFor(book: Book): 'rose' | 'gold' | null {
-  if (book.reading_status !== 'reading' || book.lent_to) return null;
-  return bookUnit(book.id, 13) < 0.55 ? 'rose' : 'gold';
 }
 
 const SKELETON_ROWS: Array<Array<{ w: number; h: number }>> = [
@@ -184,7 +95,176 @@ const SKELETON_ROWS: Array<Array<{ w: number; h: number }>> = [
   ]
 ];
 
-interface LibraryViewProps {
+interface RouletteDialogProps {
+  pickedBook: Book;
+  settled: boolean;
+  step: number;
+  canPullAnother: boolean;
+  offline?: boolean;
+  onClose: () => void;
+  onOpenJournal: (book: Book) => void;
+  onPreviewBook: (book: Book) => void;
+  onPullAnother: () => void;
+}
+
+const RouletteDialog: React.FC<RouletteDialogProps> = ({
+  pickedBook,
+  settled,
+  step,
+  canPullAnother,
+  offline = false,
+  onClose,
+  onOpenJournal,
+  onPreviewBook,
+  onPullAnother
+}) => {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(dialogRef);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (e.defaultPrevented || dialogRef.current?.inert || dialogRef.current?.closest('[inert]')) return;
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) {
+          e.preventDefault();
+          onClose();
+        }
+      }}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Pull one for me"
+        tabIndex={-1}
+        className="relative w-full max-w-[380px] bg-[#171614] border border-[#f4f1ea]/15 rounded-2xl p-6 text-center shadow-2xl overflow-hidden focus:outline-none"
+      >
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close"
+          className="absolute right-3.5 top-3.5 bg-transparent border-0 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer p-1"
+        >
+          <X size={17} />
+        </button>
+
+        <div className="font-mono-editorial text-[10px] tracking-[0.16em] uppercase text-[#e2729b] mb-4">
+          {settled ? 'PULLED FROM YOUR SHELVES' : 'SHUFFLING YOUR SHELVES…'}
+        </div>
+
+        <div
+          key={`${pickedBook.id}-${step}`}
+          className={`flex flex-col items-center ${settled ? 'roulette-card-land' : 'roulette-card-swap'}`}
+        >
+          <div
+            className="relative py-2"
+            style={settled ? { filter: 'drop-shadow(0 0 26px rgba(226, 114, 155, 0.28))' } : undefined}
+          >
+            <Book3D
+              title={pickedBook.title}
+              author={pickedBook.author}
+              bookId={pickedBook.id}
+              coverUrl={pickedBook.cover_url}
+              spineColor={pickedBook.spine_color}
+              spineDark={pickedBook.spine_dark}
+              pages={pickedBook.pages}
+              size="md"
+              pose="angled"
+              interactive={settled}
+              decorative={!settled}
+              ariaLabel={settled ? `Open ${pickedBook.title} in Journal` : undefined}
+              onClick={
+                settled
+                  ? () => {
+                      onClose();
+                      onOpenJournal(pickedBook);
+                    }
+                  : undefined
+              }
+            />
+          </div>
+
+          <h3 className="font-serif-editorial italic font-normal text-[24px] leading-tight text-[#f4f1ea] mt-2 mb-0.5 max-w-full truncate px-2">
+            {pickedBook.title}
+          </h3>
+          <div className="text-[13px] text-[#968f84] truncate max-w-full px-2">
+            {pickedBook.author}
+            {pickedBook.year ? ` · ${pickedBook.year}` : ''}
+          </div>
+          {pickedBook.shelf_name && (
+            <div className="font-mono-editorial text-[10px] tracking-[0.1em] uppercase text-[#8c8579] mt-1">
+              {pickedBook.shelf_name}
+            </div>
+          )}
+          {settled && pickedBook.marginalia && (
+            <p className="font-serif-editorial italic text-[13.5px] text-[#c9c4ba] mt-3 mb-0 line-clamp-2 px-2">
+              “{pickedBook.marginalia}”
+            </p>
+          )}
+        </div>
+
+        <div className="mt-5 pt-4 border-t border-[#f4f1ea]/10 flex items-center justify-center gap-2.5 flex-wrap min-h-[44px]">
+          {settled ? (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenJournal(pickedBook);
+                }}
+                className="bg-[#a8385f] hover:bg-[#b63b66] text-[#f4f1ea] text-[12.5px] font-medium px-4 py-2 rounded-lg border-0 cursor-pointer transition-colors"
+              >
+                Open in Journal →
+              </button>
+              {pickedBook.epub_path && fileKind(pickedBook) === 'EPUB' && (
+                <button
+                  type="button"
+                  disabled={offline}
+                  title={offline ? 'Requires server connection' : undefined}
+                  onClick={() => {
+                    onClose();
+                    onPreviewBook(pickedBook);
+                  }}
+                  className="bg-[#1e1d1b] hover:bg-[#262421] disabled:opacity-45 disabled:cursor-not-allowed border border-[#f4f1ea]/15 text-[#f4f1ea] text-[12.5px] px-3.5 py-2 rounded-lg cursor-pointer transition-colors"
+                >
+                  Read now
+                </button>
+              )}
+              {canPullAnother && (
+                <button
+                  type="button"
+                  onClick={onPullAnother}
+                  className="inline-flex items-center gap-1.5 bg-transparent hover:bg-[#1e1d1b] border border-[#f4f1ea]/15 text-[#c9c4ba] hover:text-[#f4f1ea] font-mono-editorial text-[11px] px-3 py-2 rounded-lg cursor-pointer transition-colors"
+                >
+                  <Sparkle size={12} className="text-[#e2729b]" />
+                  Pull another
+                </button>
+              )}
+            </>
+          ) : (
+            <span className="font-mono-editorial text-[10.5px] tracking-[0.08em] text-[#6f6a62]">
+              Finding something good…
+            </span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export interface LibraryViewProps {
   books: Book[];
   shelves: Shelf[];
   activeBook: Book | null;
@@ -213,13 +293,18 @@ interface LibraryViewProps {
   /** Opens the book's EPUB for reading. */
   onPreviewBook: (book: Book) => void;
   /** Resolves to true once the shelf exists. */
+  onImported: (shelf: Shelf, additions: Book[]) => void;
   onCreateShelf: (name: string, room: string) => Promise<boolean>;
   onDeleteShelf: (shelf: Shelf) => Promise<void>;
   /** Empty-shelf shortcuts. */
   onOpenDig: () => void;
   onOpenAddUpload: () => void;
   onOpenAddCsv: () => void;
+  /** Opens Server, Kindle & Directories settings from inside Shelf Settings. */
+  onOpenDirectories?: () => void;
   sendingId: string | null;
+  /** All book ids currently being sent to Kindle concurrently. */
+  sendingIds?: ReadonlySet<string>;
   initialLoaded?: boolean;
   offline?: boolean;
   filters?: LibraryFilterState;
@@ -247,43 +332,61 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onEditBook,
   onQuickUpdateBook,
   onPreviewBook,
+  onImported,
   onCreateShelf,
   onDeleteShelf,
   onOpenDig,
   onOpenAddUpload,
   onOpenAddCsv,
+  onOpenDirectories,
   sendingId,
+  sendingIds,
   initialLoaded = true,
   offline = false,
   filters,
   onFiltersChange
 }) => {
   const [viewMode, setViewMode] = useState<'grid' | 'spine'>(storedViewMode);
+  const [shelfMenuOpen, setShelfMenuOpen] = useState(false);
   const [addingShelf, setAddingShelf] = useState(false);
   const [newShelfName, setNewShelfName] = useState('');
   const [savingShelf, setSavingShelf] = useState(false);
   // The bookcase comes and goes (empty shelf, 3D Covers mode), so it is tracked
   // as state: the measuring below restarts whenever a new one is mounted.
   const [bookcaseEl, setBookcaseEl] = useState<HTMLDivElement | null>(null);
-  const [shelfWidth, setShelfWidth] = useState(520);
+  const [shelfWidth, setShelfWidth] = useState(320);
+  const [narrow, setNarrow] = useState(() => window.innerWidth < 520);
+  const [inspecting, setInspecting] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [sort, setSort] = useState<SortId>(storedSort);
   const [localFilters, setLocalFilters] = useState<LibraryFilterState>(DEFAULT_FILTERS);
-  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   // The ids of the books chosen to be handled together; null while nobody is choosing.
   const [chosen, setChosen] = useState<Set<string> | null>(null);
-  const { prefs, updatePrefs, resetPrefs } = useShelfPrefs();
-  const decorEnabled = prefs.decorEnabled;
+  const { prefs, updatePrefs } = useShelfPrefs();
+  const design = designFor(prefs, selectedShelfId);
+  const decorEnabled = design.decor;
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const openStudio = () => {
+    if (window.matchMedia('(max-width: 767px)').matches) {
+      document.querySelector('.library-wall .gallery-tier')?.scrollIntoView({ block: 'start' });
+    }
+    setSettingsOpen(true);
+  };
   const [rouletteId, setRouletteId] = useState<string | null>(null);
   const [spinning, setSpinning] = useState(false);
   const [gridPick, setGridPick] = useState<{ bookId: string; settled: boolean; step: number } | null>(null);
   const rouletteTimers = useRef<number[]>([]);
-  const rouletteRef = useRef<HTMLDivElement>(null);
-  // Mobile/tablet (< xl) inspector jump visibility
-  const [inspectorEl, setInspectorEl] = useState<HTMLElement | null>(null);
-  const [inspectorInView, setInspectorInView] = useState(false);
-  const [dockedPreviewOpen, setDockedPreviewOpen] = useState(false);
+  // Inline lending form on the pulled inspector
+  const [lendingOpen, setLendingOpen] = useState(false);
+  const [borrowerName, setBorrowerName] = useState('');
+  const [savingQuickIds, setSavingQuickIds] = useState<ReadonlySet<string>>(() => new Set());
+  const quickGuardRef = useRef<Set<string>>(new Set());
+  const [movingPositionIds, setMovingPositionIds] = useState<ReadonlySet<string>>(() => new Set());
+  const positionGuardRef = useRef<Set<string>>(new Set());
+  const pulledIdRef = useRef<string | null>(null);
+
+  const shelfMenuRef = useRef<HTMLDivElement>(null);
+  const shelfMenuTriggerRef = useRef<HTMLButtonElement>(null);
 
   const {
     armed: confirmRemove,
@@ -305,18 +408,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const statusFilter: StatusFilter = activeFilters.statusFilter;
   const chosenFacet: Facet | null = activeFilters.chosenFacet;
 
-  const setQuery = (nextQuery: string) => {
-    commitFilters({ ...activeFilters, query: nextQuery });
-  };
-  const setStatusFilter = (nextStatus: StatusFilter) => {
+  const setQuery = (nextQuery: string) => commitFilters({ ...activeFilters, query: nextQuery });
+  const setStatusFilter = (nextStatus: StatusFilter) =>
     commitFilters({ ...activeFilters, statusFilter: nextStatus });
-  };
-  const setFacet = (next: Facet | null) => {
-    commitFilters({ ...activeFilters, chosenFacet: next });
-  };
-  const clearAllFilters = () => {
-    commitFilters({ query: '', chosenFacet: null, statusFilter: 'all' });
-  };
+  const setFacet = (next: Facet | null) => commitFilters({ ...activeFilters, chosenFacet: next });
+  const clearAllFilters = () => commitFilters({ query: '', chosenFacet: null, statusFilter: 'all' });
 
   const pickViewMode = (next: 'grid' | 'spine') => {
     setViewMode(next);
@@ -327,10 +423,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     }
   };
 
-  const pickedBook = gridPick ? books.find((b) => b.id === gridPick.bookId) ?? null : null;
-  const rouletteOpen = Boolean(gridPick && pickedBook);
+  const toggleDecor = () => {
+    const next = { ...design, decor: !decorEnabled };
+    updatePrefs(shelves.some(s => s.id === selectedShelfId)
+      ? { designs: { ...prefs.designs, [selectedShelfId]: next } }
+      : { library: next });
+  };
 
-  useDialogFocus(rouletteRef, rouletteOpen);
+  const pickedBook = gridPick ? books.find((b) => b.id === gridPick.bookId) ?? null : null;
 
   const cancelRoulette = useCallback(() => {
     for (const t of rouletteTimers.current) window.clearTimeout(t);
@@ -358,20 +458,35 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     if (gridPick && !pickedBook) cancelRoulette();
   }, [gridPick, pickedBook, cancelRoulette]);
 
+  // Escape & outside-tap dismiss for the Room & Shelf dropdown menu.
   useEffect(() => {
-    if (!rouletteOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') cancelRoulette();
+    if (!shelfMenuOpen) return;
+    const onOutsidePointer = (e: Event) => {
+      if (shelfMenuRef.current && !shelfMenuRef.current.contains(e.target as Node)) {
+        setShelfMenuOpen(false);
+      }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setShelfMenuOpen(false);
+        shelfMenuTriggerRef.current?.focus({ preventScroll: true });
+      }
+    };
+    document.addEventListener('pointerdown', onOutsidePointer);
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [rouletteOpen, cancelRoulette]);
+    return () => {
+      document.removeEventListener('pointerdown', onOutsidePointer);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [shelfMenuOpen]);
 
   useEffect(() => {
     if (!bookcaseEl) return;
     const measure = () => {
-      const inner = Math.max(220, bookcaseEl.clientWidth - 40);
-      setShelfWidth(inner);
+      const small = window.matchMedia('(max-width: 519px)').matches;
+      setNarrow(small);
+      setShelfWidth(bookcaseEl.clientWidth - (small ? 24 : 40));
     };
     measure();
     if (typeof ResizeObserver === 'undefined') return;
@@ -380,19 +495,20 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     return () => ro.disconnect();
   }, [bookcaseEl]);
 
-  useEffect(() => {
-    if (!inspectorEl || typeof IntersectionObserver === 'undefined') return;
-    const io = new IntersectionObserver(
-      ([entry]) => {
-        const visible = Boolean(entry?.isIntersecting);
-        setInspectorInView(visible);
-        if (visible) setDockedPreviewOpen(false);
-      },
-      { threshold: 0.2 }
-    );
-    io.observe(inspectorEl);
-    return () => io.disconnect();
-  }, [inspectorEl]);
+  const sortedShelves = useMemo(
+    () => [...shelves].sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name)),
+    [shelves]
+  );
+
+  const kindleCount = useMemo(() => books.filter(isOnKindle).length, [books]);
+
+  const shelfBookCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const b of books) {
+      if (b.shelf_id) counts.set(b.shelf_id, (counts.get(b.shelf_id) ?? 0) + 1);
+    }
+    return counts;
+  }, [books]);
 
   const facets = useMemo(() => facetsOf(books), [books]);
   // A tag, series, or author nobody carries any more no longer narrows anything.
@@ -443,10 +559,29 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   /** The books stand as they do on the real shelf, so they can be put elsewhere on it. */
   const inShelfOrder = sort === 'shelf' && !narrowed && selectedShelfId !== 'kindle';
   const chosenBooks = chosen ? filtered.filter((b) => chosen.has(b.id)) : [];
-  const activeFilterCount = (sort !== 'shelf' ? 1 : 0) + (statusFilter !== 'all' ? 1 : 0) + (facet ? 1 : 0);
+
+  const sortOptions = useMemo<FolioSelectOption[]>(
+    () => SORTS.map(({ id, label }) => ({ value: id, label })),
+    []
+  );
+
+  const moveShelfOptions = useMemo<FolioSelectOption[]>(
+    () =>
+      sortedShelves.map((s) => ({
+        value: s.id,
+        label: s.name,
+        subtitle:
+          s.room && s.room.trim().toLowerCase() !== s.name.trim().toLowerCase()
+            ? s.room
+            : undefined,
+        dot: s.color || '#e2729b'
+      })),
+    [sortedShelves]
+  );
 
   useEffect(() => {
     cancelRoulette();
+    setInspecting(false);
   }, [viewMode, selectedShelfId, query, facetKey, statusFilter, sort, cancelRoulette]);
 
   const pickSort = (next: SortId) => {
@@ -466,43 +601,20 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       return next;
     });
 
-  const inspectedBook =
-    (activeBook && filtered.find((b) => b.id === activeBook.id)) || filtered[0] || null;
-  const inspectedId = inspectedBook?.id ?? null;
-  const incoming = inspectedBook && jobFor(inspectedBook);
+  const pulledBook = inspecting && activeBook ? filtered.find(b => b.id === activeBook.id) : null;
+  const faceOut = pulledBook && prefs.placements[pulledBook.id]?.display === 'face';
+  const pulledId = pulledBook?.id ?? null;
+  const savingQuick = Boolean(pulledId && savingQuickIds.has(pulledId));
+  const movingPosition = Boolean(pulledId && movingPositionIds.has(pulledId));
+  pulledIdRef.current = pulledId;
+  const incoming = pulledBook && jobFor(pulledBook);
 
-  // Disarm the two-tap remove whenever a different book is selected or offline status flips.
+  // The "are you sure" and inline lend box belong to one book; pulling another one cancels them.
   useEffect(() => {
     disarmRemove();
-  }, [inspectedId, offline, disarmRemove]);
-
-  useEffect(() => {
-    if (chosen || !inspectedBook) setDockedPreviewOpen(false);
-  }, [chosen, inspectedBook]);
-
-  const shelfPeers = useMemo(() => {
-    if (!inspectedBook?.shelf_id) return [];
-    return books
-      .filter((b) => b.shelf_id === inspectedBook.shelf_id)
-      .sort((a, b) => a.slot_index - b.slot_index);
-  }, [books, inspectedBook?.shelf_id]);
-  const shelfPos = inspectedBook ? shelfPeers.findIndex((b) => b.id === inspectedBook.id) : -1;
-  const canMoveLeft = !offline && shelfPos > 0;
-  const canMoveRight = !offline && shelfPos >= 0 && shelfPos < shelfPeers.length - 1;
-
-  const handleInspectBook = (book: Book, sound: 'slide' | 'tick') => {
-    if (book.id !== inspectedId) {
-      if (sound === 'slide') playShelfSlide();
-      else playShelfTick(0);
-    }
-    onSelectBook(book);
-    if (!inspectorInView) setDockedPreviewOpen(true);
-  };
-
-  const jumpToInspector = () => {
-    setDockedPreviewOpen(false);
-    inspectorEl?.scrollIntoView({ behavior: scrollBehavior(), block: 'nearest' });
-  };
+    setLendingOpen(false);
+    setBorrowerName('');
+  }, [pulledId, offline, disarmRemove]);
 
   interface ShelfBay {
     id: string;
@@ -514,60 +626,28 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     lentCount: number;
   }
 
-  // Group into Room Bays with engraved brass plaques when viewing All Rooms in shelf order;
-  // otherwise keep a single bookcase section (with the room's own brass plaque if one shelf is active).
   const shelfBays = useMemo<ShelfBay[]>(() => {
-    const useRoomBays = selectedShelfId === 'all' && sort === 'shelf' && !facet;
-    if (useRoomBays) {
+    const bay = (id: string, label: string, color: string, list: Book[]): ShelfBay => ({
+      id, label, color, books: list,
+      rows: packShelfRows(list, shelfWidth, narrow, designFor(prefs, id), prefs.placements),
+      readingCount: list.filter(b => b.reading_status === 'reading' && !b.lent_to).length,
+      lentCount: list.filter(b => Boolean(b.lent_to)).length
+    });
+    if (selectedShelfId === 'all' && sort === 'shelf' && !facet) {
       const bays: ShelfBay[] = [];
-      for (const shelf of shelves) {
-        const shelfBooks = filtered.filter((b) => b.shelf_id === shelf.id);
-        if (shelfBooks.length === 0) continue;
-        bays.push({
-          id: shelf.id,
-          label: shelf.name,
-          color: shelf.color || '#e2729b',
-          books: shelfBooks,
-          rows: packShelfRows(shelfBooks, shelfWidth, decorEnabled),
-          readingCount: shelfBooks.filter((b) => b.reading_status === 'reading' && !b.lent_to).length,
-          lentCount: shelfBooks.filter((b) => Boolean(b.lent_to)).length
-        });
+      for (const shelf of sortedShelves) {
+        const list = filtered.filter(b => b.shelf_id === shelf.id);
+        if (list.length) bays.push(bay(shelf.id, shelf.name, shelf.color || '#e2729b', list));
       }
-      const unassigned = filtered.filter((b) => !shelves.some((s) => s.id === b.shelf_id));
-      if (unassigned.length > 0) {
-        bays.push({
-          id: 'unassigned',
-          label: 'Unassigned Shelf',
-          color: '#968f84',
-          books: unassigned,
-          rows: packShelfRows(unassigned, shelfWidth, decorEnabled),
-          readingCount: unassigned.filter((b) => b.reading_status === 'reading' && !b.lent_to).length,
-          lentCount: unassigned.filter((b) => Boolean(b.lent_to)).length
-        });
-      }
+      const unassigned = filtered.filter(b => !shelves.some(s => s.id === b.shelf_id));
+      if (unassigned.length) bays.push(bay('unassigned', 'Unassigned Shelf', '#8f887d', unassigned));
       return bays;
     }
-
-    const activeShelf = shelves.find((s) => s.id === selectedShelfId);
-    const label =
-      selectedShelfId === 'kindle'
-        ? 'On Kindle'
-        : activeShelf
-          ? activeShelf.name
-          : 'All Home Rooms';
-    const color = selectedShelfId === 'kindle' ? '#58c28d' : activeShelf?.color || '#e2729b';
-    return [
-      {
-        id: selectedShelfId,
-        label,
-        color,
-        books: filtered,
-        rows: packShelfRows(filtered, shelfWidth, decorEnabled),
-        readingCount: filtered.filter((b) => b.reading_status === 'reading' && !b.lent_to).length,
-        lentCount: filtered.filter((b) => Boolean(b.lent_to)).length
-      }
-    ];
-  }, [filtered, shelves, selectedShelfId, sort, facet, shelfWidth, decorEnabled]);
+    const shelf = shelves.find(s => s.id === selectedShelfId);
+    const kindle = selectedShelfId === 'kindle';
+    return [bay(selectedShelfId, kindle ? 'On Kindle' : shelf?.name || 'All Home Rooms',
+      kindle ? '#58c28d' : shelf?.color || '#e2729b', filtered)];
+  }, [filtered, shelves, sortedShelves, selectedShelfId, sort, facet, shelfWidth, narrow, prefs]);
 
   const handlePullOneForMe = () => {
     if (spinning || filtered.length === 0) return;
@@ -576,7 +656,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     const unreadPool = filtered.filter((b) => b.reading_status !== 'finished' && !b.lent_to);
     const availablePool = unreadPool.length > 0 ? unreadPool : filtered.filter((b) => !b.lent_to);
     const pool = availablePool.length > 0 ? availablePool : filtered;
-    const excludeId = viewMode === 'grid' ? gridPick?.bookId ?? null : inspectedId;
+    const excludeId = viewMode === 'grid' ? gridPick?.bookId ?? null : pulledId;
     const candidates = pool.length > 1 && excludeId ? pool.filter((b) => b.id !== excludeId) : pool;
     const winner = candidates[Math.floor(Math.random() * candidates.length)] || pool[0];
     if (!winner) return;
@@ -640,7 +720,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     if (filtered.length === 1 || reducedMotion) {
       playShelfSlide();
       onSelectBook(winner);
-      if (!inspectorInView) setDockedPreviewOpen(true);
+      setInspecting(true);
       return;
     }
 
@@ -680,7 +760,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           const pullTimer = window.setTimeout(() => {
             playShelfSlide();
             onSelectBook(winner);
-            if (!inspectorInView) setDockedPreviewOpen(true);
+            setInspecting(true);
             setSpinning(false);
           }, 240);
           const fadeTimer = window.setTimeout(() => {
@@ -694,7 +774,137 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     });
   };
 
+  const handleSetReadingStatus = async (book: Book, status: ReadingStatus) => {
+    if (offline || quickGuardRef.current.has(book.id) || book.reading_status === status) return;
+    quickGuardRef.current.add(book.id);
+    setSavingQuickIds((prev) => {
+      const next = new Set(prev);
+      next.add(book.id);
+      return next;
+    });
+    try {
+      const patch: Partial<Book> = {
+        reading_status: status,
+        finished_at: status === 'finished' ? book.finished_at || todayIso() : ''
+      };
+      if (status === 'finished') patch.reading_progress = 100;
+      await onQuickUpdateBook(book, patch);
+    } finally {
+      quickGuardRef.current.delete(book.id);
+      setSavingQuickIds((prev) => {
+        if (!prev.has(book.id)) return prev;
+        const next = new Set(prev);
+        next.delete(book.id);
+        return next;
+      });
+    }
+  };
+
+  const handleConfirmLend = async (e: React.FormEvent, book: Book) => {
+    e.preventDefault();
+    const who = borrowerName.trim();
+    if (offline || !who || quickGuardRef.current.has(book.id)) return;
+    quickGuardRef.current.add(book.id);
+    setSavingQuickIds((prev) => {
+      const next = new Set(prev);
+      next.add(book.id);
+      return next;
+    });
+    try {
+      await onQuickUpdateBook(book, { lent_to: who, lent_at: todayIso() });
+      if (pulledIdRef.current === book.id) {
+        setLendingOpen(false);
+        setBorrowerName('');
+      }
+    } finally {
+      quickGuardRef.current.delete(book.id);
+      setSavingQuickIds((prev) => {
+        if (!prev.has(book.id)) return prev;
+        const next = new Set(prev);
+        next.delete(book.id);
+        return next;
+      });
+    }
+  };
+
+  const handleMarkReturned = async (book: Book) => {
+    if (offline || quickGuardRef.current.has(book.id)) return;
+    quickGuardRef.current.add(book.id);
+    setSavingQuickIds((prev) => {
+      const next = new Set(prev);
+      next.add(book.id);
+      return next;
+    });
+    try {
+      await onQuickUpdateBook(book, { lent_to: '', lent_at: '' });
+    } finally {
+      quickGuardRef.current.delete(book.id);
+      setSavingQuickIds((prev) => {
+        if (!prev.has(book.id)) return prev;
+        const next = new Set(prev);
+        next.delete(book.id);
+        return next;
+      });
+    }
+  };
+
+  const handleMoveShelfGuarded = async (book: Book, shelfId: string) => {
+    if (offline || !shelfId || shelfId === book.shelf_id || positionGuardRef.current.has(book.id)) return;
+    positionGuardRef.current.add(book.id);
+    setMovingPositionIds((prev) => {
+      const next = new Set(prev);
+      next.add(book.id);
+      return next;
+    });
+    try {
+      await onMoveBookShelf(book, shelfId);
+    } finally {
+      positionGuardRef.current.delete(book.id);
+      setMovingPositionIds((prev) => {
+        if (!prev.has(book.id)) return prev;
+        const next = new Set(prev);
+        next.delete(book.id);
+        return next;
+      });
+    }
+  };
+
+  const handleReorderGuarded = async (book: Book, delta: -1 | 1) => {
+    if (offline || positionGuardRef.current.has(book.id)) return;
+    positionGuardRef.current.add(book.id);
+    setMovingPositionIds((prev) => {
+      const next = new Set(prev);
+      next.add(book.id);
+      return next;
+    });
+    try {
+      await onReorderBook(book, delta);
+    } finally {
+      positionGuardRef.current.delete(book.id);
+      setMovingPositionIds((prev) => {
+        if (!prev.has(book.id)) return prev;
+        const next = new Set(prev);
+        next.delete(book.id);
+        return next;
+      });
+    }
+  };
+
   const activeShelfObj = shelves.find((s) => s.id === selectedShelfId);
+
+  const currentSelection = useMemo(() => {
+    if (selectedShelfId === 'all') {
+      return { label: 'All Rooms', dot: '#8f887d', count: books.length };
+    }
+    if (selectedShelfId === 'kindle') {
+      return { label: 'On Kindle', dot: '#86efac', count: kindleCount };
+    }
+    return {
+      label: activeShelfObj?.name || 'All Rooms',
+      dot: activeShelfObj?.color || '#e2729b',
+      count: activeShelfObj ? (shelfBookCounts.get(activeShelfObj.id) ?? 0) : books.length
+    };
+  }, [selectedShelfId, activeShelfObj, books.length, kindleCount, shelfBookCounts]);
 
   // An empty shelf can be taken down, as long as it is not the only one.
   const removableShelf =
@@ -725,197 +935,651 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   };
 
   const showBootSkeleton = !initialLoaded && books.length === 0;
-  const inspectedMeta = inspectedBook
+  const inspectedMeta = pulledBook
     ? [
-        fileSizeLabel(inspectedBook) ?? (inspectedBook.epub_path ? fileKind(inspectedBook) : NO_FILE_LABEL),
-        inspectedBook.source_name
+        fileSizeLabel(pulledBook) ?? (pulledBook.epub_path ? fileKind(pulledBook) : NO_FILE_LABEL),
+        pulledBook.source_name
       ]
         .filter(Boolean)
         .join(' · ')
     : '';
 
-  return (
-    <section>
-      <div className="flex items-end justify-between gap-3 pb-4 border-b border-[#f4f1ea]/10 mb-4 flex-wrap">
-        <div>
-          <div className="font-mono-editorial text-[10px] tracking-[0.14em] text-[#e2729b] uppercase mb-0.5">
-            VIRTUAL HOME MIRROR
-          </div>
-          <h1 className="text-[28px] sm:text-[34px] font-bold tracking-[-0.04em] leading-none m-0">
-            Your{' '}
-            <em className="font-serif-editorial italic font-normal text-[#e2729b]">shelves.</em>
-          </h1>
-        </div>
+  // Keep the book actions by the selected tier without narrowing the wall.
+  const inspector = pulledBook && !chosen && (
+    <aside className="library-tools relative grid grid-cols-1 sm:grid-cols-[148px_minmax(0,1fr)] max-w-[1380px] gap-4 sm:gap-7 items-center py-6 text-center sm:text-left">
+      <button type="button" aria-label="Put book back" className="absolute top-4 right-4 studio-icon"
+        onClick={() => setInspecting(false)}><X size={16} /></button>
+      <div className="flex justify-center">
+        <Book3D
+          title={pulledBook.title}
+          author={pulledBook.author}
+          bookId={pulledBook.id}
+          coverUrl={pulledBook.cover_url}
+          spineColor={pulledBook.spine_color}
+          spineDark={pulledBook.spine_dark}
+          pages={pulledBook.pages}
+          size="sm"
+          pose="angled"
+          ariaLabel={`Open ${pulledBook.title} in Journal`}
+          onClick={() => onOpenJournalWith(pulledBook)}
+        />
+      </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
-          {filtered.length > 0 && (
+      <div className="flex flex-col gap-1.5 min-w-0 sm:pr-9 break-words">
+        <div className="font-mono-editorial text-[11px] tracking-[0.14em] text-[#e2729b] uppercase tabular-nums">
+          {(pulledBook.shelf_name || 'Unassigned').toUpperCase()} · SLOT #{pulledBook.slot_index + 1}
+        </div>
+        <h3 className="font-serif-editorial italic font-normal text-[24px] leading-tight text-[#f4f1ea] m-0">
+          {pulledBook.title}
+        </h3>
+        <div className="text-[13px] text-[#968f84]">
+          {pulledBook.author ? (
             <button
               type="button"
-              onClick={handlePullOneForMe}
-              disabled={spinning}
-              title="Pick a random unread volume off the shelf"
-              className="h-9 inline-flex items-center gap-1.5 bg-[#1e1d1b] hover:bg-[#262421] border border-[#e2729b]/35 hover:border-[#e2729b] rounded-lg px-3 font-mono-editorial text-[11px] tracking-[0.04em] text-[#f4f1ea] cursor-pointer transition-colors disabled:opacity-60"
+              onClick={() => toggleFacet({ kind: 'author', value: pulledBook.author })}
+              title={`Show all books by ${pulledBook.author}`}
+              className="bg-transparent border-0 p-0 text-[13px] text-[#968f84] hover:text-[#e2729b] cursor-pointer transition-colors"
             >
-              <Shuffle size={13} className={spinning ? 'text-[#e2729b] motion-safe:animate-spin' : 'text-[#e2729b]'} />
-              {spinning ? 'Picking…' : 'Pull one for me'}
+              {pulledBook.author}
+            </button>
+          ) : null}
+          {pulledBook.year ? ` · ${pulledBook.year}` : ''}
+        </div>
+        {(pulledBook.series || pulledBook.tags) && (
+          <div className="flex items-center justify-center sm:justify-start gap-1.5 flex-wrap">
+            {pulledBook.series && (
+              <button
+                type="button"
+                onClick={() => toggleFacet({ kind: 'series', value: pulledBook.series })}
+                title="Show this series"
+                className="bg-transparent border border-[#f4f1ea]/12 hover:border-[#e2729b] rounded-full px-2.5 py-1 font-serif-editorial italic text-[12px] text-[#c9c4ba] cursor-pointer"
+              >
+                {seriesLabel(pulledBook)}
+              </button>
+            )}
+            {tagsOf(pulledBook).map((tag) => (
+              <button
+                key={tag}
+                type="button"
+                onClick={() => toggleFacet({ kind: 'tag', value: tag })}
+                title={`Show everything tagged ${tag}`}
+                className="bg-transparent border border-[#f4f1ea]/12 hover:border-[#e2729b] rounded-full px-2.5 py-1 text-[11px] text-[#c9c4ba] cursor-pointer"
+              >
+                {tag}
+              </button>
+            ))}
+          </div>
+        )}
+        {inspectedMeta && (
+          <div className="font-mono-editorial text-[10.5px] tracking-[0.1em] text-[#8c8579] uppercase mb-2 tabular-nums">
+            {inspectedMeta}
+          </div>
+        )}
+
+        <div className="flex items-center justify-center sm:justify-start gap-4 flex-wrap mb-3">
+          {incoming ? (
+            <DownloadBar job={incoming} className="min-w-[130px] text-left" />
+          ) : (
+            <button
+              type="button"
+              disabled={offline || Boolean(sendingIds?.has(pulledBook.id)) || sendingId === pulledBook.id}
+              title={offline ? 'Requires server connection' : undefined}
+              onClick={() => (pulledBook.epub_path ? onSendKindle(pulledBook) : onFindBook(pulledBook))}
+              className="bg-transparent border-0 border-b-[1.5px] border-[#e2729b] pb-0.5 text-[12.5px] font-medium text-[#f4f1ea] hover:text-[#e2729b] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+            >
+              {Boolean(sendingIds?.has(pulledBook.id)) || sendingId === pulledBook.id
+                ? 'Sending…'
+                : pulledBook.epub_path
+                  ? `Send ${fileKind(pulledBook)} to Kindle →`
+                  : 'Find this book →'}
             </button>
           )}
-          <div className="h-9 inline-flex items-center bg-[#12110f] border border-[#f4f1ea]/10 rounded-lg p-[3px] gap-0.5">
-            <button
-              type="button"
-              onClick={() => pickViewMode('grid')}
-              aria-pressed={viewMode === 'grid'}
-              className={`h-full inline-flex items-center font-mono-editorial text-[11px] tracking-[0.04em] px-2.5 rounded-md border-0 cursor-pointer transition-colors ${
-                viewMode === 'grid'
-                  ? 'bg-[#262421] text-[#f4f1ea]'
-                  : 'bg-transparent text-[#968f84] hover:text-[#f4f1ea]'
-              }`}
-            >
-              3D Covers
-            </button>
-            <button
-              type="button"
-              onClick={() => pickViewMode('spine')}
-              aria-pressed={viewMode === 'spine'}
-              className={`h-full inline-flex items-center font-mono-editorial text-[11px] tracking-[0.04em] px-2.5 rounded-md border-0 cursor-pointer transition-colors ${
-                viewMode === 'spine'
-                  ? 'bg-[#262421] text-[#f4f1ea]'
-                  : 'bg-transparent text-[#968f84] hover:text-[#f4f1ea]'
-              }`}
-            >
-              Spine Shelf
-            </button>
-          </div>
+          {pulledBook.epub_path &&
+            (fileKind(pulledBook) === 'PDF' ? (
+              offline ? (
+                <span
+                  aria-disabled="true"
+                  title="Requires server connection"
+                  className="border-b border-[#f4f1ea]/15 pb-0.5 text-[12.5px] text-[#8c8579] opacity-55 cursor-not-allowed"
+                >
+                  Open PDF
+                </span>
+              ) : (
+                <a
+                  href={api.fileUrl(pulledBook.id, true)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="border-b border-[#f4f1ea]/20 pb-0.5 text-[12.5px] text-[#968f84] hover:text-[#f4f1ea] no-underline"
+                >
+                  Open PDF
+                </a>
+              )
+            ) : (
+              <button
+                type="button"
+                disabled={offline}
+                title={offline ? 'Requires server connection' : undefined}
+                onClick={() => onPreviewBook(pulledBook)}
+                className="bg-transparent border-0 border-b border-[#f4f1ea]/20 pb-0.5 text-[12.5px] text-[#968f84] hover:text-[#f4f1ea] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                Read
+              </button>
+            ))}
           <button
             type="button"
-            onClick={() => setSettingsOpen(true)}
-            title="Shelf settings"
-            aria-label="Shelf settings"
-            className="w-9 h-9 grid place-items-center bg-[#12110f] hover:bg-[#1e1d1b] border border-[#f4f1ea]/12 hover:border-[#e2729b]/50 rounded-lg text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors shrink-0"
+            onClick={() => onEditBook(pulledBook)}
+            className="bg-transparent border-0 border-b border-[#f4f1ea]/20 pb-0.5 text-[12.5px] text-[#968f84] hover:text-[#f4f1ea] cursor-pointer"
           >
-            <GearSix size={15} className="text-[#e2729b]" />
+            Edit details
+          </button>
+          <button type="button" className="text-[12.5px] border-b border-[#e2729b] cursor-pointer text-[#e2729b]"
+            aria-pressed={Boolean(faceOut)}
+            onClick={() => updatePrefs({
+              placements: {
+                ...prefs.placements,
+                [pulledBook.id]: {
+                  display: faceOut ? 'spine' : 'face',
+                  lean_deg: prefs.placements[pulledBook.id]?.lean_deg ?? null
+                }
+              }
+            })}>
+            {faceOut ? 'Show spine' : 'Display face-out'}
+          </button>
+        </div>
+
+        {/* Reading Status & Physical Lending Controls */}
+        <div className="flex items-center justify-center sm:justify-start gap-2 flex-wrap mb-3">
+          <div
+            role="group"
+            aria-label="Reading status"
+            className="inline-flex items-center bg-[#12110f] border border-[#f4f1ea]/12 rounded-md p-[2px] gap-0.5"
+          >
+            {(['unread', 'reading', 'finished'] as ReadingStatus[]).map((st) => {
+              const active = pulledBook.reading_status === st;
+              return (
+                <button
+                  key={st}
+                  type="button"
+                  disabled={savingQuick || offline}
+                  title={offline ? 'Requires server connection' : undefined}
+                  onClick={() => handleSetReadingStatus(pulledBook, st)}
+                  aria-pressed={active}
+                  className={`px-2 py-1 rounded text-[10.5px] font-mono-editorial tracking-[0.04em] border-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors ${
+                    active
+                      ? st === 'reading'
+                        ? 'bg-[#a8385f] text-[#f4f1ea]'
+                        : st === 'finished'
+                          ? 'bg-[#2b4d3b] text-[#d5f2e1]'
+                          : 'bg-[#262421] text-[#f4f1ea]'
+                      : 'bg-transparent text-[#968f84] hover:text-[#f4f1ea]'
+                  }`}
+                >
+                  {st === 'unread' ? 'Unread' : st === 'reading' ? 'Reading' : 'Finished'}
+                </button>
+              );
+            })}
+          </div>
+
+          {pulledBook.lent_to ? (
+            <div className="inline-flex items-center gap-2 bg-[#f3efe8]/10 border border-[#f3efe8]/20 rounded-md px-2.5 py-1 text-[11px] font-mono-editorial text-[#f3efe8]">
+              <span>
+                Lent to <strong>{pulledBook.lent_to}</strong>
+                {pulledBook.lent_at ? ` · ${pulledBook.lent_at}` : ''}
+              </span>
+              <button
+                type="button"
+                disabled={savingQuick || offline}
+                onClick={() => handleMarkReturned(pulledBook)}
+                className="bg-[#a8385f] hover:bg-[#b63b66] text-[#f4f1ea] rounded px-1.5 py-0.5 border-0 text-[10px] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                Returned
+              </button>
+            </div>
+          ) : lendingOpen ? (
+            <form
+              onSubmit={(e) => handleConfirmLend(e, pulledBook)}
+              className="inline-flex items-center gap-1.5"
+            >
+              <input
+                type="text"
+                value={borrowerName}
+                onChange={(e) => setBorrowerName(e.target.value)}
+                placeholder="Lent to whom…"
+                aria-label="Borrower name"
+                maxLength={80}
+                autoFocus
+                disabled={offline}
+                className="w-32 bg-[#12110f] border border-[#e2729b]/60 rounded-md px-2 py-1 text-[11.5px] text-[#f4f1ea] focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={savingQuick || offline || !borrowerName.trim()}
+                className="bg-[#a8385f] hover:bg-[#b63b66] text-[#f4f1ea] rounded-md px-2 py-1 font-mono-editorial text-[10.5px] border-0 cursor-pointer disabled:opacity-45"
+              >
+                Lend
+              </button>
+              <button
+                type="button"
+                onClick={() => setLendingOpen(false)}
+                className="bg-transparent text-[#968f84] hover:text-[#f4f1ea] border-0 p-1 cursor-pointer"
+                aria-label="Cancel lending"
+              >
+                <X size={12} />
+              </button>
+            </form>
+          ) : (
+            <button
+              type="button"
+              disabled={offline}
+              title={offline ? 'Requires server connection' : undefined}
+              onClick={() => setLendingOpen(true)}
+              className="inline-flex items-center gap-1 bg-transparent hover:bg-[#1e1d1b] border border-[#f4f1ea]/15 rounded-md px-2.5 py-1 font-mono-editorial text-[10.5px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+            >
+              <HandArrowDown size={11} /> Lend out
+            </button>
+          )}
+        </div>
+
+        {/* Physical Shelf Position Controls */}
+        <div className="flex items-center justify-center sm:justify-start gap-2 flex-wrap pt-2 border-t border-[#f4f1ea]/10">
+          <FolioSelect
+            variant="compact"
+            size="sm"
+            value={pulledBook.shelf_id || ''}
+            disabled={movingPosition || offline}
+            onChange={(nextShelfId) => handleMoveShelfGuarded(pulledBook, nextShelfId)}
+            options={moveShelfOptions}
+            placeholder="Move to shelf…"
+            ariaLabel="Move book to room shelf"
+            menuMinWidth={200}
+            className="max-w-full"
+            triggerClassName="max-w-[220px] font-mono-editorial text-[11px]!"
+          />
+
+          {inShelfOrder && (
+            <>
+              <button
+                type="button"
+                disabled={movingPosition || offline}
+                onClick={() => handleReorderGuarded(pulledBook, -1)}
+                title={offline ? 'Requires server connection' : 'Shift left on physical shelf'}
+                className="inline-flex items-center gap-1 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/10 rounded-md px-2 py-1 font-mono-editorial text-[10.5px] text-[#c9c4ba] cursor-pointer disabled:opacity-45 disabled:cursor-default"
+              >
+                <ArrowLeft size={11} /> Left
+              </button>
+              <button
+                type="button"
+                disabled={movingPosition || offline}
+                onClick={() => handleReorderGuarded(pulledBook, 1)}
+                title={offline ? 'Requires server connection' : 'Shift right on physical shelf'}
+                className="inline-flex items-center gap-1 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/10 rounded-md px-2 py-1 font-mono-editorial text-[10.5px] text-[#c9c4ba] cursor-pointer disabled:opacity-45 disabled:cursor-default"
+              >
+                Right <ArrowRight size={11} />
+              </button>
+            </>
+          )}
+
+          {/* Remove from the library: a second tap confirms; timeout, Escape, or tapping elsewhere disarms */}
+          <button
+            ref={removeBtnRef}
+            type="button"
+            onClick={() => handleRemoveBook(pulledBook)}
+            disabled={removing || offline}
+            title={
+              offline
+                ? 'Requires server connection'
+                : pulledBook.epub_path
+                  ? 'Remove this book and its stored file from Folio'
+                  : 'Remove this book from Folio'
+            }
+            className={`inline-flex items-center gap-1 bg-[#1e1d1b] hover:bg-[#262421] border rounded-md px-2 py-1 font-mono-editorial text-[10.5px] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+              confirmRemove
+                ? 'border-[#f87171] text-[#f87171]'
+                : 'border-[#f4f1ea]/10 text-[#c9c4ba]'
+            }`}
+          >
+            <Trash size={11} />
+            {removing ? 'Removing…' : confirmRemove ? 'Tap again to remove' : 'Remove'}
           </button>
         </div>
       </div>
+    </aside>
+  );
 
-      {/* Find, filter toggle (mobile), sort (sm+), and batch select */}
-      <div className="flex items-center gap-2 mb-3 sm:mb-4 flex-wrap">
-        <div className="relative flex-1 basis-full sm:basis-[210px] min-w-0">
-          <MagnifyingGlass
-            size={14}
-            className="absolute left-3 top-1/2 -translate-y-1/2 text-[#968f84] pointer-events-none"
-          />
-          <input
-            type="text"
-            role="searchbox"
-            data-folio-search="true"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') setQuery('');
-              if (e.key === 'Enter') e.currentTarget.blur();
-            }}
-            placeholder="Search title, author, tag, notes, or author:…"
-            aria-label="Search your books by title, author, series, tag, notes, or field prefixes like author:"
-            maxLength={200}
-            enterKeyHint="search"
-            autoComplete="off"
-            className="w-full h-10 bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg pl-9 pr-9 text-[13px] text-[#f4f1ea] placeholder:text-[#968f84] focus:outline-none focus:border-[#e2729b]"
-          />
-          {query && (
+  return (
+    <section className="folio-page library-wall">
+      <div className="library-tools max-w-[1380px]">
+        {/* Row 1: Page Header (matches Dig Next pixel-for-pixel) */}
+        <header className="folio-page-header">
+          <div>
+            <div className="folio-eyebrow">ARCHIVAL GALLERY</div>
+            <h1 className="folio-page-title">
+              Your{' '}
+              <em className="font-serif-editorial italic font-normal text-[#e2729b]">shelves.</em>
+            </h1>
+          </div>
+        </header>
+
+        {/* Row 2: Room & Shelf Dropdown (leading) + Sparkle, Spines|Grid toggle, Settings (trailing) */}
+        <div className="flex items-center justify-between gap-2 mb-3.5 min-h-9">
+          <div ref={shelfMenuRef} className="relative min-w-0 max-w-[280px]">
+            <button
+              ref={shelfMenuTriggerRef}
+              type="button"
+              onClick={() => setShelfMenuOpen((v) => !v)}
+              aria-haspopup="menu"
+              aria-expanded={shelfMenuOpen}
+              className={`h-9 max-w-full inline-flex items-center gap-2 px-3 rounded-lg border text-left cursor-pointer transition-colors ${
+                shelfMenuOpen
+                  ? 'bg-[#1e1d1b] border-[#e2729b]/60 text-[#f4f1ea]'
+                  : 'bg-[#12110f] hover:bg-[#1e1d1b] border-[#f4f1ea]/14 text-[#f4f1ea]'
+              }`}
+            >
+              <span
+                className="w-2 h-2 rounded-full shrink-0"
+                style={{ backgroundColor: currentSelection.dot }}
+                aria-hidden="true"
+              />
+              <span className="text-[12.5px] font-medium truncate">{currentSelection.label}</span>
+              <span className="hidden sm:inline font-mono-editorial text-[10.5px] text-[#8f887d] tabular-nums shrink-0">
+                {currentSelection.count}
+              </span>
+              <CaretDown
+                size={12}
+                className={`text-[#8f887d] shrink-0 transition-transform ${shelfMenuOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
+
+            {shelfMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Filter by room or shelf"
+                className="absolute left-0 mt-1.5 w-[264px] max-w-[calc(100vw-32px)] rounded-xl bg-[#1a1816] border border-[#f4f1ea]/15 shadow-[0_18px_44px_rgba(0,0,0,0.68)] p-1.5 z-30"
+              >
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={selectedShelfId === 'all'}
+                  onClick={() => {
+                    onSelectShelf('all');
+                    setShelfMenuOpen(false);
+                  }}
+                  className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg border-0 text-left text-[12.5px] cursor-pointer transition-colors ${
+                    selectedShelfId === 'all'
+                      ? 'bg-[#262421] text-[#f4f1ea] font-medium'
+                      : 'bg-transparent text-[#c9c4ba] hover:bg-[#f4f1ea]/[0.05] hover:text-[#f4f1ea]'
+                  }`}
+                >
+                  <span className="w-2 h-2 rounded-full bg-[#8f887d] shrink-0" aria-hidden="true" />
+                  <span className="flex-1 truncate">All Rooms</span>
+                  <span className="font-mono-editorial text-[10.5px] text-[#8f887d] tabular-nums shrink-0">
+                    {books.length}
+                  </span>
+                  <span className="w-3.5 grid place-items-center shrink-0">
+                    {selectedShelfId === 'all' && <Check size={12} weight="bold" className="text-[#e2729b]" />}
+                  </span>
+                </button>
+
+                {sortedShelves.length > 0 && (
+                  <div className="max-h-[240px] overflow-y-auto my-0.5 flex flex-col gap-0.5">
+                    {sortedShelves.map((shelf) => {
+                      const active = selectedShelfId === shelf.id;
+                      const count = shelfBookCounts.get(shelf.id) ?? 0;
+                      const showRoom =
+                        Boolean(shelf.room) && shelf.room.trim().toLowerCase() !== shelf.name.trim().toLowerCase();
+                      return (
+                        <button
+                          key={shelf.id}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={active}
+                          onClick={() => {
+                            onSelectShelf(shelf.id);
+                            setShelfMenuOpen(false);
+                          }}
+                          className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg border-0 text-left text-[12.5px] cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-[#262421] text-[#f4f1ea] font-medium'
+                              : 'bg-transparent text-[#c9c4ba] hover:bg-[#f4f1ea]/[0.05] hover:text-[#f4f1ea]'
+                          }`}
+                        >
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: shelf.color || '#e2729b' }}
+                            aria-hidden="true"
+                          />
+                          <span className="flex-1 min-w-0">
+                            <span className="block truncate leading-tight">{shelf.name}</span>
+                            {showRoom && (
+                              <span className="block font-mono-editorial text-[9.5px] text-[#6f6a62] truncate mt-0.5">
+                                {shelf.room}
+                              </span>
+                            )}
+                          </span>
+                          <span className="font-mono-editorial text-[10.5px] text-[#8f887d] tabular-nums shrink-0">
+                            {count}
+                          </span>
+                          <span className="w-3.5 grid place-items-center shrink-0">
+                            {active && <Check size={12} weight="bold" className="text-[#e2729b]" />}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={selectedShelfId === 'kindle'}
+                  onClick={() => {
+                    onSelectShelf('kindle');
+                    setShelfMenuOpen(false);
+                  }}
+                  className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg border-0 text-left text-[12.5px] cursor-pointer transition-colors ${
+                    selectedShelfId === 'kindle'
+                      ? 'bg-[#262421] text-[#f4f1ea] font-medium'
+                      : 'bg-transparent text-[#c9c4ba] hover:bg-[#f4f1ea]/[0.05] hover:text-[#f4f1ea]'
+                  }`}
+                >
+                  <span className="w-2 h-2 rounded-full bg-[#86efac] shrink-0" aria-hidden="true" />
+                  <span className="flex-1 truncate">On Kindle</span>
+                  <span className="font-mono-editorial text-[10.5px] text-[#8f887d] tabular-nums shrink-0">
+                    {kindleCount}
+                  </span>
+                  <span className="w-3.5 grid place-items-center shrink-0">
+                    {selectedShelfId === 'kindle' && <Check size={12} weight="bold" className="text-[#e2729b]" />}
+                  </span>
+                </button>
+
+                <div className="h-px bg-[#f4f1ea]/10 my-1.5" role="separator" />
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={offline}
+                  title={offline ? 'Connect to the server to create a shelf' : undefined}
+                  onClick={() => {
+                    setShelfMenuOpen(false);
+                    setAddingShelf(true);
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg bg-transparent hover:bg-[#e2729b]/12 border-0 text-left text-[12.5px] text-[#e2729b] font-medium cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+                >
+                  <Plus size={13} weight="bold" />
+                  <span>New shelf…</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {filtered.length > 0 && (
+              <button
+                type="button"
+                onClick={handlePullOneForMe}
+                disabled={spinning}
+                title={spinning ? 'Picking a book…' : 'Pull one for me'}
+                aria-label={spinning ? 'Picking a book' : 'Pull one for me'}
+                className="w-9 h-9 rounded-full grid place-items-center bg-[#12110f] hover:bg-[#1e1d1b] border border-[#f4f1ea]/14 hover:border-[#e2729b]/55 text-[#c9c4ba] hover:text-[#e2729b] cursor-pointer transition-colors shrink-0 disabled:opacity-60"
+              >
+                <Sparkle size={15} className={spinning ? 'text-[#e2729b] motion-safe:animate-spin' : 'text-[#e2729b]'} />
+              </button>
+            )}
+
+            <div
+              role="group"
+              aria-label="Shelf display mode"
+              className="h-9 inline-flex items-center bg-[#12110f] border border-[#f4f1ea]/10 rounded-lg p-[3px] gap-0.5 shrink-0"
+            >
+              <button
+                type="button"
+                onClick={() => pickViewMode('spine')}
+                aria-pressed={viewMode === 'spine'}
+                className={`h-full inline-flex items-center font-mono-editorial text-[11px] tracking-[0.04em] px-2.5 rounded-md border-0 cursor-pointer transition-colors whitespace-nowrap ${
+                  viewMode === 'spine'
+                    ? 'bg-[#262421] text-[#f4f1ea]'
+                    : 'bg-transparent text-[#968f84] hover:text-[#f4f1ea]'
+                }`}
+              >
+                Spines
+              </button>
+              <button
+                type="button"
+                onClick={() => pickViewMode('grid')}
+                aria-pressed={viewMode === 'grid'}
+                className={`h-full inline-flex items-center font-mono-editorial text-[11px] tracking-[0.04em] px-2.5 rounded-md border-0 cursor-pointer transition-colors whitespace-nowrap ${
+                  viewMode === 'grid'
+                    ? 'bg-[#262421] text-[#f4f1ea]'
+                    : 'bg-transparent text-[#968f84] hover:text-[#f4f1ea]'
+                }`}
+              >
+                Grid
+              </button>
+            </div>
+
             <button
               type="button"
-              onClick={() => setQuery('')}
-              aria-label="Clear the search"
-              className="absolute right-0 top-0 w-10 h-10 grid place-items-center bg-transparent border-0 text-[#968f84] hover:text-[#f4f1ea] cursor-pointer"
+              onClick={openStudio}
+              title="Shelf Studio"
+              aria-label="Shelf Studio"
+              className="h-9 px-2.5 inline-flex items-center gap-2 rounded-lg bg-[#12110f] border border-[#f4f1ea]/14 hover:border-[#e2729b]/55 text-[#c9c4ba] hover:text-[#e2729b] cursor-pointer shrink-0"
             >
-              <X size={13} />
+              <SlidersHorizontal size={15} /><span className="hidden sm:inline text-xs">Shelf Studio</span>
             </button>
-          )}
+          </div>
         </div>
 
-        {/* Mobile (< sm) compact Filters (N) toggle keeping books higher above the fold */}
-        <button
-          type="button"
-          onClick={() => setMobileFiltersOpen((v) => !v)}
-          aria-expanded={mobileFiltersOpen}
-          className={`sm:hidden flex-1 h-10 inline-flex items-center justify-center gap-1.5 px-3 rounded-lg border text-[12.5px] cursor-pointer transition-colors ${
-            mobileFiltersOpen || activeFilterCount > 0
-              ? 'bg-[#e2729b]/15 border-[#e2729b] text-[#f4f1ea]'
-              : 'bg-[#12110f] border-[#f4f1ea]/15 text-[#c9c4ba]'
-          }`}
-        >
-          <SlidersHorizontal size={14} className={activeFilterCount > 0 ? 'text-[#e2729b]' : undefined} />
-          {activeFilterCount > 0 ? `Filters (${activeFilterCount})` : 'Filters'}
-        </button>
-
-        {/* Desktop/tablet (sm+) inline sort selector */}
-        <select
-          value={sort}
-          onChange={(e) => pickSort(e.target.value as SortId)}
-          aria-label="Order of the books"
-          className="hidden sm:block h-10 flex-none min-w-0 bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg pl-3 pr-8 text-[12.5px] text-[#c9c4ba] focus:outline-none focus:border-[#e2729b]"
-        >
-          {SORTS.map(({ id, label }) => (
-            <option key={id} value={id}>
-              {label}
-            </option>
-          ))}
-        </select>
-
-        <button
-          type="button"
-          disabled={offline}
-          title={offline ? 'Batch edits require your home server' : undefined}
-          onClick={() => {
-            if (!chosen) cancelRoulette();
-            setChosen(chosen ? null : new Set());
-          }}
-          aria-pressed={chosen !== null}
-          className={`h-10 flex-1 sm:flex-none px-3.5 rounded-lg border text-[12.5px] cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
-            chosen
-              ? 'bg-[#e2729b]/15 border-[#e2729b] text-[#f4f1ea]'
-              : 'bg-[#1e1d1b] hover:bg-[#262421] border-[#f4f1ea]/15 text-[#c9c4ba]'
-          }`}
-        >
-          {chosen ? 'Done' : 'Select'}
-        </button>
-      </div>
-
-      {/* Collapsible on < sm (Sort + Status/Series/Tag pills); always visible pill strip on sm+ */}
-      <div className={mobileFiltersOpen ? 'block mb-4' : 'hidden sm:block'}>
-        <div className="sm:hidden flex items-center gap-2 mb-2.5">
-          <select
-            value={sort}
-            onChange={(e) => pickSort(e.target.value as SortId)}
-            aria-label="Order of the books"
-            className="h-10 flex-1 min-w-0 bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg pl-3 pr-8 text-[12.5px] text-[#c9c4ba] focus:outline-none focus:border-[#e2729b]"
-          >
-            {SORTS.map(({ id, label }) => (
-              <option key={id} value={id}>
-                {label}
-              </option>
-            ))}
-          </select>
-          {activeFilterCount > 0 && (
+        {/* Inline New Shelf Creator (triggered via "+ New shelf…" in the Room & Shelf menu) */}
+        {addingShelf && (
+          <form onSubmit={handleAddShelf} className="flex items-center gap-2 mb-3.5">
+            <input
+              type="text"
+              value={newShelfName}
+              onChange={(e) => setNewShelfName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  setAddingShelf(false);
+                  setNewShelfName('');
+                }
+              }}
+              placeholder="e.g. Office · Top Walnut Shelf"
+              aria-label="New shelf name"
+              maxLength={80}
+              autoFocus
+              className="flex-1 min-w-0 h-10 bg-[#12110f] border border-[#e2729b]/50 rounded-lg px-3 text-[12.5px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
+            />
+            <button
+              type="submit"
+              disabled={savingShelf || !newShelfName.trim()}
+              className="h-10 bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12px] font-medium px-4 rounded-lg border-0 cursor-pointer disabled:opacity-50"
+            >
+              {savingShelf ? 'Adding…' : 'Add'}
+            </button>
             <button
               type="button"
               onClick={() => {
-                pickSort('shelf');
-                commitFilters({ ...activeFilters, statusFilter: 'all', chosenFacet: null });
+                setAddingShelf(false);
+                setNewShelfName('');
               }}
-              className="h-10 px-3 rounded-lg bg-transparent border border-[#f4f1ea]/15 font-mono-editorial text-[11px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer shrink-0"
+              aria-label="Cancel creating shelf"
+              className="w-10 h-10 grid place-items-center bg-[#12110f] hover:bg-[#1e1d1b] border border-[#f4f1ea]/12 rounded-lg text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer shrink-0"
             >
-              Reset
+              <X size={14} />
             </button>
-          )}
+          </form>
+        )}
+
+        {/* Search, Sort & Multi-Select Bar (matches Dig Next search-bar vertical offset) */}
+        <div className="flex items-center gap-2 mb-3.5 flex-wrap">
+          <div className="relative flex-1 min-w-0">
+            <MagnifyingGlass
+              size={15}
+              className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#e2729b] pointer-events-none"
+            />
+            <input
+              type="text"
+              role="searchbox"
+              data-folio-search="true"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setQuery('');
+                if (e.key === 'Enter') e.currentTarget.blur();
+              }}
+              placeholder="Search title, author, tag, notes, or author:…"
+              aria-label="Search your books by title, author, series, tag, notes, or field prefixes like author:"
+              maxLength={200}
+              enterKeyHint="search"
+              autoComplete="off"
+              className="w-full h-10 bg-[#12110f] border border-[#f4f1ea]/15 rounded-[10px] pl-10 pr-9 text-[13px] text-[#f4f1ea] placeholder:text-[#968f84] focus:outline-none focus:border-[#e2729b] transition-colors"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                aria-label="Clear the search"
+                className="absolute right-0 top-0 w-10 h-10 grid place-items-center bg-transparent border-0 text-[#968f84] hover:text-[#f4f1ea] cursor-pointer"
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
+          <FolioSelect
+            variant="compact"
+            align="right"
+            menuMinWidth={176}
+            value={sort}
+            onChange={(next) => pickSort(next as SortId)}
+            options={sortOptions}
+            ariaLabel="Order of the books"
+            className="w-[106px] sm:w-auto"
+            triggerClassName="w-full h-10! rounded-[10px]! px-3! text-[12.5px]!"
+          />
+          <button
+            type="button"
+            disabled={offline}
+            title={offline ? 'Batch edits require your home server' : undefined}
+            onClick={() => {
+              if (!chosen) cancelRoulette();
+              setChosen(chosen ? null : new Set());
+            }}
+            aria-pressed={chosen !== null}
+            className={`h-10 px-3.5 rounded-[10px] border text-[12.5px] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors ${
+              chosen
+                ? 'bg-[#e2729b]/15 border-[#e2729b] text-[#f4f1ea]'
+                : 'bg-[#1e1d1b] hover:bg-[#262421] border-[#f4f1ea]/15 text-[#c9c4ba]'
+            }`}
+          >
+            {chosen ? 'Done' : 'Select'}
+          </button>
         </div>
 
+        {/* Status, Author, Series & Tag Filter Strip */}
         {(books.length > 0 || facets.length > 0 || facet?.kind === 'author') && (
           <div
             role="group"
             aria-label="Filters, series and tags"
-            className="flex items-center gap-1.5 flex-wrap sm:flex-nowrap sm:overflow-x-auto no-scrollbar sm:mb-4"
+            className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1 mb-1 sm:pb-3.5 sm:mb-4 sm:border-b border-[#f4f1ea]/10"
           >
             {(['reading', 'unread', 'finished', 'lent'] as const).map((st) => {
               const count = statusCounts[st];
@@ -932,10 +1596,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   className={`font-mono-editorial text-[11px] px-2.5 py-1.5 rounded-full border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                     on
                       ? 'bg-[#e2729b]/15 border-[#e2729b] text-[#f4f1ea]'
-                      : 'bg-transparent border-[#f4f1ea]/12 text-[#968f84] hover:text-[#f4f1ea]'
+                      : 'bg-transparent border-[#f4f1ea]/12 text-[#8f887d] hover:text-[#f4f1ea]'
                   }`}
                 >
-                  {label} <span className="text-[10.5px] opacity-80">{count}</span>
+                  {label} <span className="text-[10.5px] opacity-75">{count}</span>
                 </button>
               );
             })}
@@ -959,7 +1623,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 statusCounts.unread > 0 ||
                 statusCounts.finished > 0 ||
                 statusCounts.lent > 0) && (
-                <span className="hidden sm:inline-block w-px h-4 bg-[#f4f1ea]/12 shrink-0 mx-0.5" aria-hidden="true" />
+                <span className="w-px h-4 bg-[#f4f1ea]/12 shrink-0 mx-0.5" aria-hidden="true" />
               )}
             {facets.map((f) => {
               const on = facet?.kind === f.kind && sameWords(facet.value, f.value);
@@ -979,7 +1643,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   }`}
                 >
                   {f.value}{' '}
-                  <span className="font-mono-editorial not-italic text-[11px] text-[#968f84]">{f.count}</span>
+                  <span className="font-mono-editorial not-italic text-[11px] text-[#8f887d]">{f.count}</span>
                 </button>
               );
             })}
@@ -987,116 +1651,22 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         )}
       </div>
 
-      {/* Mobile-only Room / Bookcase filter bar (md+ uses the pinned left sidebar Home Shelves) */}
-      <div
-        role="group"
-        aria-label="Room shelves"
-        className="flex md:hidden items-center gap-3 overflow-x-auto no-scrollbar pb-2 mb-4 border-b border-[#f4f1ea]/10"
-      >
-        <button
-          type="button"
-          onClick={() => onSelectShelf('all')}
-          aria-pressed={selectedShelfId === 'all'}
-          className={`min-h-[40px] inline-flex items-center bg-transparent border-0 border-b-[1.5px] font-mono-editorial text-[11px] tracking-[0.08em] uppercase whitespace-nowrap cursor-pointer shrink-0 ${
-            selectedShelfId === 'all'
-              ? 'text-[#f4f1ea] border-[#e2729b]'
-              : 'text-[#968f84] border-transparent hover:text-[#f4f1ea]'
-          }`}
-        >
-          All Rooms ({books.length})
-        </button>
-
-        {shelves.map((shelf) => (
-          <button
-            key={shelf.id}
-            type="button"
-            onClick={() => onSelectShelf(shelf.id)}
-            aria-pressed={selectedShelfId === shelf.id}
-            className={`min-h-[40px] inline-flex items-center bg-transparent border-0 border-b-[1.5px] font-mono-editorial text-[11px] tracking-[0.08em] uppercase whitespace-nowrap cursor-pointer shrink-0 ${
-              selectedShelfId === shelf.id
-                ? 'text-[#f4f1ea] border-[#e2729b]'
-                : 'text-[#968f84] border-transparent hover:text-[#f4f1ea]'
-            }`}
-          >
-            {shelf.name} ({books.filter((b) => b.shelf_id === shelf.id).length})
-          </button>
-        ))}
-
-        <button
-          type="button"
-          onClick={() => onSelectShelf('kindle')}
-          aria-pressed={selectedShelfId === 'kindle'}
-          className={`min-h-[40px] inline-flex items-center bg-transparent border-0 border-b-[1.5px] font-mono-editorial text-[11px] tracking-[0.08em] uppercase whitespace-nowrap cursor-pointer shrink-0 ${
-            selectedShelfId === 'kindle'
-              ? 'text-[#f4f1ea] border-[#e2729b]'
-              : 'text-[#968f84] border-transparent hover:text-[#f4f1ea]'
-          }`}
-        >
-          On Kindle ({books.filter(isOnKindle).length})
-        </button>
-
-        <button
-          type="button"
-          disabled={offline}
-          title={offline ? 'Available when online' : 'Create a new shelf'}
-          onClick={() => setAddingShelf((v) => !v)}
-          aria-expanded={addingShelf}
-          className="ml-auto min-h-[40px] inline-flex items-center gap-1 bg-transparent border border-dashed border-[#f4f1ea]/20 hover:border-[#e2729b] rounded-md px-2.5 font-mono-editorial text-[10.5px] text-[#968f84] hover:text-[#f4f1ea] whitespace-nowrap cursor-pointer shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
-        >
-          <Plus size={11} /> New shelf
-        </button>
-      </div>
-
-      {addingShelf && !offline && (
-        <form onSubmit={handleAddShelf} className="flex md:hidden gap-2 mb-4">
-          <input
-            type="text"
-            value={newShelfName}
-            onChange={(e) => setNewShelfName(e.target.value)}
-            placeholder="e.g. Office · Top Walnut Shelf"
-            aria-label="New shelf name"
-            maxLength={80}
-            autoFocus
-            className="flex-1 bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 text-[12.5px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
-          />
-          <button
-            type="submit"
-            disabled={savingShelf || offline}
-            className="bg-[#a8385f] hover:bg-[#b63b66] text-[#f4f1ea] text-[12px] font-medium px-4 py-2 rounded-lg border-0 cursor-pointer disabled:opacity-45"
-          >
-            Add
-          </button>
-        </form>
-      )}
-
       {showBootSkeleton ? (
-        /* C8: Calm bare lamp-lit walnut bookcase skeleton before initial /api/books settles (no cobwebs or CTA) */
-        <div
-          aria-busy="true"
-          aria-label="Loading your shelves"
-          className="bg-gradient-to-b from-[#131210] to-[#191714] border border-[#f4f1ea]/10 rounded-[10px] overflow-hidden"
-        >
-          <div className="font-mono-editorial text-[10px] tracking-[0.1em] text-[#8c8579] px-4 py-2.5 border-b border-[#f4f1ea]/[0.06]">
-            OPENING YOUR SHELVES…
-          </div>
-          {SKELETON_ROWS.map((row, rowIdx) => (
-            <div key={rowIdx} className={rowIdx > 0 ? 'pt-2' : ''}>
-              <div
-                className={`shelf-tier-row cabinet-${prefs.cabinetStyle} flex items-end gap-[7px] px-5 pt-6 min-h-[214px] overflow-hidden`}
-              >
+        <div role="status" aria-label="Loading your shelves" className="library-tools max-w-[1380px] py-6">
+          <span className="sr-only">Loading your shelves…</span>
+          <div className="flex flex-col gap-6">
+            {SKELETON_ROWS.map((row, rowIdx) => (
+              <div key={rowIdx} className="flex items-end gap-2 px-4 pt-6 pb-3 border-b border-[#f4f1ea]/12">
                 {row.map((s, idx) => (
-                  <span
+                  <div
                     key={idx}
-                    aria-hidden="true"
-                    className="rounded-t-[3px] bg-[#221e1a]/75 border border-[#f4f1ea]/[0.05] shrink-0 motion-safe:animate-pulse"
                     style={{ width: s.w, height: s.h }}
+                    className="rounded-t-[3px] bg-[#1e1d1b] border border-[#f4f1ea]/8 motion-safe:animate-pulse"
                   />
                 ))}
               </div>
-              <div className="walnut-plank" />
-              <div className="walnut-plank-shadow" />
-            </div>
-          ))}
+            ))}
+          </div>
         </div>
       ) : filtered.length === 0 ? (
         narrowed ? (
@@ -1124,7 +1694,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         ) : (
           <EmptyShelfScene
             isWholeLibraryEmpty={books.length === 0}
-            cabinetStyle={prefs.cabinetStyle}
+            design={design}
             shelfName={selectedShelfId === 'kindle' ? 'On Kindle' : activeShelfObj?.name}
             offline={offline}
             onSearchDig={onOpenDig}
@@ -1134,519 +1704,189 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             onRemoveShelf={removableShelf ? () => onDeleteShelf(removableShelf) : undefined}
           />
         )
+      ) : viewMode === 'grid' ? (
+        <div className="library-tools py-5">
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(min(138px,44%),1fr))] gap-x-5 gap-y-7">
+            {filtered.map((b) => {
+              const isLent = Boolean(b.lent_to);
+              const isReading = !isLent && b.reading_status === 'reading';
+              const isFinished = !isLent && b.reading_status === 'finished';
+              const isRibbonMode = prefs.coverStatusStyle === 'ribbon';
+              const posture = coverPostureFor(b.id);
+              return (
+                <div
+                  key={b.id}
+                  onClick={() => (chosen ? toggleChosen(b.id) : onOpenJournalWith(b))}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      if (chosen) toggleChosen(b.id);
+                      else onOpenJournalWith(b);
+                    }
+                  }}
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={chosen ? chosen.has(b.id) : undefined}
+                  className={`relative flex flex-col items-center text-center cursor-pointer group rounded-xl ${
+                    chosen
+                      ? `py-3 transition-opacity ${chosen.has(b.id) ? 'outline outline-2 outline-[#e2729b]' : 'opacity-60'}`
+                      : ''
+                  }`}
+                >
+                  {chosen?.has(b.id) && (
+                    <span className="absolute right-2 top-2 z-10 w-6 h-6 rounded-full bg-[#a8385f] text-[#f4f1ea] grid place-items-center">
+                      <Check size={13} weight="bold" />
+                    </span>
+                  )}
+                  <div
+                    className={`relative inline-flex justify-center ${
+                      isLent ? (isRibbonMode ? 'cover-stage-ghost' : 'cover-stage-lent') : ''
+                    }`}
+                  >
+                    <Book3D
+                      title={b.title}
+                      author={b.author}
+                      bookId={b.id}
+                      coverUrl={b.cover_url}
+                      spineColor={b.spine_color}
+                      spineDark={b.spine_dark}
+                      pages={b.pages}
+                      size="sm"
+                      pose="angled"
+                      tilt={posture.tilt}
+                      yaw={posture.yaw}
+                      decorative
+                    />
+                    {isRibbonMode && isReading && <span className="cover-corner-ribbon" aria-hidden="true" />}
+                    {isRibbonMode && isLent && (
+                      <span className="cover-foot-slip" title={`Lent to ${b.lent_to}`}>
+                        LENT · {b.lent_to}
+                      </span>
+                    )}
+                  </div>
+                  <div
+                    className={`w-full h-[2px] -mt-2.5 mb-3 ${
+                      !isRibbonMode && isReading
+                        ? 'cover-baseline-reading'
+                        : !isRibbonMode && isLent
+                          ? 'cover-baseline-lent'
+                          : ''
+                    }`}
+                    style={
+                      !isRibbonMode && (isReading || isLent)
+                        ? undefined
+                        : {
+                            background:
+                              'linear-gradient(90deg, transparent, rgba(244,241,234,0.14) 20%, rgba(244,241,234,0.14) 80%, transparent)'
+                          }
+                    }
+                  />
+                  <div className="max-w-full wrap-anywhere font-serif-editorial italic text-[14.5px] leading-tight text-[#f4f1ea] group-hover:text-[#e2729b] transition-colors">
+                    {b.title}
+                  </div>
+                  <div className="font-mono-editorial text-[9.5px] text-[#8f887d] mt-1 tracking-[0.06em] uppercase">
+                    {(b.shelf_room || 'Home').toUpperCase()} ·{' '}
+                    {!b.epub_path ? NO_FILE_LABEL : isOnKindle(b) ? 'ON KINDLE' : fileKind(b)}
+                  </div>
+                  {(isReading || (!isRibbonMode && isLent) || isFinished) && (
+                    <div className="font-mono-editorial text-[9.5px] mt-0.5 tracking-[0.07em] uppercase">
+                      {isReading && (
+                        <span className="text-[#e2729b]">{isRibbonMode ? 'READING' : '● READING'}</span>
+                      )}
+                      {!isRibbonMode && isLent && (
+                        <span className="text-[#d4b47c]">↗ LENT · {b.lent_to}</span>
+                      )}
+                      {isFinished && <span className="text-[#a3b39a]">✓ FINISHED</span>}
+                    </div>
+                  )}
+                  {b.series && <div className="text-[11px] text-[#8f887d] mt-0.5">{seriesLabel(b)}</div>}
+                </div>
+              );
+            })}
+          </div>
+        </div>
       ) : (
-        /* Unified Split Workbench at xl+ (>= 1280px), stacked below xl for both 3D Covers and Spine Shelf */
-        <div
-          className={
-            inspectedBook && !chosen
-              ? 'grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_320px] xl:items-start gap-5 xl:gap-6'
-              : 'min-w-0'
-          }
-        >
-          <div className="min-w-0">
-            {viewMode === 'grid' ? (
-              /* MODE A: Un-boxed 3D Visible-Spine Cover Grid (shared with Inspection Desk) */
-              <div className={`shelf-props-${prefs.propStyle}`}>
-                <div className="max-h-[min(50dvh,480px)] lg:max-h-[min(72dvh,820px)] overflow-y-auto overscroll-contain border-y border-[#f4f1ea]/10 bg-[#171614] px-2 sm:px-3 pt-5 pb-7 scroll-fade-y">
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-x-4 sm:gap-x-5 gap-y-7">
-                    {filtered.map((b) => {
-                      const { tilt, yaw } = coverPostureFor(b.id);
-                      const isLent = Boolean(b.lent_to);
-                      const isReading = !isLent && b.reading_status === 'reading';
-                      const isFinished = !isLent && b.reading_status === 'finished';
-                      const isRibbonMode = prefs.coverStatusStyle === 'ribbon';
-                      const coverRibbonTone = isReading ? ribbonToneFor(b) : null;
-                      const isSelected = !chosen && b.id === inspectedId;
+        <div className={`shelf-props-${prefs.propStyle}`}>
+          <div className="hidden sm:flex justify-between items-center font-mono-editorial text-[10px] tracking-[0.1em] text-[#8f887d] library-tools max-w-[1380px] pb-1 gap-2">
+            <span className="truncate">
+              {chosen
+                ? 'TAP SPINES TO SELECT'
+                : `TAP A SPINE TO PULL${inShelfOrder ? ' · DRAG TO REARRANGE' : ''}`}
+            </span>
+            <button
+              type="button"
+              onClick={toggleDecor}
+              aria-pressed={decorEnabled}
+              title="Toggle shelf props (brass bookends, trailing plant, amber candle, Ex Libris card)"
+              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 border text-[10px] tracking-[0.08em] uppercase cursor-pointer transition-colors shrink-0 ${
+                decorEnabled
+                  ? 'bg-[#e2729b]/12 border-[#e2729b]/45 text-[#f4f1ea]'
+                  : 'bg-transparent border-[#f4f1ea]/12 text-[#8f887d] hover:text-[#f4f1ea]'
+              }`}
+            >
+              <Plant size={11} className={decorEnabled ? 'text-[#e2729b]' : 'text-[#8f887d]'} />
+              Decor {decorEnabled ? 'On' : 'Off'}
+            </button>
+          </div>
+
+          <div ref={setBookcaseEl}>
+            <ShelfDragLayer bookcase={bookcaseEl} books={filtered} pulledId={pulledId} onPlaceBook={onPlaceBook}
+              narrow={narrow} placements={prefs.placements}>
+              {shelfBays.map((bay, bayIndex) => {
+                const bayDesign = designFor(prefs, bay.id);
+                return (
+                  <div key={bay.id}>
+                    <div className="gallery-divider">
+                      <i style={{ backgroundColor: bay.color }} />
+                      <span className="truncate" aria-current={bay.id === selectedShelfId ? 'true' : undefined}>{bay.label}</span>
+                      <span className="gallery-rule" />
+                      <span className="shrink-0">
+                        {bay.books.length} {bay.books.length === 1 ? 'book' : 'books'}
+                        <span className="hidden sm:inline">
+                          {bay.readingCount > 0 && ` · ${bay.readingCount} reading`}
+                          {bay.lentCount > 0 && ` · ${bay.lentCount} lent`}
+                        </span>
+                      </span>
+                    </div>
+                    {bay.rows.map((tier, index) => {
+                      const props = bayDesign.decor && index === 0;
+                      const plant = props && bayIndex % 2 === 0 && tier.remainingWidth >= 100;
+                      const candle = props && bayIndex % 2 === 1 && tier.remainingWidth >= 130;
                       return (
-                        <div
-                          key={b.id}
-                          onClick={() => (chosen ? toggleChosen(b.id) : handleInspectBook(b, 'tick'))}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              if (chosen) toggleChosen(b.id);
-                              else handleInspectBook(b, 'tick');
-                            }
-                          }}
-                          role="button"
-                          tabIndex={0}
-                          aria-pressed={chosen ? chosen.has(b.id) : isSelected}
-                          className={`relative flex flex-col items-center text-center cursor-pointer group rounded-xl py-2.5 px-1.5 transition-colors ${
-                            chosen
-                              ? `transition-opacity ${
-                                  chosen.has(b.id) ? 'outline outline-2 outline-[#e2729b]' : 'opacity-60'
-                                }`
-                              : isSelected
-                                ? 'bg-[#1e1d1b]/70 ring-1 ring-[#e2729b]/55'
-                                : 'hover:bg-[#1e1d1b]/35'
-                          }`}
-                        >
-                          {chosen?.has(b.id) && (
-                            <span className="absolute right-2 top-2 z-10 w-6 h-6 rounded-full bg-[#a8385f] text-[#f4f1ea] grid place-items-center">
-                              <Check size={13} weight="bold" />
-                            </span>
-                          )}
-                          <div
-                            className={`relative inline-flex justify-center ${
-                              isLent ? (isRibbonMode ? 'cover-stage-ghost' : 'cover-stage-lent') : ''
-                            }`}
-                          >
-                            <Book3D
-                              title={b.title}
-                              coverUrl={b.cover_url}
-                              spineColor={b.spine_color}
-                              spineDark={b.spine_dark}
-                              pages={b.pages}
-                              size="sm"
-                              pose="angled"
-                              tilt={chosen ? 0 : tilt}
-                              yaw={chosen ? 22 : yaw}
-                              decorative
-                            />
-                            {isRibbonMode && coverRibbonTone && (
-                              <svg
-                                className="cover-corner-ribbon"
-                                viewBox="0 0 10 24"
-                                fill="none"
-                                aria-hidden="true"
-                              >
-                                <path
-                                  d="M1 0 H9 V23 L5 18.5 L1 23 Z"
-                                  fill={coverRibbonTone === 'gold' ? '#d4b47c' : '#e2729b'}
-                                />
-                              </svg>
-                            )}
-                            {isRibbonMode && isLent && (
-                              <span className="cover-foot-slip" title={`Lent to ${b.lent_to}`}>
-                                LENT · {b.lent_to}
-                              </span>
-                            )}
-                          </div>
-                          <div
-                            className={`w-full h-[2px] -mt-2.5 mb-3 ${
-                              !isRibbonMode && isReading
-                                ? 'cover-baseline-reading'
-                                : !isRibbonMode && isLent
-                                  ? 'cover-baseline-lent'
-                                  : ''
-                            }`}
-                            style={
-                              !isRibbonMode && (isReading || isLent)
-                                ? undefined
-                                : {
-                                    background:
-                                      'linear-gradient(90deg, transparent, rgba(244,241,234,0.14) 20%, rgba(244,241,234,0.14) 80%, transparent)'
-                                  }
-                            }
-                          />
-                          <div
-                            className={`font-serif-editorial italic text-[14.5px] leading-tight transition-colors ${
-                              isSelected ? 'text-[#f4f1ea]' : 'text-[#f4f1ea] group-hover:text-[#e2729b]'
-                            }`}
-                          >
-                            {b.title}
-                          </div>
-                          <div className="font-mono-editorial text-[9.5px] text-[#968f84] mt-1 tracking-[0.06em] uppercase">
-                            {(b.shelf_room || 'Home').toUpperCase()} ·{' '}
-                            {!b.epub_path ? NO_FILE_LABEL : isOnKindle(b) ? 'ON KINDLE' : fileKind(b)}
-                          </div>
-                          {(isReading || (!isRibbonMode && isLent) || isFinished) && (
-                            <div className="font-mono-editorial text-[9.5px] mt-0.5 tracking-[0.07em] uppercase">
-                              {isReading && (
-                                <span className="text-[#e2729b]">{isRibbonMode ? 'READING' : '● READING'}</span>
-                              )}
-                              {!isRibbonMode && isLent && (
-                                <span className="text-[#d4b47c]">↗ LENT · {b.lent_to}</span>
-                              )}
-                              {isFinished && <span className="text-[#a3b39a]">✓ FINISHED</span>}
-                            </div>
-                          )}
-                          {b.series && <div className="text-[11px] text-[#968f84] mt-0.5">{seriesLabel(b)}</div>}
-                        </div>
+                        <React.Fragment key={index}>
+                          <ShelfTier design={bayDesign} first={index === 0}>
+                            {tier.slots.map(({ book, tilt, marginLeft }) => (
+                              <ShelfSpine key={book.id} book={book} narrow={narrow}
+                                display={prefs.placements[book.id]?.display}
+                                pulled={!chosen && book.id === pulledId}
+                                tilt={tilt}
+                                marginLeft={chosen ? 0 : marginLeft}
+                                chosen={chosen?.has(book.id)}
+                                fixed={Boolean(chosen) || !inShelfOrder || offline}
+                                ribbonTone={book.reading_status === 'reading' ? 'rose' : null}
+                                rouletteLit={rouletteId === book.id}
+                                onClick={() => {
+                                  if (chosen) return toggleChosen(book.id);
+                                  playShelfSlide();
+                                  setInspecting(book.id !== pulledId);
+                                  onSelectBook(book);
+                                }}
+                              />
+                            ))}
+                            {tier.usedBookend && <BrassBookend />}
+                            {plant && tier.remainingWidth >= 174 && <LeaningPostcard />}
+                            {plant && <TrailingPlant idSuffix={bay.id} />}
+                            {candle && <CandleSideStack idSuffix={bay.id} />}
+                          </ShelfTier>
+                          {tier.slots.some(slot => slot.book.id === pulledId) && inspector}
+                        </React.Fragment>
                       );
                     })}
                   </div>
-                </div>
-              </div>
-            ) : (
-              /* MODE B: Living Multi-Tier Wrapping Spine Bookcase with Room Bays, Silk Ribbons, Ghost Lending & Opt-in Decor */
-              <div
-                className={`shelf-props-${prefs.propStyle} bg-gradient-to-b from-[#131210] to-[#191714] border border-[#f4f1ea]/10 rounded-[10px] overflow-hidden`}
-              >
-                <div className="flex justify-between items-center font-mono-editorial text-[10px] tracking-[0.1em] text-[#8c8579] px-4 py-2.5 border-b border-[#f4f1ea]/[0.06] gap-2">
-                  <span className="truncate">
-                    {chosen
-                      ? 'TAP SPINES TO SELECT'
-                      : offline
-                        ? 'TAP A SPINE TO INSPECT · OFFLINE SAVED COPY'
-                        : `TAP A SPINE TO PULL${inShelfOrder ? ' · DRAG TO REARRANGE' : ''}`}
-                  </span>
-                </div>
-
-                <div
-                  ref={setBookcaseEl}
-                  className="max-h-[min(50dvh,480px)] lg:max-h-[min(72dvh,820px)] overflow-y-auto overscroll-contain pb-2"
-                >
-                  <ShelfDragLayer
-                    bookcase={bookcaseEl}
-                    books={filtered}
-                    pulledId={inspectedId}
-                    onPlaceBook={onPlaceBook}
-                  >
-                    {shelfBays.map((bay, bayIndex) => (
-                      <div key={bay.id} className={bayIndex > 0 ? 'border-t border-[#f4f1ea]/[0.06]' : ''}>
-                        {/* Room Bay Engraved Brass Plaque */}
-                        <div className="flex items-center justify-between gap-2 px-4 pt-3 pb-1.5">
-                          <span className="brass-plaque">
-                            <span className="brass-plaque-dot" style={{ backgroundColor: bay.color }} />
-                            {bay.label}
-                          </span>
-                          <span className="font-mono-editorial text-[9.5px] tracking-[0.08em] text-[#8c8579] uppercase truncate">
-                            {bay.books.length} {bay.books.length === 1 ? 'VOLUME' : 'VOLUMES'}
-                            {bay.readingCount > 0 ? ` · ${bay.readingCount} READING` : ''}
-                            {bay.lentCount > 0 ? ` · ${bay.lentCount} LENT OUT` : ''}
-                          </span>
-                        </div>
-
-                        {bay.rows.map((tier, rowIndex) => {
-                          const isLastRow = rowIndex === bay.rows.length - 1;
-                          const showPostcard =
-                            decorEnabled && bayIndex % 2 === 0 && isLastRow && tier.remainingWidth >= 158;
-                          const showPlant =
-                            decorEnabled && bayIndex % 2 === 0 && isLastRow && tier.remainingWidth >= 96;
-                          const showCandle =
-                            decorEnabled && bayIndex % 2 === 1 && isLastRow && tier.remainingWidth >= 122;
-                          return (
-                            <div key={`${bay.id}-${rowIndex}`} data-shelf-tier="" className={rowIndex > 0 ? 'pt-2' : ''}>
-                              <div
-                                className={`shelf-tier-row cabinet-${prefs.cabinetStyle} flex items-end gap-[7px] px-5 pt-6 min-h-[214px]`}
-                              >
-                                {tier.slots.map(({ book: b, bh, tilt, marginLeft }, idx) => {
-                                  const isPulled = !chosen && b.id === inspectedId;
-                                  const prevSlot = idx > 0 ? tier.slots[idx - 1] : null;
-                                  const effectiveMargin = chosen
-                                    ? 0
-                                    : isPulled && !b.lent_to
-                                      ? Math.max(marginLeft, marginForSpine(prevSlot, { bh, tilt: 0 }))
-                                      : marginLeft;
-                                  return (
-                                    <ShelfSpine
-                                      key={b.id}
-                                      book={b}
-                                      pulled={isPulled}
-                                      tilt={tilt}
-                                      marginLeft={effectiveMargin}
-                                      chosen={chosen?.has(b.id)}
-                                      fixed={Boolean(chosen) || !inShelfOrder || offline}
-                                      ribbonTone={ribbonToneFor(b)}
-                                      rouletteLit={rouletteId === b.id}
-                                      onClick={() => {
-                                        if (chosen) toggleChosen(b.id);
-                                        else handleInspectBook(b, 'slide');
-                                      }}
-                                    />
-                                  );
-                                })}
-                                {tier.usedBookend && <BrassBookend />}
-                                {showPostcard && <LeaningPostcard />}
-                                {showPlant && <TrailingPlant idSuffix={`${bay.id}-${rowIndex}`} />}
-                                {showCandle && <CandleSideStack idSuffix={`${bay.id}-${rowIndex}`} />}
-                              </div>
-                              <div className="walnut-plank" />
-                              <div className="walnut-plank-shadow" />
-                            </div>
-                          );
-                        })}
-                      </div>
-                    ))}
-                  </ShelfDragLayer>
-                </div>
-              </div>
-            )}
+                );
+              })}
+            </ShelfDragLayer>
           </div>
-
-          {/* Unified Book Inspection Desk (sticky 320px right column on xl+, stacked below xl) */}
-          {inspectedBook && !chosen && (
-            <aside
-              ref={setInspectorEl}
-              aria-label="Selected book inspection desk"
-              className="xl:sticky xl:top-6 grid grid-cols-1 sm:grid-cols-[148px_minmax(0,1fr)] xl:grid-cols-1 gap-5 sm:gap-7 xl:gap-4 items-center xl:items-stretch py-5 px-2 sm:px-4 xl:px-0 xl:pl-6 xl:py-1 border-y xl:border-y-0 xl:border-l border-[#f4f1ea]/10 text-center sm:text-left"
-            >
-              <div className="flex justify-center">
-                <Book3D
-                  title={inspectedBook.title}
-                  coverUrl={inspectedBook.cover_url}
-                  spineColor={inspectedBook.spine_color}
-                  spineDark={inspectedBook.spine_dark}
-                  pages={inspectedBook.pages}
-                  size="sm"
-                  pose="angled"
-                  decorative
-                  ariaLabel={`Open ${inspectedBook.title} in Journal`}
-                  onClick={() => onOpenJournalWith(inspectedBook)}
-                />
-              </div>
-
-              <div className="flex flex-col gap-1.5 min-w-0">
-                <div className="font-mono-editorial text-[10.5px] tracking-[0.14em] text-[#e2729b] uppercase">
-                  {(inspectedBook.shelf_name || 'Unassigned').toUpperCase()} · SLOT #{inspectedBook.slot_index + 1}
-                </div>
-                <h2 className="font-serif-editorial italic font-normal text-[24px] xl:text-[22px] leading-tight text-[#f4f1ea] m-0 break-words">
-                  {inspectedBook.title}
-                </h2>
-                <div className="text-[13px] text-[#968f84]">
-                  {inspectedBook.author ? (
-                    <button
-                      type="button"
-                      onClick={() => toggleFacet({ kind: 'author', value: inspectedBook.author })}
-                      title={`Show all books by ${inspectedBook.author}`}
-                      className="bg-transparent border-0 p-0 text-[13px] text-[#968f84] hover:text-[#e2729b] cursor-pointer transition-colors"
-                    >
-                      {inspectedBook.author}
-                    </button>
-                  ) : null}
-                  {inspectedBook.year ? ` · ${inspectedBook.year}` : ''}
-                </div>
-
-                {(inspectedBook.series || inspectedBook.tags) && (
-                  <div className="flex items-center justify-center sm:justify-start gap-1.5 flex-wrap">
-                    {inspectedBook.series && (
-                      <button
-                        type="button"
-                        onClick={() => toggleFacet({ kind: 'series', value: inspectedBook.series })}
-                        title="Show this series"
-                        className="bg-transparent border border-[#f4f1ea]/12 hover:border-[#e2729b] rounded-full px-2.5 py-1 font-serif-editorial italic text-[12px] text-[#c9c4ba] cursor-pointer"
-                      >
-                        {seriesLabel(inspectedBook)}
-                      </button>
-                    )}
-                    {tagsOf(inspectedBook).map((tag) => (
-                      <button
-                        key={tag}
-                        type="button"
-                        onClick={() => toggleFacet({ kind: 'tag', value: tag })}
-                        title={`Show everything tagged ${tag}`}
-                        className="bg-transparent border border-[#f4f1ea]/12 hover:border-[#e2729b] rounded-full px-2.5 py-1 text-[11px] text-[#c9c4ba] cursor-pointer"
-                      >
-                        {tag}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {inspectedBook.marginalia.trim() && (
-                  <p className="font-serif-editorial italic text-[13.5px] leading-[1.45] text-[#c9c4ba] line-clamp-2 my-1">
-                    “{inspectedBook.marginalia.trim()}”
-                  </p>
-                )}
-
-                {inspectedMeta && (
-                  <div className="font-mono-editorial text-[10.5px] tracking-[0.1em] text-[#8c8579] uppercase mb-1.5">
-                    {inspectedMeta}
-                  </div>
-                )}
-
-                <div className="flex items-center justify-center sm:justify-start gap-x-4 gap-y-2 flex-wrap mb-2.5">
-                  {incoming ? (
-                    <DownloadBar job={incoming} className="min-w-[130px] text-left" />
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={offline || sendingId === inspectedBook.id}
-                      title={offline ? 'Available when online' : undefined}
-                      onClick={() =>
-                        inspectedBook.epub_path ? onSendKindle(inspectedBook) : onFindBook(inspectedBook)
-                      }
-                      className={`bg-transparent border-0 border-b-[1.5px] pb-0.5 text-[12.5px] font-medium cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
-                        inspectedBook.epub_path && isOnKindle(inspectedBook)
-                          ? 'text-[#86efac] border-[#86efac] hover:text-[#bbf7d0]'
-                          : 'text-[#f4f1ea] border-[#e2729b] hover:text-[#e2729b]'
-                      }`}
-                    >
-                      {sendingId === inspectedBook.id
-                        ? 'Sending…'
-                        : !inspectedBook.epub_path
-                          ? 'Find this book →'
-                          : isOnKindle(inspectedBook)
-                            ? 'Send to Kindle again →'
-                            : `Send ${fileKind(inspectedBook)} to Kindle →`}
-                    </button>
-                  )}
-
-                  {inspectedBook.epub_path &&
-                    (fileKind(inspectedBook) === 'PDF' ? (
-                      offline ? (
-                        <button
-                          type="button"
-                          disabled
-                          title="Available when online"
-                          className="bg-transparent border-0 border-b border-[#f4f1ea]/20 pb-0.5 text-[12.5px] text-[#968f84] opacity-45 cursor-not-allowed"
-                        >
-                          Open PDF
-                        </button>
-                      ) : (
-                        <a
-                          href={api.fileUrl(inspectedBook.id, true)}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="border-b border-[#f4f1ea]/20 hover:border-[#f4f1ea] pb-0.5 text-[12.5px] text-[#968f84] hover:text-[#f4f1ea] no-underline transition-colors"
-                        >
-                          Open PDF
-                        </a>
-                      )
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={offline}
-                        title={offline ? 'Reading requires your home server' : undefined}
-                        onClick={() => onPreviewBook(inspectedBook)}
-                        className="bg-transparent border-0 border-b border-[#f4f1ea]/20 hover:border-[#f4f1ea] pb-0.5 text-[12.5px] text-[#968f84] hover:text-[#f4f1ea] cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
-                      >
-                        Read
-                      </button>
-                    ))}
-
-                  <button
-                    type="button"
-                    onClick={() => onEditBook(inspectedBook)}
-                    className="bg-transparent border-0 border-b border-[#f4f1ea]/20 hover:border-[#f4f1ea] pb-0.5 text-[12.5px] text-[#968f84] hover:text-[#f4f1ea] cursor-pointer transition-colors"
-                  >
-                    Edit details
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => onOpenJournalWith(inspectedBook)}
-                    className="bg-transparent border-0 border-b border-[#f4f1ea]/20 hover:border-[#e2729b] pb-0.5 text-[12.5px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors"
-                  >
-                    Open in Journal →
-                  </button>
-                </div>
-
-                {/* Shared Reading Status & Physical Lending Controls */}
-                <div className="mb-2.5 flex justify-center sm:justify-start">
-                  <BookDeskControls
-                    book={inspectedBook}
-                    onQuickUpdateBook={onQuickUpdateBook}
-                    offline={offline}
-                    compact
-                  />
-                </div>
-
-                {/* Physical Shelf Position & Remove Controls */}
-                <div className="flex items-center justify-center sm:justify-start gap-2 flex-wrap pt-2.5 border-t border-[#f4f1ea]/10">
-                  <select
-                    value={inspectedBook.shelf_id || ''}
-                    onChange={(e) => onMoveBookShelf(inspectedBook, e.target.value)}
-                    disabled={offline}
-                    title={offline ? 'Available when online' : undefined}
-                    aria-label="Move book to room shelf"
-                    className="max-w-full min-w-0 bg-[#12110f] border border-[#f4f1ea]/15 rounded-md pl-2.5 pr-8 py-1.5 font-mono-editorial text-[11px] text-[#c9c4ba] focus:outline-none focus:border-[#e2729b] disabled:opacity-45 disabled:cursor-not-allowed"
-                  >
-                    {shelves.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        Move to: {s.name}
-                      </option>
-                    ))}
-                  </select>
-
-                  {inShelfOrder && (
-                    <div className="inline-flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={!canMoveLeft}
-                        onClick={() => onReorderBook(inspectedBook, -1)}
-                        title={
-                          offline
-                            ? 'Available when online'
-                            : shelfPos <= 0
-                              ? 'Already first on this shelf'
-                              : 'Shift left on physical shelf'
-                        }
-                        className="inline-flex items-center gap-1 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/10 rounded-md px-2 py-1.5 font-mono-editorial text-[10.5px] text-[#c9c4ba] cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
-                      >
-                        <ArrowLeft size={11} /> Left
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!canMoveRight}
-                        onClick={() => onReorderBook(inspectedBook, 1)}
-                        title={
-                          offline
-                            ? 'Available when online'
-                            : shelfPos >= shelfPeers.length - 1
-                              ? 'Already last on this shelf'
-                              : 'Shift right on physical shelf'
-                        }
-                        className="inline-flex items-center gap-1 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/10 rounded-md px-2 py-1.5 font-mono-editorial text-[10.5px] text-[#c9c4ba] cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
-                      >
-                        Right <ArrowRight size={11} />
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Remove from the library: armed two-tap via useArmedConfirm */}
-                  <button
-                    ref={removeBtnRef}
-                    type="button"
-                    onClick={() => handleRemoveBook(inspectedBook)}
-                    disabled={removing || offline}
-                    title={
-                      offline
-                        ? 'Available when online'
-                        : inspectedBook.epub_path
-                          ? 'Remove this book and its stored file from Folio'
-                          : 'Remove this book from Folio'
-                    }
-                    className={`inline-flex items-center gap-1 bg-[#1e1d1b] hover:bg-[#262421] border rounded-md px-2 py-1.5 font-mono-editorial text-[10.5px] cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
-                      confirmRemove ? 'border-[#f87171] text-[#f87171]' : 'border-[#f4f1ea]/10 text-[#c9c4ba]'
-                    }`}
-                  >
-                    <Trash size={11} />
-                    {removing ? 'Removing…' : confirmRemove ? 'Tap again to remove' : 'Remove'}
-                  </button>
-                </div>
-              </div>
-            </aside>
-          )}
-        </div>
-      )}
-
-      {/* Subtle docked preview / jump-to-inspector affordance on < xl when pulling a spine or tapping a cover */}
-      {inspectedBook && !chosen && dockedPreviewOpen && !inspectorInView && (
-        <div
-          role="region"
-          aria-label="Selected volume quick jump"
-          className="library-jump-bar xl:hidden fixed z-[34] left-3 right-3 md:left-[calc(204px+2rem)] md:right-8 md:max-w-[560px] md:mx-auto bottom-[calc(70px+env(safe-area-inset-bottom,0px))] md:bottom-5 bg-[#1e1d1b]/95 backdrop-blur-md border border-[#f4f1ea]/15 rounded-xl shadow-2xl px-3 py-2 flex items-center gap-2.5"
-        >
-          <span
-            aria-hidden="true"
-            className="w-1.5 h-8 rounded-[2px] shrink-0"
-            style={{ backgroundColor: inspectedBook.spine_color || '#7d1d1c' }}
-          />
-          <div className="min-w-0 flex-1">
-            <div className="font-serif-editorial italic text-[14px] leading-tight text-[#f4f1ea] truncate">
-              {inspectedBook.title}
-            </div>
-            <div className="font-mono-editorial text-[10px] tracking-[0.06em] uppercase text-[#968f84] truncate mt-0.5">
-              {[inspectedBook.author, inspectedBook.shelf_name].filter(Boolean).join(' · ')}
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={jumpToInspector}
-            className="inline-flex items-center gap-1 min-h-[36px] px-3 rounded-lg bg-[#a8385f] hover:bg-[#b63b66] text-[#f4f1ea] font-mono-editorial text-[10.5px] tracking-[0.06em] uppercase border-0 cursor-pointer shrink-0 transition-colors"
-          >
-            Inspect <ArrowDown size={11} />
-          </button>
-          <button
-            type="button"
-            onClick={() => setDockedPreviewOpen(false)}
-            aria-label="Dismiss selected volume bar"
-            className="w-9 h-9 grid place-items-center rounded-lg bg-transparent border-0 text-[#968f84] hover:text-[#f4f1ea] cursor-pointer shrink-0"
-          >
-            <X size={14} />
-          </button>
         </div>
       )}
 
@@ -1666,133 +1906,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       )}
 
       {/* 3D Covers "Pull one for me" Roulette Popup */}
-      {rouletteOpen && gridPick && pickedBook && (
-        <div
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) cancelRoulette();
-          }}
-        >
-          <div
-            ref={rouletteRef}
-            role="dialog"
-            aria-modal="true"
-            aria-label="Pull one for me"
-            tabIndex={-1}
-            className="relative w-full max-w-[380px] bg-[#171614] border border-[#f4f1ea]/15 rounded-2xl p-6 text-center shadow-2xl overflow-hidden focus:outline-none"
-          >
-            <button
-              type="button"
-              onClick={cancelRoulette}
-              aria-label="Close"
-              className="absolute right-2 top-2 w-11 h-11 sm:w-9 sm:h-9 grid place-items-center rounded-lg bg-transparent border-0 text-[#968f84] hover:text-[#f4f1ea] hover:bg-[#1e1d1b] cursor-pointer transition-colors"
-            >
-              <X size={17} />
-            </button>
-
-            <div className="font-mono-editorial text-[10px] tracking-[0.16em] uppercase text-[#e2729b] mb-4">
-              {gridPick.settled ? 'PULLED FROM YOUR SHELVES' : 'SHUFFLING YOUR SHELVES…'}
-            </div>
-
-            <div
-              key={`${pickedBook.id}-${gridPick.step}`}
-              className={`flex flex-col items-center ${gridPick.settled ? 'roulette-card-land' : 'roulette-card-swap'}`}
-            >
-              <div
-                className="relative py-2"
-                style={
-                  gridPick.settled
-                    ? { filter: 'drop-shadow(0 0 26px rgba(226, 114, 155, 0.28))' }
-                    : undefined
-                }
-              >
-                <Book3D
-                  title={pickedBook.title}
-                  coverUrl={pickedBook.cover_url}
-                  spineColor={pickedBook.spine_color}
-                  spineDark={pickedBook.spine_dark}
-                  pages={pickedBook.pages}
-                  size="md"
-                  pose="angled"
-                  decorative
-                  ariaLabel={gridPick.settled ? `Open ${pickedBook.title} in Journal` : undefined}
-                  interactive={gridPick.settled}
-                  onClick={
-                    gridPick.settled
-                      ? () => {
-                          cancelRoulette();
-                          onOpenJournalWith(pickedBook);
-                        }
-                      : undefined
-                  }
-                />
-              </div>
-
-              <h3 className="font-serif-editorial italic font-normal text-[24px] leading-tight text-[#f4f1ea] mt-2 mb-0.5 max-w-full truncate px-2">
-                {pickedBook.title}
-              </h3>
-              <div className="text-[13px] text-[#968f84] truncate max-w-full px-2">
-                {pickedBook.author}
-                {pickedBook.year ? ` · ${pickedBook.year}` : ''}
-              </div>
-              {pickedBook.shelf_name && (
-                <div className="font-mono-editorial text-[10px] tracking-[0.1em] uppercase text-[#8c8579] mt-1">
-                  {pickedBook.shelf_name}
-                </div>
-              )}
-              {gridPick.settled && pickedBook.marginalia && (
-                <p className="font-serif-editorial italic text-[13.5px] text-[#c9c4ba] mt-3 mb-0 line-clamp-2 px-2">
-                  “{pickedBook.marginalia}”
-                </p>
-              )}
-            </div>
-
-            <div className="mt-5 pt-4 border-t border-[#f4f1ea]/10 flex items-center justify-center gap-2.5 flex-wrap min-h-[44px]">
-              {gridPick.settled ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      cancelRoulette();
-                      onOpenJournalWith(pickedBook);
-                    }}
-                    className="bg-[#a8385f] hover:bg-[#b63b66] text-[#f4f1ea] text-[12.5px] font-medium px-4 py-2 rounded-lg border-0 cursor-pointer transition-colors"
-                  >
-                    Open in Journal →
-                  </button>
-                  {pickedBook.epub_path && fileKind(pickedBook) === 'EPUB' && (
-                    <button
-                      type="button"
-                      disabled={offline}
-                      title={offline ? 'Reading requires your home server' : undefined}
-                      onClick={() => {
-                        cancelRoulette();
-                        onPreviewBook(pickedBook);
-                      }}
-                      className="bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/15 text-[#f4f1ea] text-[12.5px] px-3.5 py-2 rounded-lg cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
-                    >
-                      Read now
-                    </button>
-                  )}
-                  {filtered.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={handlePullOneForMe}
-                      className="inline-flex items-center gap-1.5 bg-transparent hover:bg-[#1e1d1b] border border-[#f4f1ea]/15 text-[#c9c4ba] hover:text-[#f4f1ea] font-mono-editorial text-[11px] px-3 py-2 rounded-lg cursor-pointer transition-colors"
-                    >
-                      <Shuffle size={12} className="text-[#e2729b]" />
-                      Pull another
-                    </button>
-                  )}
-                </>
-              ) : (
-                <span className="font-mono-editorial text-[10.5px] tracking-[0.08em] text-[#8c8579]">
-                  Finding something good…
-                </span>
-              )}
-            </div>
-          </div>
-        </div>
+      {gridPick && pickedBook && (
+        <RouletteDialog
+          pickedBook={pickedBook}
+          settled={gridPick.settled}
+          step={gridPick.step}
+          canPullAnother={filtered.length > 1}
+          offline={offline}
+          onClose={cancelRoulette}
+          onOpenJournal={onOpenJournalWith}
+          onPreviewBook={onPreviewBook}
+          onPullAnother={handlePullOneForMe}
+        />
       )}
 
       {/* Shelf & Display Settings Sheet */}
@@ -1800,8 +1925,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         <ShelfSettingsSheet
           prefs={prefs}
           onUpdate={updatePrefs}
-          onReset={resetPrefs}
+          shelves={sortedShelves}
+          books={books}
+          initialShelf={activeShelfObj}
+          onImported={(shelf, added) => {
+            onImported(shelf, added);
+            clearAllFilters();
+            pickViewMode('spine');
+            pickSort('shelf');
+          }}
           onClose={() => setSettingsOpen(false)}
+          onOpenDirectories={onOpenDirectories}
         />
       )}
     </section>

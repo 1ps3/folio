@@ -45,11 +45,21 @@ try {
 }
 
 const shownHost = HOST === '0.0.0.0' || HOST === '::' ? 'localhost' : HOST;
-console.log(`folio server listening at http://${shownHost}:${PORT} (data: ${DATA_DIR})`);
-if (app.authEnabled) {
-  console.log('Sign-in is on (FOLIO_PASSWORD is set).');
-} else if (HOST !== '127.0.0.1' && HOST !== 'localhost' && HOST !== '::1') {
-  console.log('Sign-in is off: anyone who can reach this address can use Folio. Set FOLIO_PASSWORD to require one.');
+console.log(`folio server listening at http://${shownHost}:${PORT} (mode: ${app.mode}, data: ${DATA_DIR})`);
+if (app.clubsEnabled) {
+  const enabledProviders = Object.entries(app.clubAuthProviders || {})
+    .filter(([, enabled]) => Boolean(enabled))
+    .map(([name]) => name);
+  console.log(`Book Clubs enabled (auth providers: ${enabledProviders.join(', ') || 'none'}).`);
+} else {
+  console.log('Book Clubs disabled (FOLIO_CLUBS_ENABLED=false).');
+}
+if (app.mode === 'all') {
+  if (app.authEnabled) {
+    console.log('Sign-in is on (FOLIO_PASSWORD is set).');
+  } else if (HOST !== '127.0.0.1' && HOST !== 'localhost' && HOST !== '::1') {
+    console.log('Sign-in is off: anyone who can reach this address can use Folio. Set FOLIO_PASSWORD to require one.');
+  }
 }
 
 let stopping = false;
@@ -63,7 +73,9 @@ async function shutdown(signal) {
     await app.close();
     // Let downloads that are nearly done finish. Anything still running after
     // the grace period is marked as interrupted on the next start.
-    await Promise.race([whenQueueIdle(), new Promise((resolve) => setTimeout(resolve, SHUTDOWN_GRACE_MS).unref())]);
+    if (app.mode === 'all') {
+      await Promise.race([whenQueueIdle(), new Promise((resolve) => setTimeout(resolve, SHUTDOWN_GRACE_MS).unref())]);
+    }
   } catch (err) {
     console.error('[folio] error while shutting down:', err);
   } finally {
