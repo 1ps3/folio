@@ -330,8 +330,12 @@ function checkMatrix() {
   assert.deepEqual(platforms, ['web', 'macos', 'ios', 'android', 'hub']);
   assert.equal(rules['library.creator']?.hub, null, 'Library layout is client-side');
   assert(text(rules['room.sync']?.hub), 'Missing Hub room sync check');
+  const mobileIds = ['mobile.safe-areas-and-ime', 'mobile.touch-targets', 'mobile.creator-ergonomics', 'mobile.foldable-postures'];
+  for (const id of mobileIds) {
+    assert.equal(rules[id]?.hub, null, `${id} is client-side`);
+  }
   for (const id of ['reading.primary-action', 'clubs.poll.unvote', 'page.header-rhythm', 'controls.dropdowns',
-    'sheets.actions', 'auth.provider-parity', 'books.3d-and-covers', 'library.creator', 'room.sync']) {
+    'sheets.actions', 'auth.provider-parity', 'books.3d-and-covers', 'library.creator', 'room.sync', ...mobileIds]) {
     assert(text(rules[id]?.check), `Missing check for ${id}`);
     for (const platform of platforms) {
       const cell = rules[id][platform];

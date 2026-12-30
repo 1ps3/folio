@@ -300,6 +300,8 @@ test('room schema, example coverage, sync responses and parity checks cannot sil
   const matrix = fixtureSandbox(t, 'PARITY_MATRIX.yaml');
   matrix(m => { delete m.rules['library.creator'].ios; }, /library.creator: missing ios/);
   matrix(m => { m.rules['room.sync'].hub = null; }, /Missing Hub room sync/);
+  matrix(m => { delete m.rules['mobile.creator-ergonomics'].android; }, /mobile\.creator-ergonomics: missing android/);
+  matrix(m => { m.rules['mobile.foldable-postures'].hub = 'server'; }, /mobile\.foldable-postures is client-side/);
 });
 
 test('reading actions respect availability first, then progress and finished status', () => {

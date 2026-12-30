@@ -13,8 +13,8 @@
       "ios": "Tap", "android": "Tap", "hub": "Replay api/clubs-poll-contract.json including DELETE twice and closed 409"
     },
     "page.header-rhythm": {
-      "check": "Switch Shelves to Dig Next at fixed width. Leading edge and title baseline stay put.",
-      "web": "FolioPageHeader", "macos": "FolioPageHeader below toolbar",
+      "check": "Switch across Journal, Library, Dig Next, Add Book, Ledger and Clubs at fixed width. Leading edge and title baseline stay put, with a single mobile navigation bar.",
+      "web": "FolioPageHeader, single mobile bottom nav", "macos": "FolioPageHeader below toolbar",
       "ios": "FolioPageHeader below safe area", "android": "FolioPageHeader below app bar", "hub": null
     },
     "controls.dropdowns": {
@@ -52,6 +52,38 @@
       "ios": "Preserve wall and shelf anchors through sync",
       "android": "Preserve order, pins and nulls through sync",
       "hub": "GET, PUT and DELETE /api/room with 200, 400 and 413 at the 5 MiB boundary"
+    },
+    "mobile.safe-areas-and-ime": {
+      "check": "Inspect notched portrait, landscape cutouts, Paper/Sepia Reader bars and keyboard-open sheets (Edit Book, Add Book, Club Chat, Shelf Inspector). Confirm single safe-area application, readable bar icons and reachable Confirm/Cancel actions.",
+      "web": "env(safe-area-inset-*), 100dvh, visualViewport portals and sticky sheet actions",
+      "macos": "Native window chrome and 36pt FolioSheetActions footer",
+      "ios": "Single safeAreaInset, interactive keyboard dismiss and live keyboard framing",
+      "android": "Edge-to-edge WindowInsets, imePadding on all sheets and light bars on Paper/Sepia",
+      "hub": null
+    },
+    "mobile.touch-targets": {
+      "check": "Measure navigation, Space Switcher, Reader HUD, Book Inspector, Room dock/slots and Club Poll Vote controls at compact widths. Confirm >= 44pt/48dp hit targets and >= 16px mobile Web inputs.",
+      "web": ">= 44x44px coarse targets; >= 16px inputs, textareas and FolioSelect triggers",
+      "macos": "36pt/32pt pointer metrics preserved with keyboard focus",
+      "ios": ">= 44x44pt iOS hit envelopes with contentShape and Dynamic Type scaling",
+      "android": ">= 48x48dp touch targets with minimumInteractiveComponentSize and Compose ripples",
+      "hub": null
+    },
+    "mobile.creator-ergonomics": {
+      "check": "Enter Edit Room Mode on a narrow phone, trigger Tap-to-Place, select a shelf and focus its fascia/badge input with IME open. Confirm non-overlapping slots with Cancel, single dock and selected shelf visible above sheet and keyboard.",
+      "web": "Flex h-dvh canvas, de-overlapped slots, live panel framing without IME overview reset",
+      "macos": "Floating glass dock and right side inspector clearing toolbar pill",
+      "ios": "Explicit Tap-to-Place mode, counter-scaled slots, live sheet+IME camera framing and Reduce Transparency fallback",
+      "android": "Capped edit sheet preserving >= 136dp canvas under IME, on-canvas Free slot and predictive back",
+      "hub": null
+    },
+    "mobile.foldable-postures": {
+      "check": "Fold and unfold across compact phone, Book/Duo portrait and Tabletop postures on Library, Journal, Reader, Book Inspector, Dig, Ledger and Clubs. Confirm preserved state, zero hinge overlap and zero false creases under IME.",
+      "web": "Clean 360px/393px to 768px/1024px transitions without scaled-down toolbar buttons",
+      "macos": "Resizable NavigationSplitView and wide two-pane spreads",
+      "ios": "Unconditional sidebarAdaptable TabView and Duo vertical-crease-safe panes and HUDs",
+      "android": "Jetpack WindowManager Book and Tabletop splits clear of separating hinge with 0 draw allocations",
+      "hub": null
     }
   }
 }

@@ -25,8 +25,8 @@ Use sans for actions and body copy. Reserve mono for labels, counts and catalogu
 
 ### Page rhythm
 
-Use the registered `FolioPageHeader` pattern for sibling pages.
-Align the eyebrow, title, divider and first control row to the same leading inset.
+Use the registered `FolioPageHeader` pattern for all six sibling destinations: **Journal**, **Library**, **Dig Next**, **Add Book**, **Ledger** and **Clubs**.
+Align the eyebrow, title, divider and first control row to the same leading inset (never offset the title with a leading badge or dot).
 The Web uses these CSS pixel values at normal text size.
 
 | Compact inset | Wide inset | Eyebrow → title | Title → rule | Rule → controls |
@@ -34,8 +34,10 @@ The Web uses these CSS pixel values at normal text size.
 | 16 | 36 at 768, 40 at 1024 | 6 | 16 | 18 |
 
 Keep the order and relative gaps on native screens. Account for safe areas and native bars once.
+Keep secondary action rows below the divider rule so wrapped buttons never inflate `Title → rule`.
 At large text sizes let controls wrap below the title. Keep the primary action reachable.
-Switch between Shelves and Dig Next at fixed width to spot a jumping baseline.
+Use a single mobile navigation bar on compact screens; never stack a duplicate top tab strip above a matching bottom tab bar.
+Switch across Journal, Library, Dig Next, Add Book, Ledger and Clubs at fixed width to spot a jumping baseline.
 
 ### Reading actions
 
@@ -269,6 +271,41 @@ and espresso badge variants. Use null for no variant.
   Give iPhone Tap-to-Place slots above, below, left, right or free, plus a half-sheet for editing.
 - **Android** uses Material 3 controls and haptic snap feedback. Split canvas and rail across a
   foldable's panes, clear of the hinge. On narrow phones offer Tap-to-Place and a bottom sheet.
+
+### Mobile Layout & Posture Contract
+
+Mobile surfaces share one layout discipline across compact phones (`320–412dp` / `360–402pt`),
+unfolded foldables (`>= 660–673pt/dp` Book / Duo portrait, `760+` wide) and tabletop hinges.
+
+- **Safe areas and IME.** Account for status bar / Dynamic Island, home indicator / gesture bar and
+  landscape cutouts once—never double-pad headers, sheets or composers. Match system status and
+  navigation bar icon polarity to light Reader themes (Paper and Sepia). Keep focused text inputs
+  and Confirm/Cancel footer actions reachable above the software keyboard on every sheet and chat
+  composer. On Web, use `100dvh` and `visualViewport` (never `100vh` traps) and scope `overflow: hidden`
+  strictly to Library `<main>`, never `html` or `body`.
+- **Touch targets and mobile inputs.** Every primary and secondary touch control meets at least
+  `44×44pt` on iOS and Mobile Web (`< 768px` or coarse pointer) and `48×48dp` on Android. When visual
+  chips, icon pills or colour swatches are compact, expand their hit envelope (`contentShape`,
+  `minimumInteractiveComponentSize` or hit padding) without crowding adjacent controls. On Mobile Web,
+  all touch `<input>`, `<textarea>` and `<FolioSelect />` triggers compute at least `16px` font size.
+- **Mobile Library Creator ergonomics.** Present one non-duplicative bottom dock on compact phones;
+  suppress redundant Now Reading accessory bars while Edit Room Mode is open so the canvas keeps maximum
+  height. Gate Tap-to-Place snap slots (`Left`, `Right`, `Above`, `Below`, `Floating`) to an explicit
+  placement mode with a visible Cancel action, non-overlapping `>= 44pt/48dp` targets and automatic
+  framing around the active bay and its slots. Continuously reserve the live measured height of the
+  docked/half-sheet inspector plus active IME height when framing the room camera so the selected
+  shelf's fascia and resize handles remain visible above the sheet and keyboard—never reset the camera
+  to room overview on keyboard height changes.
+- **Portrait, unfolded and hinge postures.** Preserve tab selection, navigation stacks, camera state
+  and form/composer drafts across fold/unfold transitions without tearing down root shell identity.
+  Keep interactive controls, Reader HUDs, Library Creator docks/inspectors, dialogs and grid columns
+  strictly clear of separating vertical (Book / unfolded Duo portrait) and horizontal (Tabletop)
+  hinges. Draw a hinge crease only where a physical hinge intersects the visible container, never
+  across an IME-shrunk upper pane.
+- **Accessibility and motion parity.** Keep `accessibilityReduceTransparency` opaque archival fallbacks
+  on every Apple Liquid Glass surface, support Dynamic Type scaling on iOS, preserve Compose ripples
+  and predictive back on Android, honour reduced motion across 3D book tilt/turns on every platform
+  and maintain zero draw-phase allocations in Android custom drawing (`drawWithCache` / `remember`).
 
 ### Clubs and wire API
 
