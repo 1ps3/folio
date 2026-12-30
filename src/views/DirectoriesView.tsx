@@ -458,7 +458,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                         type="button"
                         onClick={() => handleTest(dir)}
                         disabled={testingIds.has(dir.id) || isDeleting}
-                        className="inline-flex items-center gap-1.5 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/12 rounded-md px-2.5 py-1.5 font-mono-editorial text-[11px] text-[#c9c4ba] cursor-pointer whitespace-nowrap transition-colors disabled:opacity-50"
+                        className="touch-target min-h-11 md:min-h-0 inline-flex items-center gap-1.5 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/12 rounded-md px-3 md:px-2.5 py-2 md:py-1.5 font-mono-editorial text-[11px] text-[#c9c4ba] cursor-pointer whitespace-nowrap transition-colors disabled:opacity-50"
                       >
                         <PlugsConnected size={12} />
                         {testingIds.has(dir.id) ? 'Testing…' : 'Test'}
@@ -469,7 +469,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                         onClick={() => handleToggle(dir)}
                         disabled={isToggling || isDeleting}
                         aria-pressed={Boolean(dir.enabled)}
-                        className={`font-mono-editorial text-[11px] px-2.5 py-1.5 rounded-md border cursor-pointer whitespace-nowrap transition-colors disabled:opacity-50 ${
+                        className={`touch-target min-h-11 md:min-h-0 font-mono-editorial text-[11px] px-3 md:px-2.5 py-2 md:py-1.5 rounded-md border cursor-pointer whitespace-nowrap transition-colors disabled:opacity-50 ${
                           dir.enabled
                             ? 'bg-[#e2729b]/15 border-[#e2729b] text-[#f4f1ea]'
                             : 'bg-transparent border-[#f4f1ea]/15 text-[#6f6a62] hover:text-[#c9c4ba]'
@@ -486,10 +486,10 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                             disabled={isDeleting || isToggling}
                             title={confirmingDelete ? `Confirm removing ${dir.name}` : 'Remove directory'}
                             aria-label={confirmingDelete ? `Confirm removing ${dir.name}` : `Remove ${dir.name}`}
-                            className={`inline-flex items-center gap-1 rounded-md border cursor-pointer transition-colors whitespace-nowrap disabled:opacity-50 ${
+                            className={`touch-target-sq min-h-11 min-w-11 md:min-h-0 md:min-w-0 inline-flex items-center justify-center gap-1 rounded-md border cursor-pointer transition-colors whitespace-nowrap disabled:opacity-50 ${
                               confirmingDelete
-                                ? 'px-2.5 py-1.5 bg-[#a8385f] border-[#e2729b] text-[#f4f1ea] font-mono-editorial text-[11px]'
-                                : 'p-1.5 bg-transparent border-[#f4f1ea]/10 hover:border-[#f87171] text-[#8f887d] hover:text-[#f87171]'
+                                ? 'px-3 md:px-2.5 py-2 md:py-1.5 bg-[#a8385f] border-[#e2729b] text-[#f4f1ea] font-mono-editorial text-[11px]'
+                                : 'p-2 md:p-1.5 bg-transparent border-[#f4f1ea]/10 hover:border-[#f87171] text-[#8f887d] hover:text-[#f87171]'
                             }`}
                           >
                             <Trash size={13} />
@@ -499,7 +499,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                             <button
                               type="button"
                               onClick={() => setConfirmDeleteId(null)}
-                              className="font-mono-editorial text-[10.5px] px-2 py-1.5 rounded-md bg-transparent border border-[#f4f1ea]/12 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer whitespace-nowrap"
+                              className="touch-target min-h-11 md:min-h-0 font-mono-editorial text-[10.5px] px-3 md:px-2 py-2 md:py-1.5 rounded-md bg-transparent border border-[#f4f1ea]/12 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer whitespace-nowrap"
                             >
                               Cancel
                             </button>
@@ -524,7 +524,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                       key={p.name}
                       type="button"
                       onClick={() => applyPreset(p)}
-                      className="bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/10 rounded-full px-2.5 py-0.5 font-mono-editorial text-[10px] text-[#c9c4ba] cursor-pointer transition-colors"
+                      className="touch-target min-h-11 md:min-h-0 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/10 rounded-full px-3 md:px-2.5 py-1 md:py-0.5 font-mono-editorial text-[10px] text-[#c9c4ba] cursor-pointer transition-colors"
                     >
                       {p.name}
                     </button>
@@ -612,7 +612,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                   <button
                     type="submit"
                     disabled={addingDirectory}
-                    className="inline-flex items-center gap-1.5 bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12.5px] font-medium px-4 py-2 rounded-lg border-0 cursor-pointer transition-colors disabled:opacity-60"
+                    className="touch-target min-h-11 md:min-h-0 inline-flex items-center gap-1.5 bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12.5px] font-medium px-4 py-2 rounded-lg border-0 cursor-pointer transition-colors disabled:opacity-60"
                   >
                     <Plus size={14} /> {addingDirectory ? 'Adding…' : 'Add Directory'}
                   </button>
@@ -653,7 +653,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                 <button
                   type="button"
                   onClick={handleCopyOpds}
-                  className="inline-flex items-center gap-1.5 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/15 rounded-lg px-3.5 py-2 font-mono-editorial text-[11px] text-[#f4f1ea] cursor-pointer shrink-0 transition-colors whitespace-nowrap"
+                  className="touch-target min-h-11 md:min-h-0 inline-flex items-center gap-1.5 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/15 rounded-lg px-3.5 py-2 font-mono-editorial text-[11px] text-[#f4f1ea] cursor-pointer shrink-0 transition-colors whitespace-nowrap"
                 >
                   {copiedOpds ? <Check size={13} className="text-[#86efac]" /> : <Copy size={13} />}
                   {copiedOpds ? 'Copied' : 'Copy URL'}
@@ -803,7 +803,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                     type="button"
                     onClick={handleTestKindle}
                     disabled={testingKindle || savingSettings}
-                    className="inline-flex items-center justify-center gap-1.5 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/15 text-[#f4f1ea] text-[12px] font-medium px-3.5 py-2 rounded-lg cursor-pointer transition-colors disabled:opacity-60 whitespace-nowrap"
+                    className="touch-target min-h-11 md:min-h-0 inline-flex items-center justify-center gap-1.5 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/15 text-[#f4f1ea] text-[12px] font-medium px-3.5 py-2 rounded-lg cursor-pointer transition-colors disabled:opacity-60 whitespace-nowrap"
                   >
                     <PaperPlaneTilt size={14} />
                     {testingKindle ? 'Sending…' : hasUnsaved ? 'Save & send test' : 'Send test to Kindle'}
@@ -811,7 +811,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                   <button
                     type="submit"
                     disabled={savingSettings || testingKindle}
-                    className="inline-flex items-center justify-center gap-1.5 bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12px] font-medium px-3.5 py-2 rounded-lg border-0 cursor-pointer transition-colors disabled:opacity-60 whitespace-nowrap"
+                    className="touch-target min-h-11 md:min-h-0 inline-flex items-center justify-center gap-1.5 bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12px] font-medium px-3.5 py-2 rounded-lg border-0 cursor-pointer transition-colors disabled:opacity-60 whitespace-nowrap"
                   >
                     <CheckCircle size={14} />
                     {savingSettings ? 'Saving…' : 'Save Delivery'}
@@ -885,7 +885,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                 <span className="font-mono-editorial text-[10px] tracking-[0.12em] uppercase text-[#8f887d]">
                   Avatar spine color
                 </span>
-                <div className="flex items-center gap-2 flex-wrap">
+                <div className="flex items-center gap-0.5 md:gap-2 flex-wrap">
                   {CLUB_ACCENT_SWATCHES.map((swatch) => {
                     const selected = avatarColorValue.toLowerCase() === swatch.color.toLowerCase();
                     return (
@@ -898,14 +898,18 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                         title={swatch.name}
                         disabled={savingProfile}
                         onClick={() => setProfileColorDraft(swatch.color)}
-                        className={`w-7 h-7 rounded-full grid place-items-center border-2 cursor-pointer transition-transform ${
-                          selected
-                            ? 'border-[#f4f1ea] scale-110'
-                            : 'border-transparent hover:scale-105 opacity-85 hover:opacity-100'
-                        }`}
-                        style={{ backgroundColor: swatch.color }}
+                        className="touch-target-sq w-11 h-11 md:w-7 md:h-7 grid place-items-center bg-transparent border-0 p-0 cursor-pointer rounded-full"
                       >
-                        {selected && <Check size={12} weight="bold" className="text-[#171614]" />}
+                        <span
+                          className={`w-7 h-7 rounded-full grid place-items-center border-2 transition-transform ${
+                            selected
+                              ? 'border-[#f4f1ea] scale-110'
+                              : 'border-transparent hover:scale-105 opacity-85 hover:opacity-100'
+                          }`}
+                          style={{ backgroundColor: swatch.color }}
+                        >
+                          {selected && <Check size={12} weight="bold" className="text-[#171614]" />}
+                        </span>
                       </button>
                     );
                   })}
@@ -928,7 +932,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                 <button
                   type="submit"
                   disabled={!trimmedProfileName || savingProfile || (!profileDirty && Boolean(effectiveProfile))}
-                  className="inline-flex items-center justify-center gap-1.5 bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12px] font-medium px-3.5 py-2 rounded-lg border-0 cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+                  className="touch-target min-h-11 md:min-h-0 inline-flex items-center justify-center gap-1.5 bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12px] font-medium px-3.5 py-2 rounded-lg border-0 cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
                 >
                   <CheckCircle size={14} />
                   {savingProfile ? 'Saving…' : effectiveProfile ? 'Save Profile' : 'Create Profile'}
@@ -1019,7 +1023,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                             type="button"
                             onClick={() => onOpenClub(club.id)}
                             aria-label={`Open ${club.name}`}
-                            className="w-6 h-6 rounded-md grid place-items-center bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/10 text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors"
+                            className="touch-target-sq w-11 h-11 md:w-6 md:h-6 rounded-md grid place-items-center bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/10 text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors"
                           >
                             <ArrowRight size={12} />
                           </button>

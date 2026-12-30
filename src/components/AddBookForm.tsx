@@ -37,6 +37,9 @@ export interface AddBookFormProps {
   mode?: AddFormMode;
   /** Hide the internal 2-tab toggle when a parent renders its own unified switcher. */
   hideTabs?: boolean;
+  /** Pin Cancel + Submit actions in a shrink-0 footer outside the scroll container (for AddBookModal). */
+  modalFooter?: boolean;
+  onCancel?: () => void;
   books: Book[];
   shelves: Shelf[];
   onDraft?: (draft: BookDraft) => void;
@@ -309,6 +312,8 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
   initialTab = 'isbn',
   mode,
   hideTabs = false,
+  modalFooter = false,
+  onCancel,
   books,
   shelves,
   onDraft,
@@ -611,45 +616,101 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
     }
   };
 
-  return (
-    <>
-      {!hideTabs && (
-        <div className="flex gap-2 mb-4">
-          <button
-            type="button"
-            onClick={() => {
-              cancelPendingLookup();
-              setInternalTab('isbn');
-            }}
-            aria-pressed={currentMode === 'isbn'}
-            className={`flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-lg font-mono-editorial text-[11px] uppercase border cursor-pointer ${
-              currentMode === 'isbn'
-                ? 'bg-[#e2729b]/15 border-[#e2729b] text-[#f4f1ea]'
-                : 'bg-[#12110f] border-[#f4f1ea]/10 text-[#8f887d]'
-            }`}
-          >
-            <Barcode size={14} /> Scan / ISBN
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              cancelPendingLookup();
-              setInternalTab('upload');
-              setScanning(false);
-            }}
-            aria-pressed={currentMode === 'upload'}
-            className={`flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-lg font-mono-editorial text-[11px] uppercase border cursor-pointer ${
-              currentMode === 'upload'
-                ? 'bg-[#e2729b]/15 border-[#e2729b] text-[#f4f1ea]'
-                : 'bg-[#12110f] border-[#f4f1ea]/10 text-[#8f887d]'
-            }`}
-          >
-            <UploadSimple size={14} /> Upload a file
-          </button>
-        </div>
-      )}
+  const tabsBar = !hideTabs && (
+    <div className="flex gap-2 mb-4">
+      <button
+        type="button"
+        onClick={() => {
+          cancelPendingLookup();
+          setInternalTab('isbn');
+        }}
+        aria-pressed={currentMode === 'isbn'}
+        className={`touch-target flex-1 min-h-11 md:min-h-0 inline-flex items-center justify-center gap-1.5 py-2 rounded-lg font-mono-editorial text-[11px] uppercase border cursor-pointer ${
+          currentMode === 'isbn'
+            ? 'bg-[#e2729b]/15 border-[#e2729b] text-[#f4f1ea]'
+            : 'bg-[#12110f] border-[#f4f1ea]/10 text-[#8f887d]'
+        }`}
+      >
+        <Barcode size={14} /> Scan / ISBN
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          cancelPendingLookup();
+          setInternalTab('upload');
+          setScanning(false);
+        }}
+        aria-pressed={currentMode === 'upload'}
+        className={`touch-target flex-1 min-h-11 md:min-h-0 inline-flex items-center justify-center gap-1.5 py-2 rounded-lg font-mono-editorial text-[11px] uppercase border cursor-pointer ${
+          currentMode === 'upload'
+            ? 'bg-[#e2729b]/15 border-[#e2729b] text-[#f4f1ea]'
+            : 'bg-[#12110f] border-[#f4f1ea]/10 text-[#8f887d]'
+        }`}
+      >
+        <UploadSimple size={14} /> Upload a file
+      </button>
+    </div>
+  );
 
-      <form onSubmit={handleSubmit} className="flex flex-col gap-3.5">
+  const actionFooter = duplicate ? (
+    <div role="alert" className={`${modalFooter ? '' : 'mt-1 border-t border-[#f4f1ea]/10 pt-3'} flex flex-col gap-3 text-center`}>
+      <div className="text-[13px] text-[#c9c4ba]">
+        <em className="font-serif-editorial text-[15px] text-[#f4f1ea]">{duplicate}</em> is already in your library.
+        Add a second copy?
+      </div>
+      <div className="flex gap-2">
+        <button
+          type="button"
+          autoFocus
+          onClick={() => {
+            resetForm();
+            onDone?.();
+          }}
+          className="touch-target flex-1 min-h-11 md:min-h-10 bg-[#262421] hover:bg-[#312e2a] text-[#f4f1ea] text-[13px] font-medium rounded-xl md:rounded-lg border border-[#f4f1ea]/10 cursor-pointer"
+        >
+          No, keep one
+        </button>
+        <button
+          type="button"
+          onClick={() => save(true)}
+          disabled={saving}
+          className="touch-target flex-1 min-h-11 md:min-h-10 bg-transparent hover:text-[#f4f1ea] text-[#8f887d] text-[13px] rounded-xl md:rounded-lg border border-[#f4f1ea]/15 cursor-pointer"
+        >
+          {saving ? 'Shelving…' : 'Yes, add it'}
+        </button>
+      </div>
+    </div>
+  ) : modalFooter ? (
+    <div className="flex items-center justify-end gap-2">
+      {onCancel && (
+        <button
+          type="button"
+          onClick={onCancel}
+          className="touch-target min-h-11 md:min-h-10 bg-transparent hover:text-[#f4f1ea] text-[#8f887d] text-[13px] px-3.5 md:px-3 rounded-xl border-0 cursor-pointer transition-colors"
+        >
+          Cancel
+        </button>
+      )}
+      <button
+        type="submit"
+        disabled={saving}
+        className="touch-target min-h-11 md:min-h-10 bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[13px] font-medium px-4 rounded-xl border-0 cursor-pointer transition-colors disabled:opacity-60"
+      >
+        {saving ? 'Shelving…' : currentMode === 'upload' ? 'Upload and shelve it' : 'Add to your shelf'}
+      </button>
+    </div>
+  ) : (
+    <button
+      type="submit"
+      disabled={saving}
+      className="touch-target mt-1 min-h-11 md:min-h-0 md:h-10 bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[13px] font-medium rounded-lg border-0 cursor-pointer transition-colors disabled:opacity-60"
+    >
+      {saving ? 'Shelving…' : currentMode === 'upload' ? 'Upload and shelve it' : 'Add to your shelf'}
+    </button>
+  );
+
+  const fieldsBody = (
+    <>
         {roomy && currentMode === 'isbn' && !scanning && (
           <button
             ref={scanButtonRef}
@@ -699,7 +760,7 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
                 disabled={lookingUp}
                 aria-expanded={scanning}
                 aria-label="Scan the barcode"
-                className={`min-h-10 inline-flex items-center gap-1.5 font-mono-editorial text-[11px] px-3 rounded-lg border cursor-pointer ${
+                className={`touch-target min-h-11 md:min-h-10 inline-flex items-center gap-1.5 font-mono-editorial text-[11px] px-3 rounded-lg border cursor-pointer ${
                   scanning
                     ? 'bg-[#e2729b]/15 border-[#e2729b] text-[#f4f1ea]'
                     : 'bg-[#262421] hover:bg-[#312e2a] border-[#f4f1ea]/10 text-[#f4f1ea]'
@@ -712,7 +773,7 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
               type="button"
               onClick={handleLookupIsbn}
               disabled={lookingUp}
-              className="relative inline-flex items-center justify-center bg-[#262421] hover:bg-[#312e2a] text-[#f4f1ea] font-mono-editorial text-[11px] px-3.5 rounded-lg border border-[#f4f1ea]/12 cursor-pointer transition-colors disabled:opacity-75"
+              className="touch-target relative min-h-11 md:min-h-10 inline-flex items-center justify-center bg-[#262421] hover:bg-[#312e2a] text-[#f4f1ea] font-mono-editorial text-[11px] px-3.5 rounded-lg border border-[#f4f1ea]/12 cursor-pointer transition-colors disabled:opacity-75"
             >
               <span className={lookingUp ? 'invisible' : ''}>Lookup</span>
               {lookingUp && (
@@ -864,7 +925,7 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
 
             <div role="radiogroup" aria-label="Spine cloth color">
               <span className={labelStyle}>Spine cloth</span>
-              <div className="flex items-center gap-2 flex-wrap pt-0.5">
+              <div className="flex items-center gap-0.5 md:gap-2 flex-wrap pt-0.5">
                 {CLOTHS.map(({ name: clothName, cloth }) => {
                   const selected = spineColor.toLowerCase() === cloth[0].toLowerCase();
                   return (
@@ -879,14 +940,18 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
                         setSpineColor(cloth[0]);
                         setSpineDark(cloth[1]);
                       }}
-                      className={`w-7 h-7 rounded-full grid place-items-center border-2 cursor-pointer transition-transform ${
-                        selected
-                          ? 'border-[#f4f1ea] scale-110'
-                          : 'border-transparent hover:scale-105 opacity-85 hover:opacity-100'
-                      }`}
-                      style={{ backgroundColor: cloth[0] }}
+                      className="touch-target-sq w-11 h-11 md:w-7 md:h-7 grid place-items-center bg-transparent border-0 p-0 cursor-pointer rounded-full"
                     >
-                      {selected && <Check size={12} weight="bold" className="text-[#f4f1ea]" />}
+                      <span
+                        className={`w-7 h-7 rounded-full grid place-items-center border-2 transition-transform ${
+                          selected
+                            ? 'border-[#f4f1ea] scale-110'
+                            : 'border-transparent hover:scale-105 opacity-85 hover:opacity-100'
+                        }`}
+                        style={{ backgroundColor: cloth[0] }}
+                      >
+                        {selected && <Check size={12} weight="bold" className="text-[#f4f1ea]" />}
+                      </span>
                     </button>
                   );
                 })}
@@ -906,44 +971,29 @@ export const AddBookForm: React.FC<AddBookFormProps> = ({
             className="bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 font-serif-editorial italic text-[13.5px] text-[#f4f1ea] placeholder:text-[#6f6a62] focus:outline-none focus:border-[#e2729b]"
           />
         )}
+    </>
+  );
 
-        {duplicate ? (
-          <div role="alert" className="mt-1 flex flex-col gap-3 border-t border-[#f4f1ea]/10 pt-3 text-center">
-            <div className="text-[13px] text-[#c9c4ba]">
-              <em className="font-serif-editorial text-[15px] text-[#f4f1ea]">{duplicate}</em> is already in your library.
-              Add a second copy?
-            </div>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                autoFocus
-                onClick={() => {
-                  resetForm();
-                  onDone?.();
-                }}
-                className="flex-1 min-h-10 bg-[#262421] hover:bg-[#312e2a] text-[#f4f1ea] text-[13px] font-medium rounded-lg border border-[#f4f1ea]/10 cursor-pointer"
-              >
-                No, keep one
-              </button>
-              <button
-                type="button"
-                onClick={() => save(true)}
-                disabled={saving}
-                className="flex-1 min-h-10 bg-transparent hover:text-[#f4f1ea] text-[#8f887d] text-[13px] rounded-lg border border-[#f4f1ea]/15 cursor-pointer"
-              >
-                {saving ? 'Shelving…' : 'Yes, add it'}
-              </button>
-            </div>
-          </div>
-        ) : (
-          <button
-            type="submit"
-            disabled={saving}
-            className="mt-1 h-10 bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[13px] font-medium rounded-lg border-0 cursor-pointer transition-colors disabled:opacity-60"
-          >
-            {saving ? 'Shelving…' : currentMode === 'upload' ? 'Upload and shelve it' : 'Add to your shelf'}
-          </button>
-        )}
+  if (modalFooter) {
+    return (
+      <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col">
+        <div className="flex-1 min-h-0 overflow-y-auto px-5 sm:px-6 pt-5 pb-5 flex flex-col gap-3.5">
+          {tabsBar}
+          {fieldsBody}
+        </div>
+        <div className="shrink-0 px-5 sm:px-6 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] sm:pb-4 border-t border-[#f4f1ea]/10 bg-[#171614]">
+          {actionFooter}
+        </div>
+      </form>
+    );
+  }
+
+  return (
+    <>
+      {tabsBar}
+      <form onSubmit={handleSubmit} className="flex flex-col gap-3.5">
+        {fieldsBody}
+        {actionFooter}
       </form>
     </>
   );

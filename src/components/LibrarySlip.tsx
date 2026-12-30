@@ -380,7 +380,7 @@ export const LibrarySlip: React.FC<LibrarySlipProps> = ({ rows, open, onOpen, on
           // A line has no height yet when it is added, so look again once it has unrolled.
           onAnimationEnd={showNewest}
           aria-live="polite"
-          className="list-none m-0 p-0 max-h-[96px] md:max-h-[min(34vh,280px)] overflow-y-auto overscroll-contain no-scrollbar"
+          className="list-none m-0 p-0 max-h-[96px] md:max-h-[min(34dvh,280px)] overflow-y-auto overscroll-contain no-scrollbar"
         >
           {rows.map((row) => {
             const { entry, job, book } = row;

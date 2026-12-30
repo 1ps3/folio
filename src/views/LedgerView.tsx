@@ -403,29 +403,29 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
             <em className="font-serif-editorial italic font-normal text-[#e2729b]">ledger.</em>
           </h1>
         </div>
-
-        <div className="flex items-center gap-2 flex-wrap">
-          <FolioSelect
-            variant="compact"
-            align="right"
-            menuMinWidth={150}
-            value={effectiveYear}
-            onChange={setSelectedYear}
-            options={yearOptions}
-            ariaLabel="Choose broadsheet year"
-            triggerClassName="font-mono-editorial"
-          />
-
-          <button
-            type="button"
-            onClick={exportBroadsheetPng}
-            className="inline-flex items-center gap-1.5 h-9 bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12px] font-medium px-3.5 rounded-lg border-0 cursor-pointer transition-colors"
-          >
-            <DownloadSimple size={14} weight="bold" />
-            Save broadsheet PNG
-          </button>
-        </div>
       </header>
+
+      <div className="flex items-center justify-between sm:justify-end gap-2 flex-wrap mb-5">
+        <FolioSelect
+          variant="compact"
+          align="right"
+          menuMinWidth={150}
+          value={effectiveYear}
+          onChange={setSelectedYear}
+          options={yearOptions}
+          ariaLabel="Choose broadsheet year"
+          triggerClassName="font-mono-editorial"
+        />
+
+        <button
+          type="button"
+          onClick={exportBroadsheetPng}
+          className="touch-target inline-flex items-center gap-1.5 h-11 md:h-9 bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12px] font-medium px-3.5 rounded-lg border-0 cursor-pointer transition-colors"
+        >
+          <DownloadSimple size={14} weight="bold" />
+          Save broadsheet PNG
+        </button>
+      </div>
 
       {/* Active Desk Cards (ABOVE the archival paper broadsheet on both desktop and mobile) */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch mb-6">
@@ -458,7 +458,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                     key={b.id}
                     type="button"
                     onClick={() => onOpenBook(b)}
-                    className="w-full bg-transparent hover:bg-[#262421] border-0 rounded-lg px-2.5 py-2 text-left flex items-center gap-3 cursor-pointer transition-colors group"
+                    className="touch-target w-full min-h-11 md:min-h-0 bg-transparent hover:bg-[#262421] border-0 rounded-lg px-2.5 py-2 text-left flex items-center gap-3 cursor-pointer transition-colors group"
                   >
                     <span
                       className="w-2 h-7 rounded-[2px] shrink-0"
@@ -520,7 +520,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                     <button
                       type="button"
                       onClick={() => onOpenBook(b)}
-                      className="flex-1 min-w-0 bg-transparent border-0 p-0 text-left flex items-center gap-3 cursor-pointer group"
+                      className="touch-target flex-1 min-w-0 bg-transparent border-0 p-0 text-left flex items-center gap-3 cursor-pointer group"
                     >
                       <span
                         className="w-2 h-7 rounded-[2px] shrink-0"
@@ -546,7 +546,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                         type="button"
                         disabled={isReturning}
                         onClick={() => handleReturnBook(b)}
-                        className="shrink-0 h-7 px-2.5 rounded-md bg-[#f3efe8] hover:bg-white border-0 text-[#171614] font-mono-editorial text-[10px] font-semibold uppercase tracking-[0.06em] cursor-pointer disabled:opacity-55 disabled:cursor-default transition-colors"
+                        className="touch-target shrink-0 h-11 md:h-7 min-w-11 px-3 md:px-2.5 rounded-md bg-[#f3efe8] hover:bg-white border-0 text-[#171614] font-mono-editorial text-[10px] font-semibold uppercase tracking-[0.06em] cursor-pointer disabled:opacity-55 disabled:cursor-default transition-colors"
                       >
                         {isReturning ? 'Saving…' : 'Returned'}
                       </button>
@@ -659,7 +659,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                     <button
                       type="button"
                       onClick={() => onOpenBook(b)}
-                      className="w-full bg-transparent border-0 p-0 text-left flex items-center justify-between gap-3 cursor-pointer group"
+                      className="touch-target w-full min-h-11 md:min-h-0 bg-transparent border-0 p-0 text-left flex items-center justify-between gap-3 cursor-pointer group"
                     >
                       <div className="flex items-center gap-3 min-w-0">
                         <span

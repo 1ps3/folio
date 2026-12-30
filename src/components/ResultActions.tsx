@@ -50,7 +50,7 @@ export function liveVersion<T extends WantedBook>(versions: T[], { books, queue,
 
 const formatWord = (format: string) => (/pdf/i.test(format) ? 'PDF' : 'EPUB');
 
-const LINK = 'bg-transparent border-0 border-b pb-0.5 font-mono-editorial text-[11px] whitespace-nowrap cursor-pointer transition-colors';
+const LINK = 'touch-target inline-flex items-center justify-center min-h-11 md:min-h-0 bg-transparent border-0 p-0 font-mono-editorial text-[11px] whitespace-nowrap cursor-pointer transition-colors';
 const BUTTON = 'h-11 px-4 sm:px-5 rounded-full text-[13.5px] font-medium whitespace-nowrap cursor-pointer transition-colors';
 
 interface ResultActionsProps {
@@ -124,14 +124,14 @@ export const ResultActions: React.FC<ResultActionsProps> = ({ item, desk, look =
               type="button"
               autoFocus
               onClick={() => setConfirming(false)}
-              className="bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/15 rounded-md px-2.5 py-1.5 font-mono-editorial text-[11px] text-[#f4f1ea] cursor-pointer"
+              className="touch-target min-h-11 md:min-h-0 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/15 rounded-md px-3 md:px-2.5 py-2 md:py-1.5 font-mono-editorial text-[11px] text-[#f4f1ea] cursor-pointer"
             >
               No, keep one
             </button>
             <button
               type="button"
               onClick={acquire}
-              className="bg-transparent border border-[#f4f1ea]/15 hover:border-[#e2729b] rounded-md px-2.5 py-1.5 font-mono-editorial text-[11px] text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer"
+              className="touch-target-sq min-h-11 min-w-11 md:min-h-0 md:min-w-0 bg-transparent border border-[#f4f1ea]/15 hover:border-[#e2729b] rounded-md px-3 md:px-2.5 py-2 md:py-1.5 font-mono-editorial text-[11px] text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer"
             >
               Yes
             </button>
@@ -146,22 +146,24 @@ export const ResultActions: React.FC<ResultActionsProps> = ({ item, desk, look =
             className={
               buttons
                 ? `${BUTTON} border-0 ${done ? 'bg-[#86efac]/15 text-[#86efac] cursor-default' : 'bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea]'}`
-                : `${LINK} ${done ? 'text-[#86efac] border-[#86efac] cursor-default' : 'text-[#f4f1ea] border-[#e2729b] hover:text-[#e2729b]'}`
+                : `${LINK} ${done ? 'text-[#86efac] cursor-default' : 'text-[#f4f1ea] hover:text-[#e2729b]'}`
             }
           >
-            {done
-              ? saved
-                ? 'Saved ✓'
-                : 'Queued ✓'
-              : failed
-                ? 'Try again →'
-                : isFetchable(item)
-                  ? buttons
-                    ? getLabel
-                    : `+ Fetch ${formatWord(item.format)} →`
-                  : buttons
-                    ? 'Add to your shelf'
-                    : '+ Add to Shelf →'}
+            <span className={buttons ? '' : `border-b pb-0.5 ${done ? 'border-[#86efac]' : 'border-[#e2729b]'}`}>
+              {done
+                ? saved
+                  ? 'Saved ✓'
+                  : 'Queued ✓'
+                : failed
+                  ? 'Try again →'
+                  : isFetchable(item)
+                    ? buttons
+                      ? getLabel
+                      : `+ Fetch ${formatWord(item.format)} →`
+                    : buttons
+                      ? 'Add to your shelf'
+                      : '+ Add to Shelf →'}
+            </span>
           </button>
           {!done && duplicate !== 'owned' && (
             <button
@@ -178,10 +180,12 @@ export const ResultActions: React.FC<ResultActionsProps> = ({ item, desk, look =
               className={
                 buttons
                   ? `${BUTTON} bg-transparent border ${listed ? 'border-[#86efac]/50 text-[#86efac]' : 'border-[#f4f1ea]/20 hover:border-[#f4f1ea]/50 text-[#c9c4ba]'}`
-                  : `${LINK} ${listed ? 'text-[#86efac] border-[#86efac]' : 'text-[#8f887d] border-[#f4f1ea]/20 hover:text-[#f4f1ea]'}`
+                  : `${LINK} ${listed ? 'text-[#86efac]' : 'text-[#8f887d] hover:text-[#f4f1ea]'}`
               }
             >
-              {saving ? '…' : listed ? '✓ TBR' : '+ TBR'}
+              <span className={buttons ? '' : `border-b pb-0.5 ${listed ? 'border-[#86efac]' : 'border-[#f4f1ea]/20'}`}>
+                {saving ? '…' : listed ? '✓ TBR' : '+ TBR'}
+              </span>
             </button>
           )}
         </div>

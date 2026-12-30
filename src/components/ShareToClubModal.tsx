@@ -201,7 +201,7 @@ export const ShareToClubModal: React.FC<ShareToClubModalProps> = ({
               if (!submittingRef.current) onClose();
             }}
             aria-label="Close"
-            className="w-8 h-8 rounded-full grid place-items-center bg-[#f4f1ea]/[0.05] hover:bg-[#f4f1ea]/[0.1] border-0 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer transition-colors"
+            className="touch-target-sq w-11 h-11 md:w-8 md:h-8 rounded-full grid place-items-center bg-[#f4f1ea]/[0.05] hover:bg-[#f4f1ea]/[0.1] border-0 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer transition-colors"
           >
             <X size={16} />
           </button>
@@ -262,7 +262,7 @@ export const ShareToClubModal: React.FC<ShareToClubModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setReloadNonce((n) => n + 1)}
-                    className="shrink-0 font-mono-editorial text-[10px] uppercase tracking-[0.08em] text-[#e2729b] bg-transparent border-0 cursor-pointer underline underline-offset-2"
+                    className="touch-target-sq shrink-0 min-w-11 md:min-w-0 min-h-11 md:min-h-0 px-2 md:px-0 font-mono-editorial text-[10px] uppercase tracking-[0.08em] text-[#e2729b] bg-transparent border-0 cursor-pointer underline underline-offset-2"
                   >
                     Retry
                   </button>
@@ -326,14 +326,14 @@ export const ShareToClubModal: React.FC<ShareToClubModalProps> = ({
                 type="button"
                 disabled={submitting}
                 onClick={onClose}
-                className="h-9 px-3.5 rounded-xl bg-transparent hover:bg-[#f4f1ea]/[0.06] border border-[#f4f1ea]/12 text-[12.5px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors disabled:opacity-50"
+                className="touch-target h-11 md:h-9 px-3.5 rounded-xl bg-transparent hover:bg-[#f4f1ea]/[0.06] border border-[#f4f1ea]/12 text-[12.5px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors disabled:opacity-50"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={!canSubmit}
-                className="h-9 px-4 rounded-xl bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[12.5px] font-medium cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+                className="touch-target h-11 md:h-9 px-4 rounded-xl bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[12.5px] font-medium cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 {submitting ? 'Sharing…' : 'Share to Club'}
               </button>

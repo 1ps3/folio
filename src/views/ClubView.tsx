@@ -1396,116 +1396,116 @@ export const ClubView: React.FC<ClubViewProps> = ({
           CLUB HEADER & SUB-TAB NAVIGATION
       ══════════════════════════════════════════════════ */}
       <header className="folio-page-header">
-        <div className="min-w-0 basis-[220px] grow">
-          <div className="folio-eyebrow whitespace-nowrap truncate">{CLUB_TAB_EYEBROW[tab]}</div>
-
-          <div className="flex items-center gap-3 min-w-0">
+        <div className="min-w-0 flex-1">
+          <div className="folio-eyebrow flex items-center gap-2 whitespace-nowrap truncate">
             <span
               aria-hidden="true"
-              className="w-3 h-3 rounded-full shrink-0"
+              className="w-2 h-2 rounded-full shrink-0"
               style={{
                 backgroundColor: club.accent_color || '#e2729b',
-                boxShadow: `0 0 0 3px ${club.accent_color || '#e2729b'}26`
+                boxShadow: `0 0 0 2px ${club.accent_color || '#e2729b'}26`
               }}
             />
-            <h1 className="folio-page-title truncate">{club.name}</h1>
+            <span className="truncate">{CLUB_TAB_EYEBROW[tab]}</span>
           </div>
-        </div>
-
-        {/* Header Action Buttons */}
-        <div className="flex items-center gap-2 flex-wrap">
-          <button
-            type="button"
-            onClick={handleCopyInvite}
-            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/12 font-mono-editorial text-[10.5px] tracking-[0.04em] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors"
-          >
-            {copiedInvite ? <Check size={13} className="text-[#7fa886]" /> : <Copy size={13} />}
-            <span>{copiedInvite ? 'Copied ✓' : 'Copy Invite Link'}</span>
-          </button>
-
-          {club.role === 'host' && (
-            <button
-              type="button"
-              onClick={() => setEditModalOpen(true)}
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/12 font-mono-editorial text-[10.5px] tracking-[0.04em] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors"
-            >
-              <GearSix size={13} className="text-[#e2729b]" />
-              <span>Edit club</span>
-            </button>
-          )}
-
-          {confirmLeave ? (
-            <div className="inline-flex items-center gap-1">
-              <button
-                type="button"
-                disabled={leaving}
-                onClick={handleLeaveClub}
-                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b] font-mono-editorial text-[10.5px] tracking-[0.04em] text-[#f4f1ea] cursor-pointer transition-colors disabled:opacity-50"
-              >
-                <SignOut size={13} />
-                <span>{leaving ? 'Leaving…' : 'Confirm leave'}</span>
-              </button>
-              <button
-                type="button"
-                disabled={leaving}
-                onClick={() => setConfirmLeave(false)}
-                aria-label="Cancel leaving club"
-                className="w-8 h-8 grid place-items-center rounded-lg bg-transparent hover:bg-[#1e1d1b] border border-[#f4f1ea]/12 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer transition-colors"
-              >
-                <X size={13} />
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={handleLeaveClub}
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-transparent hover:bg-[#1e1d1b] border border-[#f4f1ea]/12 font-mono-editorial text-[10.5px] tracking-[0.04em] text-[#8f887d] hover:text-[#e2729b] hover:border-[#e2729b]/40 cursor-pointer transition-colors"
-            >
-              <SignOut size={13} />
-              <span>Leave club</span>
-            </button>
-          )}
+          <h1 className="folio-page-title truncate">{club.name}</h1>
         </div>
       </header>
 
-      {/* Sub-tab Pills Strip */}
-      <div className="flex items-center justify-between gap-3 flex-wrap mb-6">
-        <div
-          role="tablist"
-          aria-label="Book club sections"
-          className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#12110f] border border-[#f4f1ea]/10 overflow-x-auto max-w-full no-scrollbar"
-        >
-          {subTabs.map((item) => {
-            const active = tab === item.id;
-            return (
+      {/* Club Actions + Desktop Sub-tab Pills Strip */}
+      <div className="flex flex-col gap-3 mb-5 md:mb-6">
+        <div className="flex items-center justify-between gap-2.5 flex-wrap">
+          <div
+            role="tablist"
+            aria-label="Book club sections"
+            className="hidden md:inline-flex items-center gap-1 p-1 rounded-xl bg-[#12110f] border border-[#f4f1ea]/10 overflow-x-auto max-w-full no-scrollbar"
+          >
+            {subTabs.map((item) => {
+              const active = tab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => onSelectTab(item.id)}
+                  className={`touch-target inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border-0 text-[12.5px] cursor-pointer whitespace-nowrap transition-colors ${
+                    active
+                      ? 'bg-[#262421] text-[#f4f1ea] font-medium shadow-sm'
+                      : 'bg-transparent text-[#8f887d] hover:text-[#f4f1ea]'
+                  }`}
+                >
+                  <span className={active ? 'text-[#e2729b]' : 'opacity-75'}>{item.icon}</span>
+                  <span>{item.label}</span>
+                  {item.badge !== undefined && (
+                    <span
+                      className={`font-mono-editorial text-[10px] px-1.5 py-0.5 rounded-full leading-none ${
+                        item.id === 'chat' && club.unread_count > 0
+                          ? 'bg-[#a8385f] text-[#f4f1ea]'
+                          : 'bg-[#f4f1ea]/10 text-[#c9c4ba]'
+                      }`}
+                    >
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={handleCopyInvite}
+              className="touch-target inline-flex items-center gap-1.5 h-11 md:h-8 px-3 rounded-lg bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/12 font-mono-editorial text-[10.5px] tracking-[0.04em] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors"
+            >
+              {copiedInvite ? <Check size={13} className="text-[#7fa886]" /> : <Copy size={13} />}
+              <span>{copiedInvite ? 'Copied ✓' : 'Copy Invite Link'}</span>
+            </button>
+
+            {club.role === 'host' && (
               <button
-                key={item.id}
                 type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => onSelectTab(item.id)}
-                className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border-0 text-[12.5px] cursor-pointer whitespace-nowrap transition-colors ${
-                  active
-                    ? 'bg-[#262421] text-[#f4f1ea] font-medium shadow-sm'
-                    : 'bg-transparent text-[#8f887d] hover:text-[#f4f1ea]'
-                }`}
+                onClick={() => setEditModalOpen(true)}
+                className="touch-target inline-flex items-center gap-1.5 h-11 md:h-8 px-3 rounded-lg bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/12 font-mono-editorial text-[10.5px] tracking-[0.04em] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors"
               >
-                <span className={active ? 'text-[#e2729b]' : 'opacity-75'}>{item.icon}</span>
-                <span>{item.label}</span>
-                {item.badge !== undefined && (
-                  <span
-                    className={`font-mono-editorial text-[10px] px-1.5 py-0.5 rounded-full leading-none ${
-                      item.id === 'chat' && club.unread_count > 0
-                        ? 'bg-[#a8385f] text-[#f4f1ea]'
-                        : 'bg-[#f4f1ea]/10 text-[#c9c4ba]'
-                    }`}
-                  >
-                    {item.badge}
-                  </span>
-                )}
+                <GearSix size={13} className="text-[#e2729b]" />
+                <span>Edit club</span>
               </button>
-            );
-          })}
+            )}
+
+            {confirmLeave ? (
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={leaving}
+                  onClick={handleLeaveClub}
+                  className="touch-target inline-flex items-center gap-1.5 h-11 md:h-8 px-3 rounded-lg bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b] font-mono-editorial text-[10.5px] tracking-[0.04em] text-[#f4f1ea] cursor-pointer transition-colors disabled:opacity-50"
+                >
+                  <SignOut size={13} />
+                  <span>{leaving ? 'Leaving…' : 'Confirm leave'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={leaving}
+                  onClick={() => setConfirmLeave(false)}
+                  aria-label="Cancel leaving club"
+                  className="touch-target-sq w-11 h-11 md:w-8 md:h-8 grid place-items-center rounded-lg bg-transparent hover:bg-[#1e1d1b] border border-[#f4f1ea]/12 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer transition-colors"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={handleLeaveClub}
+                className="touch-target inline-flex items-center gap-1.5 h-11 md:h-8 px-3 rounded-lg bg-transparent hover:bg-[#1e1d1b] border border-[#f4f1ea]/12 font-mono-editorial text-[10.5px] tracking-[0.04em] text-[#8f887d] hover:text-[#e2729b] hover:border-[#e2729b]/40 cursor-pointer transition-colors"
+              >
+                <SignOut size={13} />
+                <span>Leave club</span>
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
@@ -1543,7 +1543,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
               type="button"
               onClick={onOpenProfileModal}
               title="Edit your reader profile"
-              className="inline-flex items-center gap-2 h-8 pl-1.5 pr-3 rounded-full bg-[#12110f] hover:bg-[#1e1d1b] border border-[#f4f1ea]/10 text-[12px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors"
+              className="touch-target inline-flex items-center gap-2 h-11 md:h-8 pl-2 md:pl-1.5 pr-3 rounded-full bg-[#12110f] hover:bg-[#1e1d1b] border border-[#f4f1ea]/10 text-[12px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors"
             >
               <span
                 className="w-5 h-5 rounded-full grid place-items-center font-serif-editorial italic text-[11px] font-semibold text-[#171614]"
@@ -1587,7 +1587,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                       playShelfSlide();
                       setTurnedPick((v) => !v);
                     }}
-                    className="bg-transparent border-0 cursor-pointer font-mono-editorial text-[10px] tracking-[0.09em] uppercase text-[#6f6a62] hover:text-[#c9c4ba] py-1 px-2 transition-colors"
+                    className="touch-target min-h-11 md:min-h-0 inline-flex items-center bg-transparent border-0 cursor-pointer font-mono-editorial text-[10px] tracking-[0.09em] uppercase text-[#6f6a62] hover:text-[#c9c4ba] py-1 px-3 md:px-2 transition-colors"
                   >
                     {turnedPick ? 'Show front cover ↻' : 'Inspect spine ↻'}
                   </button>
@@ -1637,7 +1637,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                           href={api.fileUrl(matchedPickBook.id, true)}
                           target="_blank"
                           rel="noreferrer"
-                          className="inline-flex items-center gap-2 h-10 px-5 rounded-xl bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[13px] font-medium no-underline cursor-pointer transition-colors"
+                          className="touch-target inline-flex items-center gap-2 h-11 md:h-10 px-5 rounded-xl bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[13px] font-medium no-underline cursor-pointer transition-colors"
                         >
                           <BookOpen size={15} weight="bold" />
                           <span>Open PDF</span>
@@ -1646,14 +1646,14 @@ export const ClubView: React.FC<ClubViewProps> = ({
                         <button
                           type="button"
                           onClick={() => onOpenReader(matchedPickBook)}
-                          className="inline-flex items-center gap-2 h-10 px-5 rounded-xl bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[13px] font-medium cursor-pointer transition-colors"
+                          className="touch-target inline-flex items-center gap-2 h-11 md:h-10 px-5 rounded-xl bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[13px] font-medium cursor-pointer transition-colors"
                         >
                           <BookOpen size={15} weight="bold" />
                           <span>Read</span>
                         </button>
                       )
                     ) : matchedPickBook ? (
-                      <span className="inline-flex items-center gap-1.5 h-10 px-4 rounded-xl bg-[#7fa886]/15 border border-[#7fa886]/35 font-mono-editorial text-[11px] tracking-[0.06em] uppercase text-[#a6cca9]">
+                      <span className="inline-flex items-center gap-1.5 h-11 md:h-10 px-4 rounded-xl bg-[#7fa886]/15 border border-[#7fa886]/35 font-mono-editorial text-[11px] tracking-[0.06em] uppercase text-[#a6cca9]">
                         <Check size={14} weight="bold" />
                         <span>On your shelf</span>
                       </span>
@@ -1662,7 +1662,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                         type="button"
                         disabled={shelvingPick}
                         onClick={handleShelveCurrentPick}
-                        className="inline-flex items-center gap-2 h-10 px-5 rounded-xl bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[13px] font-medium cursor-pointer transition-colors disabled:opacity-50"
+                        className="touch-target inline-flex items-center gap-2 h-11 md:h-10 px-5 rounded-xl bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[13px] font-medium cursor-pointer transition-colors disabled:opacity-50"
                       >
                         <Plus size={15} weight="bold" />
                         <span>{shelvingPick ? 'Shelving…' : 'Shelve copy'}</span>
@@ -1672,7 +1672,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                     <button
                       type="button"
                       onClick={() => onSelectTab('chat')}
-                      className="inline-flex items-center gap-1.5 h-10 px-4 rounded-xl bg-[#12110f] hover:bg-[#262421] border border-[#f4f1ea]/12 text-[12.5px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors"
+                      className="touch-target inline-flex items-center gap-1.5 h-11 md:h-10 px-4 rounded-xl bg-[#12110f] hover:bg-[#262421] border border-[#f4f1ea]/12 text-[12.5px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors"
                     >
                       <ChatCircleText size={14} />
                       <span>Join discussion</span>
@@ -1682,9 +1682,9 @@ export const ClubView: React.FC<ClubViewProps> = ({
                       <button
                         type="button"
                         onClick={() => setEditModalOpen(true)}
-                        className="bg-transparent border-0 border-b border-[#f4f1ea]/20 hover:border-[#f4f1ea] pb-0.5 text-[12px] text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer transition-colors"
+                        className="touch-target min-h-11 md:min-h-0 inline-flex items-center bg-transparent border-0 text-[12px] text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer transition-colors"
                       >
-                        Change pick
+                        <span className="border-b border-[#f4f1ea]/20 hover:border-[#f4f1ea] pb-0.5">Change pick</span>
                       </button>
                     )}
                   </div>
@@ -1710,7 +1710,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setEditModalOpen(true)}
-                      className="h-9 px-4 rounded-xl bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[12.5px] font-medium cursor-pointer transition-colors"
+                      className="touch-target h-11 md:h-9 px-4 rounded-xl bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[12.5px] font-medium cursor-pointer transition-colors"
                     >
                       Set a pick
                     </button>
@@ -1718,7 +1718,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                   <button
                     type="button"
                     onClick={() => onSelectTab('polls')}
-                    className="h-9 px-4 rounded-xl bg-[#12110f] hover:bg-[#262421] border border-[#f4f1ea]/14 text-[#f4f1ea] text-[12.5px] cursor-pointer transition-colors"
+                    className="touch-target h-11 md:h-9 px-4 rounded-xl bg-[#12110f] hover:bg-[#262421] border border-[#f4f1ea]/14 text-[#f4f1ea] text-[12.5px] cursor-pointer transition-colors"
                   >
                     Start a poll →
                   </button>
@@ -1765,7 +1765,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                     disabled={progressSaving || draftProgress <= 0}
                     onClick={() => handleStepProgress(-5)}
                     aria-label="Decrease reading progress by 5 percent"
-                    className="h-8 px-2.5 rounded-lg bg-[#12110f] hover:bg-[#262421] border border-[#f4f1ea]/12 font-mono-editorial text-[11px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer disabled:opacity-35 transition-colors"
+                    className="touch-target-sq h-11 min-w-11 md:h-8 md:min-w-0 px-2.5 rounded-lg bg-[#12110f] hover:bg-[#262421] border border-[#f4f1ea]/12 font-mono-editorial text-[11px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer disabled:opacity-35 transition-colors"
                   >
                     −5%
                   </button>
@@ -1803,7 +1803,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                     disabled={progressSaving || draftProgress >= 100}
                     onClick={() => handleStepProgress(5)}
                     aria-label="Increase reading progress by 5 percent"
-                    className="h-8 px-2.5 rounded-lg bg-[#12110f] hover:bg-[#262421] border border-[#f4f1ea]/12 font-mono-editorial text-[11px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer disabled:opacity-35 transition-colors"
+                    className="touch-target-sq h-11 min-w-11 md:h-8 md:min-w-0 px-2.5 rounded-lg bg-[#12110f] hover:bg-[#262421] border border-[#f4f1ea]/12 font-mono-editorial text-[11px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer disabled:opacity-35 transition-colors"
                   >
                     +5%
                   </button>
@@ -1815,7 +1815,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                       type="button"
                       disabled={progressSaving}
                       onClick={handleCommitSlider}
-                      className="h-7 px-3 rounded-lg bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] font-mono-editorial text-[10.5px] cursor-pointer transition-colors disabled:opacity-50"
+                      className="touch-target h-11 md:h-7 px-3.5 md:px-3 rounded-lg bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] font-mono-editorial text-[10.5px] cursor-pointer transition-colors disabled:opacity-50"
                     >
                       Save {draftProgress}%
                     </button>
@@ -1862,17 +1862,21 @@ export const ClubView: React.FC<ClubViewProps> = ({
                     aria-label="Share progress with club"
                     disabled={progressSaving}
                     onClick={() => void commitProgress({ share_progress: !club.share_progress })}
-                    className={`relative shrink-0 w-11 h-6 rounded-full border transition-colors cursor-pointer disabled:opacity-50 ${
-                      club.share_progress
-                        ? 'bg-[#a8385f] border-[#e2729b]/60'
-                        : 'bg-[#12110f] border-[#f4f1ea]/20'
-                    }`}
+                    className="touch-target-sq relative shrink-0 min-w-11 min-h-11 md:min-h-6 inline-flex items-center justify-center bg-transparent border-0 p-0 cursor-pointer disabled:opacity-50"
                   >
                     <span
-                      className={`block w-4 h-4 rounded-full bg-[#f4f1ea] transition-transform ${
-                        club.share_progress ? 'translate-x-5' : 'translate-x-0.5'
+                      className={`relative block w-11 h-6 rounded-full border transition-colors ${
+                        club.share_progress
+                          ? 'bg-[#a8385f] border-[#e2729b]/60'
+                          : 'bg-[#12110f] border-[#f4f1ea]/20'
                       }`}
-                    />
+                    >
+                      <span
+                        className={`block w-4 h-4 mt-[3px] rounded-full bg-[#f4f1ea] transition-transform ${
+                          club.share_progress ? 'translate-x-5' : 'translate-x-0.5'
+                        }`}
+                      />
+                    </span>
                   </button>
                 </div>
               </div>
@@ -1886,7 +1890,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                   <button
                     type="button"
                     onClick={onOpenProfileModal}
-                    className="inline-flex items-center gap-1 bg-transparent border-0 p-0 font-mono-editorial text-[10px] uppercase tracking-[0.08em] text-[#8f887d] hover:text-[#e2729b] cursor-pointer transition-colors"
+                    className="touch-target min-h-11 md:min-h-0 inline-flex items-center gap-1 bg-transparent border-0 px-1 md:p-0 font-mono-editorial text-[10px] uppercase tracking-[0.08em] text-[#8f887d] hover:text-[#e2729b] cursor-pointer transition-colors"
                   >
                     <User size={11} />
                     <span>Edit profile</span>
@@ -2037,7 +2041,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
               <button
                 type="button"
                 onClick={() => onSelectTab('chat')}
-                className="inline-flex items-center gap-1.5 self-start bg-transparent border-0 p-0 font-mono-editorial text-[11px] tracking-[0.06em] uppercase text-[#e2729b] hover:text-[#f4f1ea] cursor-pointer transition-colors"
+                className="touch-target min-h-11 md:min-h-0 inline-flex items-center gap-1.5 self-start bg-transparent border-0 p-0 font-mono-editorial text-[11px] tracking-[0.06em] uppercase text-[#e2729b] hover:text-[#f4f1ea] cursor-pointer transition-colors"
               >
                 <span>Open chat</span>
                 <ArrowRight size={12} />
@@ -2114,7 +2118,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
               <button
                 type="button"
                 onClick={() => onSelectTab('polls')}
-                className="inline-flex items-center gap-1.5 self-start bg-transparent border-0 p-0 font-mono-editorial text-[11px] tracking-[0.06em] uppercase text-[#e2729b] hover:text-[#f4f1ea] cursor-pointer transition-colors"
+                className="touch-target min-h-11 md:min-h-0 inline-flex items-center gap-1.5 self-start bg-transparent border-0 p-0 font-mono-editorial text-[11px] tracking-[0.06em] uppercase text-[#e2729b] hover:text-[#f4f1ea] cursor-pointer transition-colors"
               >
                 <span>Open polls</span>
                 <ArrowRight size={12} />
@@ -2170,7 +2174,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
               <button
                 type="button"
                 onClick={() => onSelectTab('shelf')}
-                className="inline-flex items-center gap-1.5 self-start bg-transparent border-0 p-0 font-mono-editorial text-[11px] tracking-[0.06em] uppercase text-[#e2729b] hover:text-[#f4f1ea] cursor-pointer transition-colors"
+                className="touch-target min-h-11 md:min-h-0 inline-flex items-center gap-1.5 self-start bg-transparent border-0 p-0 font-mono-editorial text-[11px] tracking-[0.06em] uppercase text-[#e2729b] hover:text-[#f4f1ea] cursor-pointer transition-colors"
               >
                 <span>Open club shelf</span>
                 <ArrowRight size={12} />
@@ -2204,7 +2208,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
               <button
                 type="button"
                 onClick={() => setNewThreadOpen((v) => !v)}
-                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/12 font-mono-editorial text-[10px] text-[#f4f1ea] cursor-pointer transition-colors"
+                className="touch-target inline-flex items-center gap-1 h-11 md:h-7 px-3 md:px-2.5 rounded-lg bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/12 font-mono-editorial text-[10px] text-[#f4f1ea] cursor-pointer transition-colors"
               >
                 {newThreadOpen ? <X size={11} /> : <Plus size={11} className="text-[#e2729b]" />}
                 <span>{newThreadOpen ? 'Close' : 'New thread'}</span>
@@ -2252,7 +2256,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                 <button
                   type="submit"
                   disabled={!newThreadTitle.trim() || creatingThread}
-                  className="h-8 px-3 rounded-lg bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[12px] font-medium cursor-pointer transition-colors disabled:opacity-45"
+                  className="touch-target h-11 md:h-8 px-3 rounded-lg bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[12px] font-medium cursor-pointer transition-colors disabled:opacity-45"
                 >
                   {creatingThread ? 'Creating…' : 'Create thread'}
                 </button>
@@ -2326,7 +2330,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
           <div
             className={`${
               mobileChatPane === 'threads' ? 'hidden lg:flex' : 'flex'
-            } flex-col rounded-2xl bg-[#1e1d1b]/55 border border-[#f4f1ea]/10 min-h-[460px] overflow-hidden`}
+            } flex-col rounded-2xl bg-[#1e1d1b]/55 border border-[#f4f1ea]/10 lg:min-h-[460px] overflow-hidden`}
           >
             {activeThread ? (
               <>
@@ -2337,7 +2341,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                       type="button"
                       onClick={() => setMobileChatPane('threads')}
                       aria-label="Back to threads"
-                      className="lg:hidden inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-[#1e1d1b] border border-[#f4f1ea]/12 font-mono-editorial text-[10.5px] text-[#c9c4ba] cursor-pointer"
+                      className="touch-target lg:hidden inline-flex items-center gap-1 h-11 md:h-8 px-3 md:px-2.5 rounded-lg bg-[#1e1d1b] border border-[#f4f1ea]/12 font-mono-editorial text-[10.5px] text-[#c9c4ba] cursor-pointer shrink-0"
                     >
                       <ArrowLeft size={12} />
                       <span>Threads</span>
@@ -2360,7 +2364,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                     <button
                       type="button"
                       onClick={() => handleTogglePeek(activeThread.id)}
-                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[#a8385f]/18 hover:bg-[#a8385f]/30 border border-[#e2729b]/40 font-mono-editorial text-[10px] text-[#f4f1ea] cursor-pointer shrink-0 transition-colors"
+                      className="touch-target inline-flex items-center gap-1.5 h-11 md:h-8 px-3 rounded-lg bg-[#a8385f]/18 hover:bg-[#a8385f]/30 border border-[#e2729b]/40 font-mono-editorial text-[10px] text-[#f4f1ea] cursor-pointer shrink-0 transition-colors"
                     >
                       <EyeSlash size={12} />
                       <span>Re-hide spoilers</span>
@@ -2387,7 +2391,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                         <button
                           type="button"
                           onClick={() => handleTogglePeek(activeThread.id)}
-                          className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[12.5px] font-medium cursor-pointer transition-colors"
+                          className="touch-target inline-flex items-center gap-1.5 h-11 md:h-9 px-4 rounded-xl bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[12.5px] font-medium cursor-pointer transition-colors"
                         >
                           <Eye size={14} />
                           <span>Peek anyway</span>
@@ -2395,7 +2399,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                         <button
                           type="button"
                           onClick={() => onSelectTab('club')}
-                          className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/14 text-[#c9c4ba] hover:text-[#f4f1ea] text-[12.5px] cursor-pointer transition-colors"
+                          className="touch-target inline-flex items-center gap-1.5 h-11 md:h-9 px-4 rounded-xl bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/14 text-[#c9c4ba] hover:text-[#f4f1ea] text-[12.5px] cursor-pointer transition-colors"
                         >
                           <span>Update progress</span>
                           <ArrowRight size={13} />
@@ -2406,7 +2410,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                 ) : (
                   <>
                     {/* Message Feed */}
-                    <div className="flex-1 p-4 sm:p-5 flex flex-col gap-4 max-h-[520px] min-h-[300px] overflow-y-auto">
+                    <div className="flex-1 p-4 sm:p-5 flex flex-col gap-4 max-h-[clamp(100px,30dvh,280px)] min-h-[110px] lg:max-h-[520px] lg:min-h-[300px] overflow-y-auto overscroll-contain">
                       {messagesLoading && messages.length === 0 ? (
                         <div className="py-12 text-center font-mono-editorial text-[11px] uppercase tracking-[0.1em] text-[#6f6a62]">
                           Loading notes…
@@ -2422,7 +2426,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                                 peek: activeThreadPeeking
                               })
                             }
-                            className="h-8 px-3 rounded-lg bg-[#262421] border border-[#f4f1ea]/14 text-[12px] text-[#f4f1ea] cursor-pointer"
+                            className="touch-target h-11 md:h-8 px-3 rounded-lg bg-[#262421] border border-[#f4f1ea]/14 text-[12px] text-[#f4f1ea] cursor-pointer"
                           >
                             Retry
                           </button>
@@ -2484,7 +2488,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                           type="button"
                           onClick={() => setQuoteOpen((v) => !v)}
                           aria-expanded={quoteOpen}
-                          className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border font-mono-editorial text-[10px] uppercase tracking-[0.06em] cursor-pointer transition-colors ${
+                          className={`touch-target inline-flex items-center gap-1.5 h-11 md:h-7 px-3 md:px-2.5 rounded-lg border font-mono-editorial text-[10px] uppercase tracking-[0.06em] cursor-pointer transition-colors ${
                             quoteOpen
                               ? 'bg-[#a8385f]/20 border-[#e2729b]/45 text-[#f4f1ea]'
                               : 'bg-transparent border-[#f4f1ea]/12 text-[#8f887d] hover:text-[#f4f1ea]'
@@ -2551,7 +2555,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                             (!msgBody.trim() && !(quoteOpen && quoteText.trim()))
                           }
                           aria-label="Send message"
-                          className="inline-flex items-center gap-1.5 h-10 px-4 rounded-xl bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[12.5px] font-medium cursor-pointer shrink-0 transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+                          className="touch-target inline-flex items-center gap-1.5 h-11 md:h-10 px-4 rounded-xl bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[12.5px] font-medium cursor-pointer shrink-0 transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
                         >
                           <PaperPlaneTilt size={14} weight="fill" />
                           <span>{sendingMessage ? 'Sending…' : 'Send'}</span>
@@ -2601,7 +2605,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
             <button
               type="submit"
               disabled={!newPollTitle.trim() || creatingPoll}
-              className="sm:self-end inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-xl bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[12.5px] font-medium cursor-pointer whitespace-nowrap transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+              className="touch-target sm:self-end inline-flex items-center justify-center gap-1.5 h-11 md:h-10 px-4 rounded-xl bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[12.5px] font-medium cursor-pointer whitespace-nowrap transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
             >
               <Plus size={14} weight="bold" />
               <span>{creatingPoll ? 'Creating…' : 'Create poll'}</span>
@@ -2676,7 +2680,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setNominatePollId(poll.id)}
-                                className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-[#12110f] hover:bg-[#262421] border border-[#e2729b]/40 text-[#f4f1ea] text-[12.5px] font-medium cursor-pointer shrink-0 transition-colors"
+                                className="touch-target inline-flex items-center gap-1.5 h-11 md:h-9 px-3.5 rounded-xl bg-[#12110f] hover:bg-[#262421] border border-[#e2729b]/40 text-[#f4f1ea] text-[12.5px] font-medium cursor-pointer shrink-0 transition-colors"
                               >
                                 <Plus size={13} weight="bold" className="text-[#e2729b]" />
                                 <span>Nominate a book</span>
@@ -2779,7 +2783,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                                                       ? 'Click to switch your vote'
                                                       : 'Vote for this book'
                                                 }
-                                                className={`inline-flex items-center justify-center gap-1.5 h-8 w-[100px] px-2.5 rounded-lg border text-[11.5px] leading-none font-medium whitespace-nowrap select-none transition-colors ${
+                                                className={`touch-target inline-flex items-center justify-center gap-1.5 h-11 md:h-8 w-[104px] md:w-[100px] px-2.5 rounded-lg border text-[11.5px] leading-none font-medium whitespace-nowrap select-none transition-colors ${
                                                   promoting
                                                     ? 'opacity-50 cursor-not-allowed'
                                                     : voting
@@ -2815,7 +2819,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                                                 disabled={promoting}
                                                 onClick={() => void handlePromotePoll(poll, opt.id)}
                                                 title={`Set “${opt.title}” as Club Pick`}
-                                                className={`h-8 px-2.5 rounded-lg border font-mono-editorial text-[10px] cursor-pointer transition-colors disabled:opacity-50 ${
+                                                className={`touch-target-sq h-11 md:h-8 min-w-11 md:min-w-0 px-3 md:px-2.5 rounded-lg border font-mono-editorial text-[10px] cursor-pointer transition-colors disabled:opacity-50 ${
                                                   confirmPromoteKey === optPromoteKey
                                                     ? 'bg-[#a8385f] border-[#e2729b] text-[#f4f1ea]'
                                                     : 'bg-transparent hover:bg-[#1e1d1b] border-[#f4f1ea]/12 text-[#8f887d] hover:text-[#e4cfa5]'
@@ -2869,7 +2873,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                                   type="button"
                                   disabled={promoting}
                                   onClick={() => void handlePromotePoll(poll)}
-                                  className={`inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg border text-[12px] font-medium cursor-pointer transition-colors disabled:opacity-50 ${
+                                  className={`touch-target inline-flex items-center gap-1.5 h-11 md:h-8 px-3.5 rounded-lg border text-[12px] font-medium cursor-pointer transition-colors disabled:opacity-50 ${
                                     confirmingDefaultPromote
                                       ? 'bg-[#a8385f] hover:bg-[#be406c] border-[#e2729b] text-[#f4f1ea]'
                                       : 'bg-[#262421] hover:bg-[#312e2a] border-[#d4a854]/45 text-[#e4cfa5]'
@@ -2890,7 +2894,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                                     disabled={promoting}
                                     onClick={() => setConfirmPromoteKey(null)}
                                     aria-label="Cancel promote winner"
-                                    className="w-8 h-8 grid place-items-center rounded-lg bg-transparent hover:bg-[#12110f] border border-[#f4f1ea]/12 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer"
+                                    className="touch-target-sq w-11 h-11 md:w-8 md:h-8 grid place-items-center rounded-lg bg-transparent hover:bg-[#12110f] border border-[#f4f1ea]/12 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer"
                                   >
                                     <X size={13} />
                                   </button>
@@ -3026,7 +3030,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
               <button
                 type="submit"
                 disabled={!copyTitle.trim() || creatingCopy}
-                className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[12.5px] font-medium cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+                className="touch-target inline-flex items-center gap-1.5 h-11 md:h-9 px-4 rounded-xl bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[12.5px] font-medium cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 <Plus size={14} weight="bold" />
                 <span>{creatingCopy ? 'Sharing…' : 'Share physical copy'}</span>
@@ -3123,12 +3127,12 @@ export const ClubView: React.FC<ClubViewProps> = ({
                               onChange={(e) => setLendingBorrower(e.target.value)}
                               placeholder="Borrower name…"
                               aria-label="Borrower name"
-                              className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-[#fffdf9] border border-[#171614]/25 text-[12px] text-[#171614] placeholder:text-[#7c7469] focus:outline-none focus:border-[#a8385f]"
+                              className="touch-target flex-1 min-w-0 min-h-11 md:min-h-0 md:h-8 px-2.5 py-2 md:py-0 rounded-lg bg-[#fffdf9] border border-[#171614]/25 text-[12px] text-[#171614] placeholder:text-[#7c7469] focus:outline-none focus:border-[#a8385f]"
                             />
                             <button
                               type="submit"
                               disabled={busy || !lendingBorrower.trim()}
-                              className="h-8 px-2.5 rounded-lg bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] border-0 font-mono-editorial text-[10.5px] cursor-pointer disabled:opacity-45"
+                              className="touch-target h-11 md:h-8 px-3 md:px-2.5 rounded-lg bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] border-0 font-mono-editorial text-[10.5px] cursor-pointer disabled:opacity-45"
                             >
                               {busy ? '…' : 'Mark lent'}
                             </button>
@@ -3140,7 +3144,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                                 setLendingBorrower('');
                               }}
                               aria-label="Cancel lending"
-                              className="w-7 h-8 grid place-items-center rounded-lg bg-transparent hover:bg-[#171614]/10 border-0 text-[#5e584f] cursor-pointer"
+                              className="touch-target-sq w-11 h-11 md:w-7 md:h-8 grid place-items-center rounded-lg bg-transparent hover:bg-[#171614]/10 border-0 text-[#5e584f] cursor-pointer shrink-0"
                             >
                               <X size={13} />
                             </button>
@@ -3157,7 +3161,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                                       setLendingCopyId(copy.id);
                                       setLendingBorrower('');
                                     }}
-                                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-[#171614] hover:bg-[#2a2824] text-[#f3efe8] border-0 text-[11.5px] font-medium cursor-pointer transition-colors disabled:opacity-45"
+                                    className="touch-target inline-flex items-center gap-1.5 h-11 md:h-8 px-3.5 md:px-3 rounded-full bg-[#171614] hover:bg-[#2a2824] text-[#f3efe8] border-0 text-[11.5px] font-medium cursor-pointer transition-colors disabled:opacity-45"
                                   >
                                     <HandArrowDown size={13} />
                                     <span>Lend copy</span>
@@ -3167,7 +3171,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                                     type="button"
                                     disabled={busy}
                                     onClick={() => handleBorrowCopy(copy)}
-                                    className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] border-0 text-[11.5px] font-medium cursor-pointer transition-colors disabled:opacity-45"
+                                    className="touch-target inline-flex items-center gap-1.5 h-11 md:h-8 px-3.5 rounded-full bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] border-0 text-[11.5px] font-medium cursor-pointer transition-colors disabled:opacity-45"
                                   >
                                     <HandArrowDown size={13} />
                                     <span>{busy ? 'Borrowing…' : 'Borrow copy'}</span>
@@ -3179,7 +3183,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                                   type="button"
                                   disabled={busy}
                                   onClick={() => handleReturnCopy(copy)}
-                                  className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-[#171614] hover:bg-[#2a2824] text-[#f3efe8] border-0 text-[11.5px] font-medium cursor-pointer transition-colors disabled:opacity-45"
+                                  className="touch-target inline-flex items-center gap-1.5 h-11 md:h-8 px-3.5 rounded-full bg-[#171614] hover:bg-[#2a2824] text-[#f3efe8] border-0 text-[11.5px] font-medium cursor-pointer transition-colors disabled:opacity-45"
                                 >
                                   <Check size={13} weight="bold" />
                                   <span>{busy ? 'Updating…' : 'Mark returned'}</span>
@@ -3193,7 +3197,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                                   type="button"
                                   disabled={busy}
                                   onClick={() => handleRemoveCopy(copy)}
-                                  className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-full border font-mono-editorial text-[10px] uppercase tracking-[0.04em] cursor-pointer transition-colors disabled:opacity-45 ${
+                                  className={`touch-target inline-flex items-center gap-1 h-11 md:h-8 px-3 md:px-2.5 rounded-full border font-mono-editorial text-[10px] uppercase tracking-[0.04em] cursor-pointer transition-colors disabled:opacity-45 ${
                                     confirmingRemove
                                       ? 'bg-[#a8385f] border-[#a8385f] text-[#f4f1ea]'
                                       : 'bg-transparent border-[#171614]/20 hover:border-[#a8385f] text-[#5e584f] hover:text-[#a8385f]'
@@ -3208,7 +3212,7 @@ export const ClubView: React.FC<ClubViewProps> = ({
                                     disabled={busy}
                                     onClick={() => setConfirmRemoveCopyId(null)}
                                     aria-label="Cancel remove copy"
-                                    className="w-7 h-7 grid place-items-center rounded-full bg-transparent hover:bg-[#171614]/10 border-0 text-[#5e584f] cursor-pointer"
+                                    className="touch-target-sq w-11 h-11 md:w-7 md:h-7 grid place-items-center rounded-full bg-transparent hover:bg-[#171614]/10 border-0 text-[#5e584f] cursor-pointer"
                                   >
                                     <X size={12} />
                                   </button>

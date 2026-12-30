@@ -176,20 +176,24 @@ export const FolioSelect: React.FC<FolioSelectProps> = ({
       return;
     }
 
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
+    const vv = window.visualViewport;
+    const vpLeft = vv?.offsetLeft ?? 0;
+    const vpTop = vv?.offsetTop ?? 0;
+    const vw = vv?.width ?? window.innerWidth;
+    const vh = vv?.height ?? window.innerHeight;
+    const layoutH = window.innerHeight;
     const edgePad = 8;
     const gap = 6;
 
     const estimatedHeight = Math.max(
       48,
-      options.reduce((sum, opt) => sum + (opt.subtitle ? 50 : 36), 14)
+      options.reduce((sum, opt) => sum + (opt.subtitle ? 50 : 44), 14)
     );
     const rawHeight = menuRef.current ? menuRef.current.scrollHeight + 2 : estimatedHeight;
     const desiredHeight = Math.min(320, Math.max(48, rawHeight));
 
-    const spaceBelow = Math.max(0, vh - rect.bottom - gap - edgePad);
-    const spaceAbove = Math.max(0, rect.top - gap - edgePad);
+    const spaceBelow = Math.max(0, vpTop + vh - rect.bottom - gap - edgePad);
+    const spaceAbove = Math.max(0, rect.top - vpTop - gap - edgePad);
     const flipAbove = spaceBelow < Math.min(desiredHeight, 220) && spaceAbove > spaceBelow;
 
     const hardMaxW = Math.max(120, vw - edgePad * 2);
@@ -199,15 +203,17 @@ export const FolioSelect: React.FC<FolioSelectProps> = ({
     const width = Math.max(Math.min(rect.width, maxW), Math.min(minW, maxW));
 
     const rawLeft = align === 'right' ? rect.right - width : rect.left;
-    const left = Math.max(edgePad, Math.min(rawLeft, vw - width - edgePad));
+    const left = Math.max(vpLeft + edgePad, Math.min(rawLeft, vpLeft + vw - width - edgePad));
 
     if (flipAbove) {
-      const bottom = Math.max(edgePad, Math.min(vh - rect.top + gap, vh - edgePad - 44));
-      const maxHeight = Math.min(320, Math.max(44, Math.floor(vh - bottom - edgePad)));
+      const minBottom = Math.max(edgePad, layoutH - (vpTop + vh) + edgePad);
+      const maxBottom = Math.max(minBottom, layoutH - (vpTop + edgePad) - 44);
+      const bottom = Math.max(minBottom, Math.min(layoutH - rect.top + gap, maxBottom));
+      const maxHeight = Math.min(320, Math.max(44, Math.floor(layoutH - bottom - (vpTop + edgePad))));
       setMenuPos({ placement: 'top', bottom, left, width, maxHeight });
     } else {
-      const top = Math.max(edgePad, Math.min(rect.bottom + gap, vh - edgePad - 44));
-      const maxHeight = Math.min(320, Math.max(44, Math.floor(vh - top - edgePad)));
+      const top = Math.max(vpTop + edgePad, Math.min(rect.bottom + gap, vpTop + vh - edgePad - 44));
+      const maxHeight = Math.min(320, Math.max(44, Math.floor(vpTop + vh - top - edgePad)));
       setMenuPos({ placement: 'bottom', top, left, width, maxHeight });
     }
   }, [align, menuMaxWidth, menuMinWidth, options, variant]);
@@ -287,12 +293,16 @@ export const FolioSelect: React.FC<FolioSelectProps> = ({
 
     window.addEventListener('resize', updatePosition);
     window.addEventListener('scroll', onCaptureScroll, true);
+    window.visualViewport?.addEventListener('resize', updatePosition);
+    window.visualViewport?.addEventListener('scroll', updatePosition);
     document.addEventListener('pointerdown', onOutsidePointer);
     document.addEventListener('mousedown', onOutsidePointer);
 
     return () => {
       window.removeEventListener('resize', updatePosition);
       window.removeEventListener('scroll', onCaptureScroll, true);
+      window.visualViewport?.removeEventListener('resize', updatePosition);
+      window.visualViewport?.removeEventListener('scroll', updatePosition);
       document.removeEventListener('pointerdown', onOutsidePointer);
       document.removeEventListener('mousedown', onOutsidePointer);
     };
@@ -477,7 +487,7 @@ export const FolioSelect: React.FC<FolioSelectProps> = ({
                   }
                 }}
                 onClick={() => selectOption(opt)}
-                className={`rounded-lg mx-1.5 px-2.5 py-2 flex items-center gap-2.5 text-left text-[12.5px] transition-colors select-none ${rowClasses}`}
+                className={`folio-select-option rounded-lg mx-1.5 px-2.5 py-2 flex items-center gap-2.5 text-left text-[12.5px] transition-colors select-none ${rowClasses}`}
               >
                 {opt.dot && (
                   <span
@@ -533,7 +543,7 @@ export const FolioSelect: React.FC<FolioSelectProps> = ({
           else openMenu();
         }}
         onKeyDown={handleKeyDown}
-        className={`inline-flex items-center justify-between gap-2 text-left cursor-pointer min-w-0 focus:outline-none focus-visible:border-[#e2729b]/70 focus-visible:ring-1 focus-visible:ring-[#e2729b]/35 disabled:opacity-50 disabled:cursor-not-allowed ${variantClasses} ${triggerClassName}`}
+        className={`folio-select-trigger inline-flex items-center justify-between gap-2 text-left cursor-pointer min-w-0 focus:outline-none focus-visible:border-[#e2729b]/70 focus-visible:ring-1 focus-visible:ring-[#e2729b]/35 disabled:opacity-50 disabled:cursor-not-allowed ${variantClasses} ${triggerClassName}`}
       >
         <span className="min-w-0 flex items-center gap-2 flex-1">
           {leadingIcon && (

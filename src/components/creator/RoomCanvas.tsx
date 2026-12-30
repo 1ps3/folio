@@ -55,6 +55,9 @@ interface CanvasProps {
   snap: boolean;
   auto: boolean;
   panel: boolean;
+  panelKind?: string | null;
+  panelInset?: number;
+  focusShelf?: RoomShelf;
   tool: Tool;
   pin: Pin | null;
   choose: (s: Selection | null, moved?: RoomShelf) => void;
@@ -106,6 +109,61 @@ function target(el: EventTarget) {
   const node = (el as Element).closest<HTMLElement>('[data-kind]');
   return node?.dataset.id ? { kind: node.dataset.kind as Selection['kind'], id: node.dataset.id } : null;
 }
+interface PlacedSlot<T> {
+  slot: T;
+  left: number;
+  top: number;
+}
+function deoverlapSlots<T extends { side: string }>(
+  items: Array<{ slot: T; x: number; y: number }>,
+  compact: boolean
+): PlacedSlot<T>[] {
+  if (items.length <= 1) {
+    return items.map(({ slot, x, y }) => ({ slot, left: x, top: y }));
+  }
+  const gap = compact ? 8 : 6;
+  const nodes = items.map(({ slot, x, y }) => {
+    const labelLen = slot.side.length + 2;
+    return {
+      slot,
+      x,
+      y,
+      w: Math.max(54, labelLen * 8 + 26),
+      h: 46
+    };
+  });
+  for (let iter = 0; iter < 48; iter++) {
+    let moved = false;
+    for (let i = 0; i < nodes.length; i++) {
+      for (let j = i + 1; j < nodes.length; j++) {
+        const a = nodes[i];
+        const b = nodes[j];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const minDx = (a.w + b.w) / 2 + gap;
+        const minDy = (a.h + b.h) / 2 + gap;
+        const ox = minDx - Math.abs(dx);
+        const oy = minDy - Math.abs(dy);
+        if (ox > 0 && oy > 0) {
+          moved = true;
+          if (ox < oy) {
+            const dir = dx === 0 ? (i % 2 === 0 ? 1 : -1) : Math.sign(dx);
+            const shift = ox / 2 + 0.5;
+            a.x -= dir * shift;
+            b.x += dir * shift;
+          } else {
+            const dir = dy === 0 ? (i % 2 === 0 ? 1 : -1) : Math.sign(dy);
+            const shift = oy / 2 + 0.5;
+            a.y -= dir * shift;
+            b.y += dir * shift;
+          }
+        }
+      }
+    }
+    if (!moved) break;
+  }
+  return nodes.map(({ slot, x, y }) => ({ slot, left: x, top: y }));
+}
 export function RoomCanvas({
   ref,
   room,
@@ -116,6 +174,9 @@ export function RoomCanvas({
   snap,
   auto,
   panel,
+  panelKind = null,
+  panelInset = 0,
+  focusShelf,
   tool,
   pin,
   choose,
@@ -164,12 +225,26 @@ export function RoomCanvas({
     }
     animation.current = requestAnimationFrame(frame);
   }
-  function frame(x: number, y: number, w: number, h: number, instant = false, focus = false) {
+  function frame(
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    instant = false,
+    isFocus = false,
+    reserveBottom?: number
+  ) {
     const mobile = window.innerWidth < 768;
-    const width = Math.max(130, size.w - (focus && panel && !mobile ? 320 : 0));
-    const top = editing ? 83 : 72,
-      height = Math.max(110, size.h - top - 93 - (focus && panel && mobile ? size.h * 0.38 : 0));
-    const k = clamp(Math.min((width - 34) / w, height / h), 0.012, focus ? 2 : 1.22);
+    const width = Math.max(130, size.w - (isFocus && panel && !mobile ? 320 : 0));
+    const compactHeight = mobile && size.h < 420;
+    const top = editing ? (compactHeight ? 56 : 70) : 72;
+    const defaultBottom =
+      isFocus && panel && mobile
+        ? Math.max(panelInset > 0 ? panelInset + 22 : 74 + size.h * 0.46 + 22, 93)
+        : 93;
+    const bottom = reserveBottom ?? defaultBottom;
+    const height = Math.max(56, size.h - top - bottom);
+    const k = clamp(Math.min((width - 34) / w, height / h), 0.012, isFocus ? 2 : 1.22);
     fly({ x: width / 2 - x * k, y: top + height / 2 - y * k, k }, instant);
   }
   function overview(instant = false) {
@@ -184,9 +259,21 @@ export function RoomCanvas({
         return;
       }
     }
-    frame(s.x + s.w / 2, s.y - 109, s.w + 56, 347, instant, true);
+    frame(s.x + s.w / 2, s.y - 110, s.w + 56, 316, instant, true);
   }
   function placement() {
+    if (size.w < 640) {
+      const anchor =
+        (focusShelf?.joinable ? focusShelf : null) ??
+        (activeShelf?.joinable ? activeShelf : null) ??
+        room.shelves.find((s) => s.joinable) ??
+        focusShelf ??
+        room.shelves[0];
+      if (anchor) {
+        frame(anchor.x + anchor.w / 2, anchor.y - 105, anchor.w + 680, 1016, false, false, 148);
+        return;
+      }
+    }
     frame(box.x + box.w / 2, box.y + box.h / 2, box.w + 860, box.h + 600);
   }
   function zoom(factor: number, at = middle(), direct = false) {
@@ -205,12 +292,14 @@ export function RoomCanvas({
   useImperativeHandle(ref, () => ({ overview, focus, zoom, cancel, placement, center: () => world(middle()) }));
   useLayoutEffect(() => {
     const el = stage.current!;
-    const resize = () => setSize({ w: el.clientWidth, h: el.clientHeight });
+    const resize = () =>
+      setSize((prev) => (prev.w === el.clientWidth && prev.h === el.clientHeight ? prev : { w: el.clientWidth, h: el.clientHeight }));
     const observer = new ResizeObserver(resize);
     observer.observe(el);
     resize();
     const wheel = (e: WheelEvent) => {
       e.preventDefault();
+      userInteractedRef.current = true;
       zoom(Math.exp(-clamp(e.deltaY, -120, 120) * 0.0024), local(e), true);
     };
     el.addEventListener('wheel', wheel, { passive: false });
@@ -270,11 +359,72 @@ export function RoomCanvas({
     };
   }, []);
   const activeShelf = room.shelves.find((s) => rows.get(s.id)?.some((p) => p.book_ref === active));
+  const initializedRef = useRef(false);
+  const initialActiveFocusedRef = useRef(false);
+  const userInteractedRef = useRef(false);
+  const prevPresetRef = useRef(room.preset_id);
+  const prevSizeWRef = useRef(size.w);
+  const prevSizeHRef = useRef(size.h);
+  const prevPanelKindRef = useRef<string | null>(panelKind);
+  const prevPanelInsetRef = useRef(panelInset);
+  const prevFocusShelfIdRef = useRef<string | undefined>(focusShelf?.id);
+
+  // Reframe on initial mount, preset switch, exact width changes (rotations, foldables, desktop resizes),
+  // or async activeShelf arrival on narrow viewports before user interaction—never on size.h-only changes (e.g. IME).
   useLayoutEffect(() => {
-    if (size.w < 520 && !editing && activeShelf) focus(activeShelf, true);
-    else overview(true);
-  }, [size.w, size.h, room.preset_id, !!activeShelf && size.w < 520]);
+    if (size.w <= 1 || size.h <= 1) return;
+    const presetChanged = prevPresetRef.current !== room.preset_id;
+    const widthChanged = prevSizeWRef.current !== size.w;
+    if (presetChanged) {
+      initialActiveFocusedRef.current = false;
+      userInteractedRef.current = false;
+    }
+    const needsInitialActiveFocus =
+      size.w < 520 &&
+      !editing &&
+      !!activeShelf &&
+      !initialActiveFocusedRef.current &&
+      !userInteractedRef.current;
+    const shouldReframe =
+      !initializedRef.current || presetChanged || widthChanged || needsInitialActiveFocus;
+    if (!shouldReframe) return;
+    initializedRef.current = true;
+    prevPresetRef.current = room.preset_id;
+    prevSizeWRef.current = size.w;
+    if (editing && focusShelf && (selected || panel)) {
+      focus(focusShelf, true);
+    } else if (size.w < 520 && !editing && activeShelf) {
+      initialActiveFocusedRef.current = true;
+      focus(activeShelf, true);
+    } else {
+      overview(true);
+    }
+  }, [size.w, size.h, room.preset_id, activeShelf?.id]);
+
+  // Keep selected/active shelf cleanly framed above .fc-panel on mobile when panel opens/switches or viewport height / panelInset changes.
+  useLayoutEffect(() => {
+    const heightChanged = prevSizeHRef.current !== size.h;
+    const panelKindChanged = prevPanelKindRef.current !== panelKind;
+    const panelInsetChanged = prevPanelInsetRef.current !== panelInset;
+    const shelfChanged = prevFocusShelfIdRef.current !== focusShelf?.id;
+    prevSizeHRef.current = size.h;
+    prevPanelKindRef.current = panelKind;
+    prevPanelInsetRef.current = panelInset;
+    prevFocusShelfIdRef.current = focusShelf?.id;
+
+    if (!initializedRef.current || size.w <= 1 || size.h <= 1 || !editing || !focusShelf) return;
+    const mobile = window.innerWidth < 768;
+    const isInspectPanel = panelKind === 'lights' || panelKind === 'finish' || panelKind === 'inspect';
+
+    if (mobile && isInspectPanel && (panelKindChanged || panelInsetChanged || shelfChanged || heightChanged)) {
+      focus(focusShelf, heightChanged || panelInsetChanged);
+    } else if (heightChanged && selected) {
+      focus(focusShelf, true);
+    }
+  }, [editing, panelKind, panelInset, focusShelf?.id, size.h, selected?.kind, selected?.id]);
+
   useEffect(() => {
+    if (editing) userInteractedRef.current = true;
     cancel();
   }, [editing, tool]);
 
@@ -397,6 +547,7 @@ export function RoomCanvas({
     const p = local(e);
     fingers.current.set(e.pointerId, p);
     if (g.pinch) {
+      userInteractedRef.current = true;
       const pair = pinch(),
         k = clamp((g.camera.k * pair.pinch) / g.pinch, 0.012, 4),
         q = world(g.from, g.camera);
@@ -408,6 +559,7 @@ export function RoomCanvas({
     if (!g.moved && Math.hypot(dx, dy) < 5) return;
     g.moved = true;
     if (!editing || !g.item || g.item.kind === 'string') {
+      userInteractedRef.current = true;
       if (!panning.current) {
         blurControls();
         panning.current = true;
@@ -458,11 +610,19 @@ export function RoomCanvas({
     tool && tool !== 'pin' && tool !== 'stack' && auto
       ? connectors(room.shelves, 456, tool === 'bay' ? 2 : 1, undefined, true)
       : [];
+  const placedSlots = deoverlapSlots(
+    slots.map((p) => {
+      const pos = screen({ x: p.x + p.w / 2, y: p.y - 105 });
+      return { slot: p, x: pos.left, y: pos.top };
+    }),
+    size.w < 640
+  );
   const pinAt = pin && position(room, pin);
   const scale = Math.min(140 / box.w, 66 / box.h);
   const mx = (x: number) => 75 + (x - box.x - box.w / 2) * scale,
     my = (y: number) => 38 + (y - box.y - box.h / 2) * scale;
   function navigate(e: PointerEvent<SVGSVGElement>) {
+    userInteractedRef.current = true;
     const r = e.currentTarget.getBoundingClientRect();
     const x = box.x + box.w / 2 + (((e.clientX - r.left) / r.width - 0.5) * 150) / scale;
     const y = box.y + box.h / 2 + (((e.clientY - r.top) / r.height - 0.5) * 76) / scale;
@@ -489,7 +649,10 @@ export function RoomCanvas({
         onPointerUp={end}
         onPointerCancel={cancel}
         onDoubleClick={(e) => {
-          if (!target(e.target)) zoom(1.45, local(e));
+          if (!target(e.target)) {
+            userInteractedRef.current = true;
+            zoom(1.45, local(e));
+          }
         }}
         onClick={(e) => {
           if (!e.detail) choose(target(e.target));
@@ -542,11 +705,11 @@ export function RoomCanvas({
       </div>
       <div className="fc-slots">
         {pinAt && <i className="pin" style={screen(pinAt)} />}
-        {slots.map((p) => (
+        {placedSlots.map(({ slot: p, left, top }) => (
           <button
             key={`${p.x},${p.y},${p.w}`}
             className="slot"
-            style={screen({ x: p.x + p.w / 2, y: p.y - 105 })}
+            style={{ left, top }}
             onClick={() => place(p, true, p.w)}
           >
             + {p.side}
@@ -556,20 +719,47 @@ export function RoomCanvas({
       {!editing && !panel && (
         <div className="fc-jumps">
           {room.shelves.map((s) => (
-            <button key={s.id} className="glass" onClick={() => focus(s)}>
+            <button
+              key={s.id}
+              className="glass"
+              onClick={() => {
+                userInteractedRef.current = true;
+                focus(s);
+              }}
+            >
               {s.name || 'Untitled'}
             </button>
           ))}
         </div>
       )}
       <div className="fc-zoom bar glass">
-        <button className="btn solo" aria-label="Zoom out" onClick={() => zoom(0.8)}>
+        <button
+          className="btn solo"
+          aria-label="Zoom out"
+          onClick={() => {
+            userInteractedRef.current = true;
+            zoom(0.8);
+          }}
+        >
           <Minus />
         </button>
-        <button className="fc-level" onClick={() => zoom(1 / cam.k)}>
+        <button
+          className="fc-level"
+          onClick={() => {
+            userInteractedRef.current = true;
+            zoom(1 / cam.k);
+          }}
+        >
           {Math.round(cam.k * 100)}%
         </button>
-        <button className="btn solo" aria-label="Zoom in" onClick={() => zoom(1.25)}>
+        <button
+          className="btn solo"
+          aria-label="Zoom in"
+          onClick={() => {
+            userInteractedRef.current = true;
+            zoom(1.25);
+          }}
+        >
           <Plus />
         </button>
       </div>

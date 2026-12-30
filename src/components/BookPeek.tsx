@@ -34,13 +34,27 @@ interface Spot {
   scale: number;
 }
 
+function readSafeAreaInsets(): { top: number; bottom: number } {
+  if (typeof document === 'undefined' || !document.body) return { top: 0, bottom: 0 };
+  const probe = document.createElement('div');
+  probe.style.cssText =
+    'position:fixed;visibility:hidden;pointer-events:none;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);';
+  document.body.appendChild(probe);
+  const cs = window.getComputedStyle(probe);
+  const top = Number.parseFloat(cs.paddingTop) || 0;
+  const bottom = Number.parseFloat(cs.paddingBottom) || 0;
+  probe.remove();
+  return { top, bottom };
+}
+
 /** The book is laid out as large as it lies open, and is scaled down everywhere else. */
 function measure() {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
   const phone = vw < 768;
-  const top = phone ? 68 : 76;
-  const bottom = phone ? 104 : 108;
+  const safe = readSafeAreaInsets();
+  const top = (phone ? 68 : 76) + safe.top;
+  const bottom = (phone ? 104 : 108) + safe.bottom;
   const room = Math.max(200, vh - top - bottom);
   const widest = phone ? Math.min(vw - 32, 460) : Math.min(430, (vw - 112) / 2);
   const h = Math.round(Math.min(room, widest * 1.5));
@@ -341,7 +355,7 @@ export const BookPeek: React.FC<BookPeekProps> = ({ versions, origin, desk, onCl
                       <button
                         type="button"
                         onClick={() => lookInside(version)}
-                        className="group w-full flex items-center gap-3 py-3 px-0 bg-transparent border-0 text-left cursor-pointer"
+                        className="group w-full min-h-11 flex items-center gap-3 py-3 px-0 bg-transparent border-0 text-left cursor-pointer"
                       >
                         {text}
                         <span className="shrink-0 inline-flex items-center gap-1.5 text-[12.5px] text-[#e2729b] group-hover:text-[#f4f1ea] transition-colors">
@@ -413,7 +427,7 @@ export const BookPeek: React.FC<BookPeekProps> = ({ versions, origin, desk, onCl
         type="button"
         onClick={putBack}
         aria-label="Put the book back"
-        className={`peek-fade absolute top-[calc(0.875rem+env(safe-area-inset-top,0px))] right-3.5 md:top-7 md:right-7 w-10 h-10 grid place-items-center rounded-full bg-[#1e1d1b]/85 hover:bg-[#262421] backdrop-blur-md border border-[#f4f1ea]/12 text-[#c9c4ba] hover:text-[#f4f1ea] shadow-lg cursor-pointer transition-colors ${
+        className={`touch-target-sq peek-fade absolute top-[calc(0.875rem+env(safe-area-inset-top,0px))] right-[max(0.875rem,env(safe-area-inset-right,0px))] md:top-7 md:right-7 w-11 h-11 md:w-10 md:h-10 grid place-items-center rounded-full bg-[#1e1d1b]/85 hover:bg-[#262421] backdrop-blur-md border border-[#f4f1ea]/12 text-[#c9c4ba] hover:text-[#f4f1ea] shadow-lg cursor-pointer transition-colors ${
           away ? 'opacity-0' : ''
         }`}
       >

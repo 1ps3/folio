@@ -40,7 +40,7 @@ const EMPTY_OPENING_PAGES = 4;
 const COL_GAP = 48;
 
 const iconBtnBase =
-  'shrink-0 w-9 h-9 grid place-items-center rounded-xl disabled:opacity-35 border cursor-pointer disabled:cursor-default transition-colors';
+  'touch-target-sq shrink-0 w-11 h-11 md:w-9 md:h-9 grid place-items-center rounded-xl disabled:opacity-35 border cursor-pointer disabled:cursor-default transition-colors';
 const iconBtn = `${iconBtnBase} bg-transparent hover:bg-[var(--r-chip)] disabled:hover:bg-transparent border-transparent hover:border-[var(--r-rule)] text-[var(--r-text)]`;
 const cornerBtn = `${iconBtnBase} bg-[var(--r-chip)]/65 hover:bg-[var(--r-chip)] border-[var(--r-rule)]/75 text-[var(--r-text)] hover:text-[var(--r-ink)]`;
 const note = 'm-0 font-mono-editorial text-[11px] leading-[16px] uppercase tracking-[0.1em] text-[var(--r-muted)]';
@@ -792,7 +792,9 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
         {/* Concentric Editorial Top Bar */}
         <header
           className={`relative z-20 shrink-0 flex items-center justify-between gap-2.5 pt-[calc(0.75rem+env(safe-area-inset-top,0px))] pb-3 border-b border-[var(--r-rule)] ${
-            look.wide ? 'px-3.5 sm:px-5 sm:py-3' : 'px-3.5 sm:p-3'
+            look.wide
+              ? 'pl-[max(0.875rem,env(safe-area-inset-left,0px))] pr-[max(0.875rem,env(safe-area-inset-right,0px))] sm:pl-[max(1.25rem,env(safe-area-inset-left,0px))] sm:pr-[max(1.25rem,env(safe-area-inset-right,0px))]'
+              : 'pl-[max(0.875rem,env(safe-area-inset-left,0px))] pr-[max(0.875rem,env(safe-area-inset-right,0px))] sm:pl-[max(0.75rem,env(safe-area-inset-left,0px))] sm:pr-[max(0.75rem,env(safe-area-inset-right,0px))]'
           }`}
         >
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -823,7 +825,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
                   setTocOpen((v) => !v);
                 }
               }}
-              className={`min-w-0 text-left bg-transparent border-0 p-0 cursor-pointer group ${count === 0 ? 'pl-1.5' : ''}`}
+              className={`touch-target min-w-0 min-h-11 md:min-h-0 flex flex-col justify-center text-left bg-transparent border-0 p-0 cursor-pointer group ${count === 0 ? 'pl-1.5' : ''}`}
             >
               <h3
                 id="preview-title"
@@ -845,7 +847,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
                 onClick={handleShareToClub}
                 aria-label="Share quote to Book Club"
                 title="Share highlighted text or chapter quote to your Book Club"
-                className="shrink-0 h-9 w-9 sm:w-auto sm:px-3 inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--r-chip)] hover:bg-[var(--r-chip-hover)] border border-[var(--r-rule)] hover:border-[var(--r-accent)]/55 text-[var(--r-ink)] text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors"
+                className="touch-target shrink-0 h-11 w-11 sm:w-auto sm:px-3 md:h-9 inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--r-chip)] hover:bg-[var(--r-chip-hover)] border border-[var(--r-rule)] hover:border-[var(--r-accent)]/55 text-[var(--r-ink)] text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors"
               >
                 <ChatsCircle size={16} className="shrink-0 text-[var(--r-accent)]" />
                 <span className="hidden sm:inline">Share to Club</span>
@@ -912,7 +914,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
                       key={id}
                       type="button"
                       onClick={() => changeLook({ flow: id })}
-                      className={`h-8 rounded-lg text-[12px] border-0 cursor-pointer transition-colors ${
+                      className={`touch-target h-11 md:h-8 rounded-lg text-[12px] border-0 cursor-pointer transition-colors ${
                         look.flow === id
                           ? 'bg-[var(--r-page)] text-[var(--r-ink)] font-medium shadow-xs'
                           : 'bg-transparent text-[var(--r-muted)] hover:text-[var(--r-ink)]'
@@ -935,7 +937,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
                       type="button"
                       onClick={() => changeLook({ theme: t.id })}
                       style={{ background: t.bg, color: t.fg }}
-                      className={`h-9 rounded-xl text-[11.5px] font-medium cursor-pointer transition-all ${
+                      className={`touch-target h-11 md:h-9 rounded-xl text-[11.5px] font-medium cursor-pointer transition-all ${
                         look.theme === t.id
                           ? 'ring-2 ring-[var(--r-accent)] border-0'
                           : 'border border-[var(--r-rule)] opacity-85 hover:opacity-100'
@@ -958,7 +960,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
                     onClick={() => changeLook({ size: Math.max(0, look.size - 1) })}
                     disabled={look.size === 0}
                     aria-label="Smaller text"
-                    className="h-9 rounded-xl bg-[var(--r-chip)] hover:bg-[var(--r-chip-hover)] disabled:opacity-35 border border-[var(--r-rule)] text-[var(--r-ink)] font-serif-editorial text-[14px] cursor-pointer transition-colors"
+                    className="touch-target h-11 md:h-9 rounded-xl bg-[var(--r-chip)] hover:bg-[var(--r-chip-hover)] disabled:opacity-35 border border-[var(--r-rule)] text-[var(--r-ink)] font-serif-editorial text-[14px] cursor-pointer transition-colors"
                   >
                     A−
                   </button>
@@ -967,7 +969,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
                     onClick={() => changeLook({ size: Math.min(TEXT_SIZES.length - 1, look.size + 1) })}
                     disabled={look.size === TEXT_SIZES.length - 1}
                     aria-label="Larger text"
-                    className="h-9 rounded-xl bg-[var(--r-chip)] hover:bg-[var(--r-chip-hover)] disabled:opacity-35 border border-[var(--r-rule)] text-[var(--r-ink)] font-serif-editorial text-[19px] cursor-pointer transition-colors"
+                    className="touch-target h-11 md:h-9 rounded-xl bg-[var(--r-chip)] hover:bg-[var(--r-chip-hover)] disabled:opacity-35 border border-[var(--r-rule)] text-[var(--r-ink)] font-serif-editorial text-[19px] cursor-pointer transition-colors"
                   >
                     A+
                   </button>
@@ -985,7 +987,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
                         key={f}
                         type="button"
                         onClick={() => changeLook({ font: f })}
-                        className={`h-7 rounded-lg text-[11px] border-0 cursor-pointer transition-colors ${
+                        className={`touch-target h-11 md:h-7 rounded-lg text-[11px] border-0 cursor-pointer transition-colors ${
                           f === 'serif' ? 'font-serif-editorial' : 'font-sans'
                         } ${
                           look.font === f
@@ -1009,7 +1011,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
                         key={p}
                         type="button"
                         onClick={() => changeLook({ para: p })}
-                        className={`h-7 rounded-lg text-[11px] border-0 cursor-pointer transition-colors ${
+                        className={`touch-target h-11 md:h-7 rounded-lg text-[11px] border-0 cursor-pointer transition-colors ${
                           look.para === p
                             ? 'bg-[var(--r-page)] text-[var(--r-ink)] font-medium shadow-xs'
                             : 'bg-transparent text-[var(--r-muted)]'
@@ -1032,7 +1034,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
                       key={l.id}
                       type="button"
                       onClick={() => changeLook({ spacing: l.id })}
-                      className={`h-7 rounded-lg text-[11px] border-0 cursor-pointer transition-colors ${
+                      className={`touch-target h-11 md:h-7 rounded-lg text-[11px] border-0 cursor-pointer transition-colors ${
                         look.spacing === l.id
                           ? 'bg-[var(--r-page)] text-[var(--r-ink)] font-medium shadow-xs'
                           : 'bg-transparent text-[var(--r-muted)]'
@@ -1054,7 +1056,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
                       key={m.id}
                       type="button"
                       onClick={() => changeLook({ measure: m.id })}
-                      className={`h-7 rounded-lg text-[11px] border-0 cursor-pointer transition-colors ${
+                      className={`touch-target h-11 md:h-7 rounded-lg text-[11px] border-0 cursor-pointer transition-colors ${
                         look.measure === m.id
                           ? 'bg-[var(--r-page)] text-[var(--r-ink)] font-medium shadow-xs'
                           : 'bg-transparent text-[var(--r-muted)]'
@@ -1074,7 +1076,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
                   type="button"
                   onClick={toggleSound}
                   aria-pressed={soundOn}
-                  className={`h-7 px-3 rounded-full text-[11px] border cursor-pointer transition-colors ${
+                  className={`touch-target-sq min-w-11 md:min-w-0 h-11 md:h-7 px-3.5 md:px-3 rounded-full text-[11px] border cursor-pointer transition-colors ${
                     soundOn
                       ? 'bg-[var(--r-chip)] border-[var(--r-accent)] text-[var(--r-ink)] font-medium'
                       : 'bg-transparent border-[var(--r-rule)] text-[var(--r-muted)]'
@@ -1101,9 +1103,9 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
                     type="button"
                     onClick={() => setTocOpen(false)}
                     aria-label="Close contents"
-                    className="w-7 h-7 grid place-items-center rounded-md bg-transparent hover:bg-[var(--r-chip)] border-0 text-[var(--r-muted)] cursor-pointer"
+                    className="touch-target-sq w-11 h-11 md:w-7 md:h-7 grid place-items-center rounded-md bg-transparent hover:bg-[var(--r-chip)] border-0 text-[var(--r-muted)] cursor-pointer"
                   >
-                    <X size={14} />
+                    <X size={16} className="md:w-3.5 md:h-3.5" />
                   </button>
                 </div>
 
@@ -1120,7 +1122,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
                         onChange={(e) => setTocFilter(e.target.value)}
                         placeholder="Filter chapters…"
                         aria-label="Filter chapters"
-                        className="w-full h-8 bg-[var(--r-chip)] border border-[var(--r-rule)] rounded-lg pl-8 pr-2.5 text-[12px] text-[var(--r-ink)] placeholder:text-[var(--r-muted)] focus:outline-none focus:border-[var(--r-accent)]"
+                        className="touch-target w-full min-h-11 md:min-h-0 md:h-8 bg-[var(--r-chip)] border border-[var(--r-rule)] rounded-lg pl-8 pr-2.5 py-2 md:py-0 text-[12px] text-[var(--r-ink)] placeholder:text-[var(--r-muted)] focus:outline-none focus:border-[var(--r-accent)]"
                       />
                     </div>
                   </div>
@@ -1140,7 +1142,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
                           ref={active ? activeTocRef : undefined}
                           type="button"
                           onClick={() => open(entry.index)}
-                          className={`w-full flex items-baseline gap-3 px-4 py-2.5 text-left border-0 cursor-pointer transition-colors ${
+                          className={`touch-target w-full min-h-11 md:min-h-0 flex items-baseline gap-3 px-4 py-2.5 text-left border-0 cursor-pointer transition-colors ${
                             active
                               ? 'bg-[var(--r-chip)] text-[var(--r-ink)] font-medium'
                               : 'bg-transparent text-[var(--r-text)] hover:bg-[var(--r-chip)]/60'
@@ -1191,7 +1193,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
                   }}
                   disabled={!canGoPrev}
                   aria-label="Previous page"
-                  className="hidden sm:grid place-items-center absolute left-2 top-1/2 -translate-y-1/2 z-10 w-9 h-16 rounded-xl bg-transparent hover:bg-[var(--r-chip)]/80 border-0 text-[var(--r-muted)] hover:text-[var(--r-ink)] opacity-0 group-hover/stage:opacity-100 disabled:!opacity-0 cursor-pointer transition-opacity"
+                  className="hidden sm:grid place-items-center absolute left-2 top-1/2 -translate-y-1/2 z-10 touch-target-sq w-11 md:w-9 h-16 rounded-xl bg-transparent hover:bg-[var(--r-chip)]/80 border-0 text-[var(--r-muted)] hover:text-[var(--r-ink)] opacity-0 group-hover/stage:opacity-100 disabled:!opacity-0 cursor-pointer transition-opacity"
                 >
                   <CaretLeft size={20} />
                 </button>
@@ -1203,7 +1205,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
                   }}
                   disabled={!canGoNext}
                   aria-label="Next page"
-                  className="hidden sm:grid place-items-center absolute right-2 top-1/2 -translate-y-1/2 z-10 w-9 h-16 rounded-xl bg-transparent hover:bg-[var(--r-chip)]/80 border-0 text-[var(--r-muted)] hover:text-[var(--r-ink)] opacity-0 group-hover/stage:opacity-100 disabled:!opacity-0 cursor-pointer transition-opacity"
+                  className="hidden sm:grid place-items-center absolute right-2 top-1/2 -translate-y-1/2 z-10 touch-target-sq w-11 md:w-9 h-16 rounded-xl bg-transparent hover:bg-[var(--r-chip)]/80 border-0 text-[var(--r-muted)] hover:text-[var(--r-ink)] opacity-0 group-hover/stage:opacity-100 disabled:!opacity-0 cursor-pointer transition-opacity"
                 >
                   <CaretRight size={20} />
                 </button>
@@ -1243,7 +1245,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
                   lineHeight,
                   maxWidth: measureDef.ch
                 }}
-                className={`mx-auto px-6 sm:px-10 pt-8 sm:pt-10 pb-14 text-[var(--r-text)] break-words transition-opacity ${
+                className={`mx-auto pl-[max(1.5rem,env(safe-area-inset-left,0px))] pr-[max(1.5rem,env(safe-area-inset-right,0px))] sm:pl-[max(2.5rem,env(safe-area-inset-left,0px))] sm:pr-[max(2.5rem,env(safe-area-inset-right,0px))] pt-8 sm:pt-10 pb-[calc(3.5rem+env(safe-area-inset-bottom,0px))] text-[var(--r-text)] break-words transition-opacity ${
                   look.font === 'serif' ? 'font-serif-editorial' : 'font-sans'
                 } ${loading && chapter ? 'opacity-45' : ''}`}
               >
@@ -1255,8 +1257,10 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
           {/* Concentric Editorial Running Footer */}
           {count > 0 && (
             <footer
-              className={`shrink-0 flex items-center justify-between gap-2.5 pt-2.5 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] border-t border-[var(--r-rule)] font-mono-editorial text-[10.5px] tracking-[0.06em] text-[var(--r-muted)] ${
-                look.wide ? 'px-3.5 sm:px-5 sm:py-3' : 'px-3.5 sm:p-3'
+              className={`shrink-0 flex items-center justify-between gap-2.5 pt-2.5 sm:pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] border-t border-[var(--r-rule)] font-mono-editorial text-[10.5px] tracking-[0.06em] text-[var(--r-muted)] ${
+                look.wide
+                  ? 'pl-[max(0.875rem,env(safe-area-inset-left,0px))] pr-[max(0.875rem,env(safe-area-inset-right,0px))] sm:pl-[max(1.25rem,env(safe-area-inset-left,0px))] sm:pr-[max(1.25rem,env(safe-area-inset-right,0px))]'
+                  : 'pl-[max(0.875rem,env(safe-area-inset-left,0px))] pr-[max(0.875rem,env(safe-area-inset-right,0px))] sm:pl-[max(0.75rem,env(safe-area-inset-left,0px))] sm:pr-[max(0.75rem,env(safe-area-inset-right,0px))]'
               }`}
             >
               <div className="flex items-center gap-0.5 min-w-0 p-1 rounded-xl bg-[var(--r-chip)]/75 border border-[var(--r-rule)]">
@@ -1265,9 +1269,9 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
                   onClick={() => turnPage(-1)}
                   disabled={!canGoPrev}
                   aria-label={isPages ? 'Previous page' : 'Previous chapter'}
-                  className="w-7 h-7 grid place-items-center rounded-lg bg-transparent hover:bg-[var(--r-page)] disabled:opacity-35 disabled:hover:bg-transparent border-0 text-[var(--r-text)] cursor-pointer disabled:cursor-default shrink-0 transition-colors"
+                  className="touch-target-sq w-11 h-11 md:w-7 md:h-7 grid place-items-center rounded-lg bg-transparent hover:bg-[var(--r-page)] disabled:opacity-35 disabled:hover:bg-transparent border-0 text-[var(--r-text)] cursor-pointer disabled:cursor-default shrink-0 transition-colors"
                 >
-                  <ArrowLeft size={13} />
+                  <ArrowLeft size={14} className="md:w-[13px] md:h-[13px]" />
                 </button>
                 <button
                   type="button"
@@ -1275,7 +1279,7 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
                     setPrefsOpen(false);
                     setTocOpen((v) => !v);
                   }}
-                  className="h-7 bg-transparent border-0 px-2 rounded-lg hover:bg-[var(--r-page)] text-[var(--r-text)] cursor-pointer font-mono-editorial text-[10.5px] truncate transition-colors"
+                  className="touch-target h-11 md:h-7 bg-transparent border-0 px-2.5 md:px-2 rounded-lg hover:bg-[var(--r-page)] text-[var(--r-text)] cursor-pointer font-mono-editorial text-[10.5px] truncate transition-colors"
                 >
                   {isPages && chapter
                     ? `Page ${pageIdx + 1} of ${pageCount} · Ch ${index + 1}/${count}`
@@ -1286,9 +1290,9 @@ export const ReaderSheet: React.FC<ReaderSheetProps> = ({
                   onClick={() => turnPage(1)}
                   disabled={!canGoNext}
                   aria-label={isPages ? 'Next page' : 'Next chapter'}
-                  className="w-7 h-7 grid place-items-center rounded-lg bg-transparent hover:bg-[var(--r-page)] disabled:opacity-35 disabled:hover:bg-transparent border-0 text-[var(--r-text)] cursor-pointer disabled:cursor-default shrink-0 transition-colors"
+                  className="touch-target-sq w-11 h-11 md:w-7 md:h-7 grid place-items-center rounded-lg bg-transparent hover:bg-[var(--r-page)] disabled:opacity-35 disabled:hover:bg-transparent border-0 text-[var(--r-text)] cursor-pointer disabled:cursor-default shrink-0 transition-colors"
                 >
-                  <ArrowRight size={13} />
+                  <ArrowRight size={14} className="md:w-[13px] md:h-[13px]" />
                 </button>
               </div>
 

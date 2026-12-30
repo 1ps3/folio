@@ -136,7 +136,7 @@ const ClubModalShell: React.FC<ModalShellProps> = ({
             disabled={busy}
             onClick={onClose}
             aria-label="Close"
-            className="w-8 h-8 rounded-full grid place-items-center bg-[#f4f1ea]/[0.05] hover:bg-[#f4f1ea]/[0.1] border-0 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer transition-colors disabled:opacity-40"
+            className="touch-target-sq w-11 h-11 md:w-8 md:h-8 rounded-full grid place-items-center bg-[#f4f1ea]/[0.05] hover:bg-[#f4f1ea]/[0.1] border-0 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer transition-colors disabled:opacity-40"
           >
             <X size={16} />
           </button>
@@ -162,7 +162,7 @@ const AccentSwatchPicker: React.FC<SwatchPickerProps> = ({
 }) => (
   <div className="flex flex-col gap-2" role="radiogroup" aria-label={label}>
     <span className={labelClass}>{label}</span>
-    <div className="flex items-center gap-2 flex-wrap">
+    <div className="flex items-center gap-0.5 md:gap-2 flex-wrap">
       {CLUB_ACCENT_SWATCHES.map((swatch) => {
         const selected = value.toLowerCase() === swatch.color.toLowerCase();
         return (
@@ -175,14 +175,18 @@ const AccentSwatchPicker: React.FC<SwatchPickerProps> = ({
             title={swatch.name}
             disabled={disabled}
             onClick={() => onChange(swatch.color)}
-            className={`w-7 h-7 rounded-full grid place-items-center border-2 cursor-pointer transition-transform ${
-              selected
-                ? 'border-[#f4f1ea] scale-110'
-                : 'border-transparent hover:scale-105 opacity-85 hover:opacity-100'
-            }`}
-            style={{ backgroundColor: swatch.color }}
+            className="touch-target-sq w-11 h-11 md:w-7 md:h-7 grid place-items-center bg-transparent border-0 p-0 cursor-pointer rounded-full"
           >
-            {selected && <Check size={12} weight="bold" className="text-[#171614]" />}
+            <span
+              className={`w-7 h-7 rounded-full grid place-items-center border-2 transition-transform ${
+                selected
+                  ? 'border-[#f4f1ea] scale-110'
+                  : 'border-transparent hover:scale-105 opacity-85 hover:opacity-100'
+              }`}
+              style={{ backgroundColor: swatch.color }}
+            >
+              {selected && <Check size={12} weight="bold" className="text-[#171614]" />}
+            </span>
           </button>
         );
       })}
@@ -313,14 +317,14 @@ export const ClubProfileModal: React.FC<ClubProfileModalProps> = ({
             type="button"
             disabled={saving}
             onClick={onClose}
-            className="h-9 px-3.5 rounded-xl bg-transparent hover:bg-[#f4f1ea]/[0.06] border border-[#f4f1ea]/12 text-[12.5px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors disabled:opacity-50"
+            className="touch-target h-11 md:h-9 px-3.5 rounded-xl bg-transparent hover:bg-[#f4f1ea]/[0.06] border border-[#f4f1ea]/12 text-[12.5px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors disabled:opacity-50"
           >
             Cancel
           </button>
           <button
             type="submit"
             disabled={!trimmed || saving}
-            className="h-9 px-4 rounded-xl bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[12.5px] font-medium cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+            className="touch-target h-11 md:h-9 px-4 rounded-xl bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[12.5px] font-medium cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
           >
             {saving ? 'Saving…' : initialProfile ? 'Save profile' : 'Continue'}
           </button>
@@ -487,14 +491,14 @@ export const CreateClubModal: React.FC<CreateClubModalProps> = ({
             type="button"
             disabled={submitting}
             onClick={onClose}
-            className="h-9 px-3.5 rounded-xl bg-transparent hover:bg-[#f4f1ea]/[0.06] border border-[#f4f1ea]/12 text-[12.5px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors disabled:opacity-50"
+            className="touch-target h-11 md:h-9 px-3.5 rounded-xl bg-transparent hover:bg-[#f4f1ea]/[0.06] border border-[#f4f1ea]/12 text-[12.5px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors disabled:opacity-50"
           >
             Cancel
           </button>
           <button
             type="submit"
             disabled={!trimmedName || submitting}
-            className="h-9 px-4 rounded-xl bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[12.5px] font-medium cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+            className="touch-target h-11 md:h-9 px-4 rounded-xl bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[12.5px] font-medium cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
           >
             {submitting ? 'Creating…' : 'Create club'}
           </button>
@@ -588,14 +592,14 @@ export const JoinClubModal: React.FC<JoinClubModalProps> = ({
             type="button"
             disabled={submitting}
             onClick={onClose}
-            className="h-9 px-3.5 rounded-xl bg-transparent hover:bg-[#f4f1ea]/[0.06] border border-[#f4f1ea]/12 text-[12.5px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors disabled:opacity-50"
+            className="touch-target h-11 md:h-9 px-3.5 rounded-xl bg-transparent hover:bg-[#f4f1ea]/[0.06] border border-[#f4f1ea]/12 text-[12.5px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors disabled:opacity-50"
           >
             Cancel
           </button>
           <button
             type="submit"
             disabled={!parsedCode || submitting}
-            className="h-9 px-4 rounded-xl bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[12.5px] font-medium cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+            className="touch-target h-11 md:h-9 px-4 rounded-xl bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[12.5px] font-medium cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
           >
             {submitting ? 'Joining…' : 'Join club'}
           </button>
@@ -892,7 +896,7 @@ export const EditClubModal: React.FC<EditClubModalProps> = ({
               type="button"
               disabled={busy}
               onClick={handleCopyInvite}
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/12 font-mono-editorial text-[10.5px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors"
+              className="touch-target inline-flex items-center gap-1.5 h-11 md:h-8 px-3 rounded-lg bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/12 font-mono-editorial text-[10.5px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors"
             >
               {copiedInvite ? <Check size={12} className="text-[#7fa886]" /> : <Copy size={12} />}
               <span>{copiedInvite ? 'Copied link' : 'Copy link'}</span>
@@ -901,7 +905,7 @@ export const EditClubModal: React.FC<EditClubModalProps> = ({
               type="button"
               disabled={busy}
               onClick={handleRotateInvite}
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-transparent hover:bg-[#f4f1ea]/[0.06] border border-[#f4f1ea]/12 font-mono-editorial text-[10.5px] text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer transition-colors disabled:opacity-50"
+              className="touch-target inline-flex items-center gap-1.5 h-11 md:h-8 px-3 rounded-lg bg-transparent hover:bg-[#f4f1ea]/[0.06] border border-[#f4f1ea]/12 font-mono-editorial text-[10.5px] text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer transition-colors disabled:opacity-50"
             >
               <ArrowsClockwise size={12} />
               <span>{rotating ? 'Rotating…' : 'Rotate'}</span>
@@ -924,7 +928,7 @@ export const EditClubModal: React.FC<EditClubModalProps> = ({
             type="button"
             disabled={busy}
             onClick={handleDelete}
-            className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-xl border text-[12px] cursor-pointer transition-colors disabled:opacity-50 ${
+            className={`touch-target inline-flex items-center gap-1.5 h-11 md:h-9 px-3 rounded-xl border text-[12px] cursor-pointer transition-colors disabled:opacity-50 ${
               confirmDelete
                 ? 'bg-[#a8385f] border-[#e2729b] text-[#f4f1ea] font-medium'
                 : 'bg-transparent border-[#f4f1ea]/12 text-[#8f887d] hover:text-[#e2729b] hover:border-[#e2729b]/40'
@@ -941,14 +945,14 @@ export const EditClubModal: React.FC<EditClubModalProps> = ({
               type="button"
               disabled={busy}
               onClick={handleDismiss}
-              className="h-9 px-3.5 rounded-xl bg-transparent hover:bg-[#f4f1ea]/[0.06] border border-[#f4f1ea]/12 text-[12.5px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors disabled:opacity-50"
+              className="touch-target h-11 md:h-9 px-3.5 rounded-xl bg-transparent hover:bg-[#f4f1ea]/[0.06] border border-[#f4f1ea]/12 text-[12.5px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors disabled:opacity-50"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={!trimmedName || busy}
-              className="h-9 px-4 rounded-xl bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[12.5px] font-medium cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+              className="touch-target h-11 md:h-9 px-4 rounded-xl bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[12.5px] font-medium cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
             >
               {saving ? 'Saving…' : 'Save changes'}
             </button>
@@ -1089,7 +1093,7 @@ export const NominateBookModal: React.FC<NominateBookModalProps> = ({
               setMode('dig');
               setSubmitError(null);
             }}
-            className={`inline-flex items-center justify-center gap-1.5 h-8 rounded-lg border-0 font-mono-editorial text-[11px] cursor-pointer transition-colors ${
+            className={`touch-target inline-flex items-center justify-center gap-1.5 h-11 md:h-8 rounded-lg border-0 font-mono-editorial text-[11px] cursor-pointer transition-colors ${
               mode === 'dig'
                 ? 'bg-[#262421] text-[#f4f1ea] font-medium'
                 : 'bg-transparent text-[#8f887d] hover:text-[#f4f1ea]'
@@ -1105,7 +1109,7 @@ export const NominateBookModal: React.FC<NominateBookModalProps> = ({
               setMode('manual');
               setSubmitError(null);
             }}
-            className={`inline-flex items-center justify-center gap-1.5 h-8 rounded-lg border-0 font-mono-editorial text-[11px] cursor-pointer transition-colors ${
+            className={`touch-target inline-flex items-center justify-center gap-1.5 h-11 md:h-8 rounded-lg border-0 font-mono-editorial text-[11px] cursor-pointer transition-colors ${
               mode === 'manual'
                 ? 'bg-[#262421] text-[#f4f1ea] font-medium'
                 : 'bg-transparent text-[#8f887d] hover:text-[#f4f1ea]'
@@ -1133,7 +1137,7 @@ export const NominateBookModal: React.FC<NominateBookModalProps> = ({
               <button
                 type="submit"
                 disabled={!query.trim() || searching || busy}
-                className="h-9 px-3.5 rounded-xl bg-[#a8385f]/20 hover:bg-[#a8385f] border border-[#e2729b]/45 text-[#e99ab5] hover:text-[#f4f1ea] text-[12.5px] font-medium cursor-pointer whitespace-nowrap transition-colors disabled:opacity-45"
+                className="touch-target h-11 md:h-9 px-3.5 rounded-xl bg-[#a8385f]/20 hover:bg-[#a8385f] border border-[#e2729b]/45 text-[#e99ab5] hover:text-[#f4f1ea] text-[12.5px] font-medium cursor-pointer whitespace-nowrap transition-colors disabled:opacity-45"
               >
                 {searching ? 'Digging…' : 'Search'}
               </button>
@@ -1203,7 +1207,7 @@ export const NominateBookModal: React.FC<NominateBookModalProps> = ({
                       type="button"
                       disabled={busy}
                       onClick={() => handleNominateResult(item)}
-                      className="shrink-0 h-8 px-3 rounded-lg bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[11.5px] font-medium cursor-pointer transition-colors disabled:opacity-45"
+                      className="touch-target shrink-0 h-11 md:h-8 px-3 rounded-lg bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[11.5px] font-medium cursor-pointer transition-colors disabled:opacity-45"
                     >
                       {nominatingThis ? 'Adding…' : 'Nominate'}
                     </button>
@@ -1250,7 +1254,7 @@ export const NominateBookModal: React.FC<NominateBookModalProps> = ({
 
             <div className="flex flex-col gap-2" role="radiogroup" aria-label="Spine cloth color">
               <span className={labelClass}>Spine cloth</span>
-              <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex items-center gap-0.5 md:gap-2 flex-wrap">
                 {CLOTHS.map(({ name: clothName, cloth }) => {
                   const hex = cloth[0];
                   const selected = manualSpine.toLowerCase() === hex.toLowerCase();
@@ -1264,14 +1268,18 @@ export const NominateBookModal: React.FC<NominateBookModalProps> = ({
                       title={clothName}
                       disabled={busy}
                       onClick={() => setManualSpine(hex)}
-                      className={`w-7 h-7 rounded-full grid place-items-center border-2 cursor-pointer transition-transform ${
-                        selected
-                          ? 'border-[#f4f1ea] scale-110'
-                          : 'border-transparent hover:scale-105 opacity-85 hover:opacity-100'
-                      }`}
-                      style={{ backgroundColor: hex }}
+                      className="touch-target-sq w-11 h-11 md:w-7 md:h-7 grid place-items-center bg-transparent border-0 p-0 cursor-pointer rounded-full"
                     >
-                      {selected && <Check size={12} weight="bold" className="text-[#f4f1ea]" />}
+                      <span
+                        className={`w-7 h-7 rounded-full grid place-items-center border-2 transition-transform ${
+                          selected
+                            ? 'border-[#f4f1ea] scale-110'
+                            : 'border-transparent hover:scale-105 opacity-85 hover:opacity-100'
+                        }`}
+                        style={{ backgroundColor: hex }}
+                      >
+                        {selected && <Check size={12} weight="bold" className="text-[#f4f1ea]" />}
+                      </span>
                     </button>
                   );
                 })}
@@ -1283,14 +1291,14 @@ export const NominateBookModal: React.FC<NominateBookModalProps> = ({
                 type="button"
                 disabled={busy}
                 onClick={onClose}
-                className="h-9 px-3.5 rounded-xl bg-transparent hover:bg-[#f4f1ea]/[0.06] border border-[#f4f1ea]/12 text-[12.5px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors disabled:opacity-50"
+                className="touch-target h-11 md:h-9 px-3.5 rounded-xl bg-transparent hover:bg-[#f4f1ea]/[0.06] border border-[#f4f1ea]/12 text-[12.5px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors disabled:opacity-50"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={!manualTitle.trim() || busy}
-                className="h-9 px-4 rounded-xl bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[12.5px] font-medium cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+                className="touch-target h-11 md:h-9 px-4 rounded-xl bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[12.5px] font-medium cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 {submittingId === 'manual' ? 'Adding…' : 'Nominate book'}
               </button>

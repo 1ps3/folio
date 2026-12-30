@@ -18,6 +18,7 @@ import {
 import { api } from '../api';
 import { Book3D } from '../components/Book3D';
 import { DownloadBar } from '../components/DownloadBar';
+import { nowReadingCta } from '../components/NowReadingPill';
 import { NO_FILE_LABEL, fileKind, fileSizeLabel, isOnKindle, todayIso } from '../format';
 import { playShelfSlide } from '../foley';
 import { seriesLabel } from '../libraryList';
@@ -141,10 +142,10 @@ export const JournalView: React.FC<JournalViewProps> = ({
     return () => window.cancelAnimationFrame(frame);
   }, [lendOpen, isLent]);
 
-  // Escape & outside-click dismiss for the Lend / Return popover.
+  // Escape & outside-tap dismiss for the Lend / Return popover.
   useEffect(() => {
     if (!lendOpen) return;
-    const onMouseDown = (e: MouseEvent) => {
+    const onOutsidePointer = (e: Event) => {
       if (lendContainerRef.current && !lendContainerRef.current.contains(e.target as Node)) {
         setLendOpen(false);
       }
@@ -156,10 +157,10 @@ export const JournalView: React.FC<JournalViewProps> = ({
         lendTriggerRef.current?.focus({ preventScroll: true });
       }
     };
-    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('pointerdown', onOutsidePointer);
     window.addEventListener('keydown', onKeyDown);
     return () => {
-      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('pointerdown', onOutsidePointer);
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [lendOpen]);
@@ -312,8 +313,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
   const showKindleAction = hasFile && Boolean(kindleConfigured);
   const isSendingBook = Boolean(book && (sendingIds?.has(book.id) || sendingId === book.id));
   const progressPct = book ? Math.max(0, Math.min(100, Math.round(book.reading_progress || 0))) : 0;
-  const readButtonLabel =
-    book && book.reading_status === 'reading' && progressPct > 0 ? `${progressPct}%` : 'Read';
+  const cta = book ? nowReadingCta(book) : null;
   const formattedLentDate = book?.lent_at ? shortDate(book.lent_at) : '';
   const showClubShare = Boolean(canShareToClub && onShareMarginaliaToClub);
   const subtitle =
@@ -325,8 +325,8 @@ export const JournalView: React.FC<JournalViewProps> = ({
 
   return (
     <section className="folio-page">
-      <header className="folio-page-header">
-        <div>
+      <header className="folio-page-header flex-nowrap!">
+        <div className="min-w-0">
           <div className="folio-eyebrow">THE FOLIO JOURNAL</div>
           <h1 className="folio-page-title">
             The folio{' '}
@@ -343,7 +343,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
               onClick={handlePullRandom}
               title="Pull one for me"
               aria-label="Pull one for me"
-              className="w-9 h-9 rounded-full grid place-items-center bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/12 hover:border-[#e2729b]/55 text-[#c9c4ba] hover:text-[#e2729b] cursor-pointer transition-colors"
+              className="touch-target-sq w-11 h-11 md:w-9 md:h-9 rounded-full grid place-items-center bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/12 hover:border-[#e2729b]/55 text-[#c9c4ba] hover:text-[#e2729b] cursor-pointer transition-colors"
             >
               <Sparkle size={16} />
             </button>
@@ -354,7 +354,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
               onClick={onOpenLedger}
               title={finishedCount > 0 ? `Reading ledger · ${finishedCount} finished` : 'Reading ledger'}
               aria-label={finishedCount > 0 ? `Open reading ledger (${finishedCount} finished)` : 'Open reading ledger'}
-              className="w-9 h-9 rounded-full grid place-items-center bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/12 hover:border-[#e2729b]/55 text-[#c9c4ba] hover:text-[#e2729b] cursor-pointer transition-colors"
+              className="touch-target-sq w-11 h-11 md:w-9 md:h-9 rounded-full grid place-items-center bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/12 hover:border-[#e2729b]/55 text-[#c9c4ba] hover:text-[#e2729b] cursor-pointer transition-colors"
             >
               <BookBookmark size={16} />
             </button>
@@ -403,7 +403,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
                 playShelfSlide();
                 setTurned((v) => !v);
               }}
-              className="bg-transparent border-0 cursor-pointer font-mono-editorial text-[10.5px] tracking-[0.09em] uppercase text-[#6f6a62] hover:text-[#c9c4ba] py-1 px-2 transition-colors"
+              className="touch-target min-h-11 md:min-h-0 inline-flex items-center justify-center bg-transparent border-0 cursor-pointer font-mono-editorial text-[10.5px] tracking-[0.09em] uppercase text-[#6f6a62] hover:text-[#c9c4ba] py-1 px-3 md:px-2 transition-colors"
             >
               {turned ? 'Show front cover ↻' : 'Inspect spine ↻'}
             </button>
@@ -438,7 +438,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
                     type="button"
                     onClick={saveNote}
                     disabled={savingNote}
-                    className="bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[11px] font-medium px-3 py-1.5 rounded-md border-0 cursor-pointer disabled:opacity-55"
+                    className="touch-target min-h-11 md:min-h-0 bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12px] md:text-[11px] font-medium px-4 md:px-3 py-2 md:py-1.5 rounded-md border-0 cursor-pointer disabled:opacity-55"
                   >
                     {savingNote ? 'Saving…' : 'Save note'}
                   </button>
@@ -446,7 +446,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
                     type="button"
                     onClick={() => setEditingNote(false)}
                     disabled={savingNote}
-                    className="bg-transparent text-[#8f887d] hover:text-[#f4f1ea] text-[11px] border-0 cursor-pointer"
+                    className="touch-target-sq min-h-11 md:min-h-0 px-3 md:px-0 bg-transparent text-[#8f887d] hover:text-[#f4f1ea] text-[12px] md:text-[11px] border-0 cursor-pointer"
                   >
                     Cancel
                   </button>
@@ -459,7 +459,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
                           bookTitle: book.title
                         })
                       }
-                      className="inline-flex items-center gap-1.5 bg-transparent hover:bg-[#e2729b]/12 border border-[#f4f1ea]/14 hover:border-[#e2729b]/50 rounded-full px-2.5 py-1 font-mono-editorial text-[10px] tracking-[0.06em] uppercase text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors sm:ml-auto"
+                      className="touch-target min-h-11 md:min-h-0 inline-flex items-center gap-1.5 bg-transparent hover:bg-[#e2729b]/12 border border-[#f4f1ea]/14 hover:border-[#e2729b]/50 rounded-full px-3 md:px-2.5 py-1 font-mono-editorial text-[10px] tracking-[0.06em] uppercase text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors sm:ml-auto"
                     >
                       <ChatsCircle size={12} className="text-[#e2729b]" />
                       Share to Club
@@ -494,7 +494,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
                           bookTitle: book.title
                         })
                       }
-                      className="inline-flex items-center gap-1.5 bg-transparent hover:bg-[#e2729b]/12 border border-[#f4f1ea]/14 hover:border-[#e2729b]/50 rounded-full px-2.5 py-1 font-mono-editorial text-[10px] tracking-[0.06em] uppercase text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors"
+                      className="touch-target min-h-11 md:min-h-0 inline-flex items-center gap-1.5 bg-transparent hover:bg-[#e2729b]/12 border border-[#f4f1ea]/14 hover:border-[#e2729b]/50 rounded-full px-3 md:px-2.5 py-1 font-mono-editorial text-[10px] tracking-[0.06em] uppercase text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors"
                     >
                       <ChatsCircle size={12} className="text-[#e2729b]" />
                       Share to Club
@@ -530,41 +530,59 @@ export const JournalView: React.FC<JournalViewProps> = ({
               </div>
             </div>
 
+            {/* Subtle Reading Progress Bar + Badge (never replaces the primary CTA label) */}
+            {progressPct > 0 && (
+              <div className="mb-3.5 flex items-center gap-2.5 max-w-[260px] mx-auto sm:mx-0">
+                <div className="flex-1 h-1 rounded-full bg-[#f4f1ea]/10 overflow-hidden">
+                  <div
+                    className="h-full rounded-full transition-all duration-300"
+                    style={{
+                      width: `${progressPct}%`,
+                      backgroundColor: book.reading_status === 'finished' ? '#7fa886' : '#e2729b'
+                    }}
+                  />
+                </div>
+                <span className="font-mono-editorial text-[10.5px] text-[#8f887d] tabular-nums">
+                  {progressPct}%
+                </span>
+              </div>
+            )}
+
             {/* Consolidated Single-Line Action Bar (never wraps on 375px mobile or desktop) */}
             <div className="relative flex items-center justify-center sm:justify-start flex-nowrap gap-2 min-w-0">
-              {hasFile ? (
-                kind === 'PDF' ? (
-                  <a
-                    href={api.fileUrl(book.id, true)}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center justify-center gap-1.5 h-[38px] px-4 rounded-full bg-[#e2729b] hover:bg-[#ea84a9] text-[#171614] text-[13px] font-semibold no-underline whitespace-nowrap shrink-0 transition-colors"
-                  >
-                    <BookOpen size={15} weight="bold" />
-                    <span>{readButtonLabel}</span>
-                  </a>
+              {cta?.kind === 'find' ? (
+                incoming ? (
+                  <DownloadBar job={incoming} className="min-w-0 flex-1 max-w-[180px] text-left" />
                 ) : (
                   <button
                     type="button"
-                    onClick={() => onPreviewBook(book)}
-                    className="inline-flex items-center justify-center gap-1.5 h-[38px] px-4 rounded-full bg-[#e2729b] hover:bg-[#ea84a9] border-0 text-[#171614] text-[13px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                    onClick={() => onFindBook(book)}
+                    className="touch-target inline-flex items-center justify-center gap-1.5 h-11 md:h-[38px] min-w-11 px-4 rounded-full bg-[#e2729b] hover:bg-[#ea84a9] border-0 text-[#171614] text-[13px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors"
                   >
-                    <BookOpen size={15} weight="bold" />
-                    <span>{readButtonLabel}</span>
+                    <MagnifyingGlass size={15} weight="bold" />
+                    <span>{cta.label}</span>
                   </button>
                 )
-              ) : incoming ? (
-                <DownloadBar job={incoming} className="min-w-0 flex-1 max-w-[180px] text-left" />
-              ) : (
+              ) : cta?.isPdf ? (
+                <a
+                  href={api.fileUrl(book.id, true)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="touch-target inline-flex items-center justify-center gap-1.5 h-11 md:h-[38px] min-w-11 px-4 rounded-full bg-[#e2729b] hover:bg-[#ea84a9] text-[#171614] text-[13px] font-semibold no-underline whitespace-nowrap shrink-0 transition-colors"
+                >
+                  <BookOpen size={15} weight="bold" />
+                  <span>{cta.label}</span>
+                </a>
+              ) : cta ? (
                 <button
                   type="button"
-                  onClick={() => onFindBook(book)}
-                  className="inline-flex items-center justify-center gap-1.5 h-[38px] px-4 rounded-full bg-[#e2729b] hover:bg-[#ea84a9] border-0 text-[#171614] text-[13px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                  onClick={() => onPreviewBook(book)}
+                  className="touch-target inline-flex items-center justify-center gap-1.5 h-11 md:h-[38px] min-w-11 px-4 rounded-full bg-[#e2729b] hover:bg-[#ea84a9] border-0 text-[#171614] text-[13px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors"
                 >
-                  <MagnifyingGlass size={15} weight="bold" />
-                  <span>Find</span>
+                  <BookOpen size={15} weight="bold" />
+                  <span>{cta.label}</span>
                 </button>
-              )}
+              ) : null}
 
               {/* 1. Send to Kindle — ONLY rendered when book has a file AND Kindle is configured */}
               {showKindleAction && (
@@ -586,7 +604,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
                         ? 'Sent to Kindle, tap to send again'
                         : `Send ${kind} to Kindle`
                   }
-                  className={`w-[38px] h-[38px] rounded-full grid place-items-center border cursor-pointer shrink-0 transition-colors disabled:opacity-65 disabled:cursor-default ${
+                  className={`touch-target-sq w-11 h-11 md:w-[38px] md:h-[38px] rounded-full grid place-items-center border cursor-pointer shrink-0 transition-colors disabled:opacity-65 disabled:cursor-default ${
                     isOnKindle(book) && !isSendingBook
                       ? 'bg-[#7fa886]/15 hover:bg-[#7fa886]/24 border-[#7fa886]/50 text-[#9fd1a7]'
                       : 'bg-[#1e1d1b] hover:bg-[#262421] border-[#f4f1ea]/14 hover:border-[#e2729b]/55 text-[#c9c4ba] hover:text-[#f4f1ea]'
@@ -602,7 +620,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
                 </button>
               )}
 
-              {/* 2. Lend / Return — anchored compact popover with Escape/outside-click dismiss & double-submit guard */}
+              {/* 2. Lend / Return — anchored compact popover with Escape/outside-tap dismiss & double-submit guard */}
               <div ref={lendContainerRef} className="static sm:relative shrink-0">
                 <button
                   ref={lendTriggerRef}
@@ -612,7 +630,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
                   aria-haspopup="dialog"
                   title={isLent ? `Lent to ${book.lent_to} · Mark returned` : 'Lend physical copy'}
                   aria-label={isLent ? `Lent to ${book.lent_to}, manage return` : 'Lend physical copy'}
-                  className={`w-[38px] h-[38px] rounded-full grid place-items-center border cursor-pointer shrink-0 transition-colors ${
+                  className={`touch-target-sq w-11 h-11 md:w-[38px] md:h-[38px] rounded-full grid place-items-center border cursor-pointer shrink-0 transition-colors ${
                     isLent
                       ? 'bg-[#d4b47c]/16 hover:bg-[#d4b47c]/25 border-[#d4b47c]/55 text-[#e4cfa5]'
                       : lendOpen
@@ -649,9 +667,9 @@ export const JournalView: React.FC<JournalViewProps> = ({
                             type="button"
                             onClick={() => setLendOpen(false)}
                             aria-label="Close"
-                            className="w-6 h-6 rounded-full grid place-items-center bg-transparent hover:bg-[#f4f1ea]/10 border-0 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer shrink-0"
+                            className="touch-target-sq w-11 h-11 md:w-6 md:h-6 -mr-2 -mt-2 md:mr-0 md:mt-0 rounded-full grid place-items-center bg-transparent hover:bg-[#f4f1ea]/10 border-0 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer shrink-0"
                           >
-                            <X size={13} />
+                            <X size={14} />
                           </button>
                         </div>
                         <button
@@ -659,7 +677,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
                           type="button"
                           disabled={savingLend}
                           onClick={() => handleReturn(book)}
-                          className="w-full h-8 rounded-lg bg-[#f3efe8] hover:bg-white border-0 text-[#171614] font-mono-editorial text-[10.5px] font-semibold uppercase tracking-[0.06em] cursor-pointer disabled:opacity-55 transition-colors"
+                          className="touch-target w-full min-h-11 md:min-h-0 md:h-8 rounded-lg bg-[#f3efe8] hover:bg-white border-0 text-[#171614] font-mono-editorial text-[10.5px] font-semibold uppercase tracking-[0.06em] cursor-pointer disabled:opacity-55 transition-colors"
                         >
                           {savingLend ? 'Saving…' : 'Mark returned'}
                         </button>
@@ -677,9 +695,9 @@ export const JournalView: React.FC<JournalViewProps> = ({
                             type="button"
                             onClick={() => setLendOpen(false)}
                             aria-label="Cancel lending"
-                            className="w-6 h-6 rounded-full grid place-items-center bg-transparent hover:bg-[#f4f1ea]/10 border-0 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer shrink-0"
+                            className="touch-target-sq w-11 h-11 md:w-6 md:h-6 -mr-2 -my-2 md:mr-0 md:my-0 rounded-full grid place-items-center bg-transparent hover:bg-[#f4f1ea]/10 border-0 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer shrink-0"
                           >
-                            <X size={13} />
+                            <X size={14} />
                           </button>
                         </div>
                         <input
@@ -691,12 +709,12 @@ export const JournalView: React.FC<JournalViewProps> = ({
                           placeholder="Lent to whom…"
                           maxLength={80}
                           disabled={savingLend}
-                          className="w-full h-8 bg-[#12110f] border border-[#f4f1ea]/15 focus:border-[#e2729b] rounded-lg px-2.5 text-[12.5px] text-[#f4f1ea] placeholder:text-[#6f6a62] focus:outline-none"
+                          className="touch-target w-full min-h-11 md:min-h-0 md:h-8 bg-[#12110f] border border-[#f4f1ea]/15 focus:border-[#e2729b] rounded-lg px-2.5 py-2 md:py-0 text-[12.5px] text-[#f4f1ea] placeholder:text-[#6f6a62] focus:outline-none"
                         />
                         <button
                           type="submit"
                           disabled={savingLend || !borrowerName.trim()}
-                          className="w-full h-8 rounded-lg bg-[#a8385f] hover:bg-[#be436e] border-0 text-[#f4f1ea] font-mono-editorial text-[10.5px] uppercase tracking-[0.06em] cursor-pointer disabled:opacity-45 transition-colors"
+                          className="touch-target w-full min-h-11 md:min-h-0 md:h-8 rounded-lg bg-[#a8385f] hover:bg-[#be436e] border-0 text-[#f4f1ea] font-mono-editorial text-[10.5px] uppercase tracking-[0.06em] cursor-pointer disabled:opacity-45 transition-colors"
                         >
                           {savingLend ? 'Saving…' : 'Lend out'}
                         </button>
@@ -712,7 +730,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
                 onClick={() => onEditBook(book)}
                 title="Edit details"
                 aria-label="Edit details"
-                className="w-[38px] h-[38px] rounded-full grid place-items-center bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/14 hover:border-[#e2729b]/55 text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer shrink-0 transition-colors"
+                className="touch-target-sq w-11 h-11 md:w-[38px] md:h-[38px] rounded-full grid place-items-center bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/14 hover:border-[#e2729b]/55 text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer shrink-0 transition-colors"
               >
                 <PencilSimple size={16} />
               </button>
@@ -754,7 +772,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
                   onClick={() => turnStrip(-1)}
                   disabled={!more.left}
                   aria-label="Earlier books in the row"
-                  className="w-8 h-8 grid place-items-center rounded-lg bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/10 text-[#c9c4ba] cursor-pointer disabled:opacity-35 disabled:cursor-default transition-colors"
+                  className="touch-target-sq w-11 h-11 md:w-8 md:h-8 grid place-items-center rounded-lg bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/10 text-[#c9c4ba] cursor-pointer disabled:opacity-35 disabled:cursor-default transition-colors"
                 >
                   <CaretLeft size={14} />
                 </button>
@@ -763,7 +781,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
                   onClick={() => turnStrip(1)}
                   disabled={!more.right}
                   aria-label="More books in the row"
-                  className="w-8 h-8 grid place-items-center rounded-lg bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/10 text-[#c9c4ba] cursor-pointer disabled:opacity-35 disabled:cursor-default transition-colors"
+                  className="touch-target-sq w-11 h-11 md:w-8 md:h-8 grid place-items-center rounded-lg bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/10 text-[#c9c4ba] cursor-pointer disabled:opacity-35 disabled:cursor-default transition-colors"
                 >
                   <CaretRight size={14} />
                 </button>

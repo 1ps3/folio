@@ -28,11 +28,13 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({ open, books, shelves
     };
   }, [open]);
 
-  // Escape closes the dialog, like tapping outside it.
+  // Escape closes the dialog, like tapping outside it, unless a portaled FolioSelect is open.
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key !== 'Escape') return;
+      if (e.defaultPrevented || document.querySelector('[data-folio-select-listbox]')) return;
+      onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -64,22 +66,22 @@ export const AddBookModal: React.FC<AddBookModalProps> = ({ open, books, shelves
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="shrink-0 w-9 h-9 grid place-items-center rounded-full bg-[#f4f1ea]/[0.05] hover:bg-[#f4f1ea]/[0.11] border border-[#f4f1ea]/10 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer transition-colors"
+            className="touch-target-sq shrink-0 w-11 h-11 md:w-9 md:h-9 grid place-items-center rounded-full bg-[#f4f1ea]/[0.05] hover:bg-[#f4f1ea]/[0.11] border border-[#f4f1ea]/10 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer transition-colors"
           >
             <X size={17} />
           </button>
         </div>
 
-        <div className="flex-1 min-h-0 overflow-y-auto px-5 sm:px-6 pt-5 pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] sm:pb-6">
-          <AddBookForm
-            active={open}
-            books={books}
-            shelves={shelves}
-            onCreated={onCreated}
-            onDone={onClose}
-            onNotify={onNotify}
-          />
-        </div>
+        <AddBookForm
+          active={open}
+          modalFooter
+          onCancel={onClose}
+          books={books}
+          shelves={shelves}
+          onCreated={onCreated}
+          onDone={onClose}
+          onNotify={onNotify}
+        />
       </div>
     </div>
   );

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type Ref } from 'react';
 import { X } from '@phosphor-icons/react';
 import { FolioSelect } from '../FolioSelect';
 import { isOnKindle } from '../../format';
@@ -242,6 +242,7 @@ function ShelfFields({
 }
 
 interface PanelProps {
+  panelRef?: Ref<HTMLElement>;
   panel: Panel;
   room: Room;
   library: Library;
@@ -262,6 +263,7 @@ interface PanelProps {
 }
 
 export function RoomPanels({
+  panelRef,
   panel,
   room,
   rows,
@@ -320,7 +322,7 @@ export function RoomPanels({
         )
       : [];
   return (
-    <aside className="fc-panel glass pane" aria-label={title}>
+    <aside ref={panelRef} className="fc-panel glass pane" aria-label={title}>
       <div className="head">
         <div>
           <span className="eyebrow">{target ? 'Inspector' : 'My library'}</span>

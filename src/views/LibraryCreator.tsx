@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowArcLeft,
   ArrowArcRight,
@@ -60,6 +60,11 @@ export default function LibraryCreator(library: Library) {
   const [share, setShare] = useState(false),
     [catalogue, setCatalogue] = useState(false);
   const [grain, setGrain] = useState<Record<string, string>>({});
+  const [panelInset, setPanelInset] = useState(0);
+  const [imeFocus, setImeFocus] = useState(false);
+  const [shortViewport, setShortViewport] = useState(false);
+  const canvasRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLElement>(null);
   const camera = useRef<CameraActions>(null);
   const lastShelf = useRef<string | null>(null);
   const item = inspected ? placements.get(inspected) : null;
@@ -71,6 +76,96 @@ export default function LibraryCreator(library: Library) {
   useEffect(() => {
     setGrain(textures());
   }, []);
+  useLayoutEffect(() => {
+    const syncShortViewport = () => {
+      const vpH = Math.min(window.innerHeight, window.visualViewport?.height ?? window.innerHeight);
+      setShortViewport(vpH <= 560);
+    };
+    syncShortViewport();
+    window.addEventListener('resize', syncShortViewport);
+    window.visualViewport?.addEventListener('resize', syncShortViewport);
+    window.visualViewport?.addEventListener('scroll', syncShortViewport);
+    return () => {
+      window.removeEventListener('resize', syncShortViewport);
+      window.visualViewport?.removeEventListener('resize', syncShortViewport);
+      window.visualViewport?.removeEventListener('scroll', syncShortViewport);
+    };
+  }, []);
+  const measurePanelInset = useCallback(() => {
+    const activeEl = document.activeElement;
+    const focusedInput =
+      !catalogue &&
+      ready &&
+      !!panel &&
+      activeEl instanceof Element &&
+      !!activeEl.closest('.fc-panel') &&
+      !!activeEl.closest('input:not([type="range"]):not([type="color"]):not([type="checkbox"]), textarea');
+    setImeFocus(focusedInput);
+
+    const canvasEl = canvasRef.current;
+    const panelEl = panelRef.current;
+    if (catalogue || !ready || !panel || !canvasEl || !panelEl || window.innerWidth >= 768) {
+      setPanelInset((prev) => (prev === 0 ? prev : 0));
+      return;
+    }
+    const cRect = canvasEl.getBoundingClientRect();
+    const pRect = panelEl.getBoundingClientRect();
+    if (pRect.height <= 0) return;
+    const next = Math.max(0, Math.ceil(cRect.bottom - pRect.top));
+    setPanelInset((prev) => (Math.abs(prev - next) <= 1 ? prev : next));
+  }, [catalogue, ready, panel]);
+  useLayoutEffect(() => {
+    if (catalogue || !ready || !panel) {
+      setPanelInset(0);
+      setImeFocus(false);
+      return;
+    }
+    measurePanelInset();
+    const observers: ResizeObserver[] = [];
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(() => measurePanelInset());
+      if (panelRef.current) ro.observe(panelRef.current);
+      if (canvasRef.current) ro.observe(canvasRef.current);
+      observers.push(ro);
+    }
+    const onResize = () => measurePanelInset();
+    window.addEventListener('resize', onResize);
+    window.visualViewport?.addEventListener('resize', onResize);
+    window.visualViewport?.addEventListener('scroll', onResize);
+    return () => {
+      observers.forEach((o) => o.disconnect());
+      window.removeEventListener('resize', onResize);
+      window.visualViewport?.removeEventListener('resize', onResize);
+      window.visualViewport?.removeEventListener('scroll', onResize);
+    };
+  }, [catalogue, ready, panel, selected?.id, selectedShelfId, imeFocus, shortViewport, measurePanelInset]);
+  useEffect(() => {
+    if (catalogue || !ready || !panel) {
+      setImeFocus(false);
+      return;
+    }
+    const el = canvasRef.current;
+    if (!el) return;
+    let rafId = 0;
+    const syncFocus = () => {
+      const activeEl = document.activeElement;
+      const focusedInput =
+        activeEl instanceof Element &&
+        !!activeEl.closest('.fc-panel') &&
+        !!activeEl.closest('input:not([type="range"]):not([type="color"]):not([type="checkbox"]), textarea');
+      setImeFocus(focusedInput);
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => measurePanelInset());
+    };
+    el.addEventListener('focusin', syncFocus);
+    el.addEventListener('focusout', syncFocus);
+    syncFocus();
+    return () => {
+      cancelAnimationFrame(rafId);
+      el.removeEventListener('focusin', syncFocus);
+      el.removeEventListener('focusout', syncFocus);
+    };
+  }, [catalogue, ready, panel, measurePanelInset]);
   useEffect(() => {
     if (!ready) return;
     if (selectedShelfId === 'kindle') {
@@ -117,7 +212,11 @@ export default function LibraryCreator(library: Library) {
       return;
     }
     select(s);
-    if (s.kind === 'shelf' && (panel === 'lights' || panel === 'finish')) return;
+    if (s.kind === 'shelf' && (panel === 'lights' || panel === 'finish')) {
+      const target = moved ?? room.shelves.find((t) => t.id === s.id);
+      if (target) requestAnimationFrame(() => camera.current?.focus(target));
+      return;
+    }
     setPanel('inspect');
     if (s.kind === 'shelf') {
       const target = moved ?? room.shelves.find((t) => t.id === s.id);
@@ -361,7 +460,8 @@ export default function LibraryCreator(library: Library) {
     );
   return (
     <div
-      className={`fc-root fc-canvas ${editing ? 'editing' : ''} ${panel ? 'has-panel' : ''} ${tool ? 'pinning' : ''}`}
+      ref={canvasRef}
+      className={`fc-root fc-canvas ${editing ? 'editing' : ''} ${panel ? 'has-panel' : ''} ${imeFocus ? 'ime-focus' : ''} ${shortViewport ? 'short-vp' : ''} ${tool ? 'pinning' : ''}`}
       style={grain}
     >
       <RoomCanvas
@@ -374,6 +474,9 @@ export default function LibraryCreator(library: Library) {
         snap={snap}
         auto={auto}
         panel={!!panel}
+        panelKind={panel}
+        panelInset={panelInset}
+        focusShelf={shelf}
         tool={tool}
         pin={pin}
         choose={choose}
@@ -418,7 +521,7 @@ export default function LibraryCreator(library: Library) {
             Snap
           </button>
           <button className="btn" aria-pressed={auto} onClick={() => setAuto(!auto)}>
-            Auto-Join Wall
+            Auto-Join
           </button>
           <button className="btn primary" onClick={toggle}>
             Done
@@ -484,6 +587,7 @@ export default function LibraryCreator(library: Library) {
       </div>
       {panel && (
         <RoomPanels
+          panelRef={panelRef}
           key={panel + (selected?.id ?? '') + selectedShelfId}
           panel={panel}
           room={room}

@@ -1108,14 +1108,18 @@ export const App: React.FC = () => {
   ];
 
   return (
-    <div className="min-h-screen bg-[#171614] text-[#f4f1ea]">
+    <div className={`${isLibraryCanvas ? 'h-dvh flex flex-col overflow-hidden' : 'min-h-dvh'} bg-[#171614] text-[#f4f1ea]`}>
       {/* Mobile Sticky Header (below 768px): clean SpaceSwitcher + offline pill only when offline */}
-      <header className="md:hidden sticky top-0 z-40 flex items-center justify-between gap-2 px-4 py-2.5 bg-[#171614]/90 backdrop-blur-md border-b border-[#f4f1ea]/10">
+      <header
+        className={`md:hidden ${isLibraryCanvas ? 'shrink-0' : 'sticky top-0'} z-40 flex items-center justify-between gap-2 pt-[calc(0.5rem+env(safe-area-inset-top,0px))] pb-2 pl-[max(1rem,env(safe-area-inset-left,0px))] pr-[max(1rem,env(safe-area-inset-right,0px))] bg-[#171614]/90 backdrop-blur-md border-b border-[#f4f1ea]/10`}
+      >
         <SpaceSwitcher
           activeClubId={activeClubId}
           clubs={clubs}
           bookCount={books.length}
           onSelectPersonal={goPersonal}
+          onOpenLedger={() => goToView('ledger')}
+          isLedgerActive={!activeClubId && view === 'ledger'}
           onSelectClub={(id) => openClub(id, 'club')}
           onCreateClub={requestCreateClub}
           onJoinClub={() => requestJoinClub()}
@@ -1129,7 +1133,13 @@ export const App: React.FC = () => {
         )}
       </header>
 
-      <div className={`grid grid-cols-1 md:grid-cols-[204px_minmax(0,1fr)] ${isLibraryCanvas ? '' : 'min-h-screen'}`}>
+      <div
+        className={
+          isLibraryCanvas
+            ? 'flex-1 min-h-0 flex flex-col md:grid md:grid-cols-[204px_minmax(0,1fr)]'
+            : 'grid grid-cols-1 md:grid-cols-[204px_minmax(0,1fr)] min-h-dvh'
+        }
+      >
         {/* Tablet / Desktop Quiet Left Rail */}
         <aside className="hidden md:flex flex-col justify-between bg-[#12110f] border-r border-[#f4f1ea]/10 px-3.5 pt-5 pb-4 sticky top-0 self-start h-dvh overflow-y-auto">
           <div>
@@ -1140,6 +1150,8 @@ export const App: React.FC = () => {
                   clubs={clubs}
                   bookCount={books.length}
                   onSelectPersonal={goPersonal}
+                  onOpenLedger={() => goToView('ledger')}
+                  isLedgerActive={!activeClubId && view === 'ledger'}
                   onSelectClub={(id) => openClub(id, 'club')}
                   onCreateClub={requestCreateClub}
                   onJoinClub={() => requestJoinClub()}
@@ -1151,7 +1163,7 @@ export const App: React.FC = () => {
                 aria-pressed={soundOn}
                 aria-label={soundOn ? 'Mute bookshop sounds' : 'Unmute bookshop sounds'}
                 title={soundOn ? 'Bookshop sounds on' : 'Bookshop sounds muted'}
-                className={`w-7 h-7 shrink-0 grid place-items-center rounded-md bg-transparent hover:bg-[#1e1d1b] border-0 cursor-pointer transition-colors ${
+                className={`touch-target-sq w-7 h-7 shrink-0 grid place-items-center rounded-md bg-transparent hover:bg-[#1e1d1b] border-0 cursor-pointer transition-colors ${
                   soundOn ? 'text-[#8f887d] hover:text-[#f4f1ea]' : 'text-[#6f6a62] hover:text-[#c9c4ba]'
                 }`}
               >
@@ -1173,7 +1185,7 @@ export const App: React.FC = () => {
                         type="button"
                         onClick={() => openClub(activeClubId, item.id)}
                         aria-current={active ? 'page' : undefined}
-                        className={`flex items-center gap-2.5 px-2.5 py-2 rounded-[7px] text-[13px] border-0 cursor-pointer text-left transition-colors ${
+                        className={`touch-target flex items-center gap-2.5 px-2.5 py-2 rounded-[7px] text-[13px] border-0 cursor-pointer text-left transition-colors ${
                           active
                             ? 'bg-[#1e1d1b] text-[#f4f1ea] font-medium'
                             : 'bg-transparent text-[#8f887d] hover:text-[#f4f1ea] hover:bg-[#f4f1ea]/[0.04]'
@@ -1196,7 +1208,7 @@ export const App: React.FC = () => {
                 <button
                   type="button"
                   onClick={goPersonal}
-                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-[7px] bg-transparent hover:bg-[#1e1d1b] border-0 text-[12px] text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer text-left transition-colors"
+                  className="touch-target w-full flex items-center gap-2 px-2.5 py-2 rounded-[7px] bg-transparent hover:bg-[#1e1d1b] border-0 text-[12px] text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer text-left transition-colors"
                 >
                   <ArrowLeft size={13} className="shrink-0" />
                   <span className="truncate">Back to my folio</span>
@@ -1213,7 +1225,7 @@ export const App: React.FC = () => {
                         type="button"
                         onClick={() => goToView(item.id)}
                         aria-current={active ? 'page' : undefined}
-                        className={`flex items-center gap-2.5 px-2.5 py-2 rounded-[7px] text-[13px] border-0 cursor-pointer text-left transition-colors ${
+                        className={`touch-target flex items-center gap-2.5 px-2.5 py-2 rounded-[7px] text-[13px] border-0 cursor-pointer text-left transition-colors ${
                           active
                             ? 'bg-[#1e1d1b] text-[#f4f1ea] font-medium'
                             : 'bg-transparent text-[#8f887d] hover:text-[#f4f1ea] hover:bg-[#f4f1ea]/[0.04]'
@@ -1243,7 +1255,7 @@ export const App: React.FC = () => {
                       setSelectedShelfId('all');
                       goToView('library');
                     }}
-                    className={`flex items-center justify-between px-2.5 py-1.5 rounded-md text-[12px] border-0 cursor-pointer transition-colors ${
+                    className={`touch-target flex items-center justify-between px-2.5 py-1.5 rounded-md text-[12px] border-0 cursor-pointer transition-colors ${
                       view === 'library' && selectedShelfId === 'all'
                         ? 'bg-[#1e1d1b] text-[#f4f1ea]'
                         : 'bg-transparent text-[#c9c4ba] hover:bg-[#1e1d1b]'
@@ -1264,7 +1276,7 @@ export const App: React.FC = () => {
                         setSelectedShelfId(s.id);
                         goToView('library');
                       }}
-                      className={`flex items-center justify-between px-2.5 py-1.5 rounded-md text-[12px] border-0 cursor-pointer transition-colors ${
+                      className={`touch-target flex items-center justify-between px-2.5 py-1.5 rounded-md text-[12px] border-0 cursor-pointer transition-colors ${
                         view === 'library' && selectedShelfId === s.id
                           ? 'bg-[#1e1d1b] text-[#f4f1ea]'
                           : 'bg-transparent text-[#c9c4ba] hover:bg-[#1e1d1b]'
@@ -1286,7 +1298,7 @@ export const App: React.FC = () => {
                       setSelectedShelfId('kindle');
                       goToView('library');
                     }}
-                    className={`flex items-center justify-between px-2.5 py-1.5 rounded-md text-[12px] border-0 cursor-pointer transition-colors ${
+                    className={`touch-target flex items-center justify-between px-2.5 py-1.5 rounded-md text-[12px] border-0 cursor-pointer transition-colors ${
                       view === 'library' && selectedShelfId === 'kindle'
                         ? 'bg-[#1e1d1b] text-[#f4f1ea]'
                         : 'bg-transparent text-[#c9c4ba] hover:bg-[#1e1d1b]'
@@ -1304,7 +1316,7 @@ export const App: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => goToView('tbr')}
-                    className={`flex items-center justify-between px-2.5 py-1.5 rounded-md text-[12px] border-0 cursor-pointer transition-colors ${
+                    className={`touch-target flex items-center justify-between px-2.5 py-1.5 rounded-md text-[12px] border-0 cursor-pointer transition-colors ${
                       view === 'tbr' ? 'bg-[#1e1d1b] text-[#f4f1ea]' : 'bg-transparent text-[#c9c4ba] hover:bg-[#1e1d1b]'
                     }`}
                   >
@@ -1338,7 +1350,15 @@ export const App: React.FC = () => {
         </aside>
 
         {/* Main Content Canvas — every view owns its own flush-left .folio-page container */}
-        <main className={`min-w-0 w-full ${isLibraryCanvas ? 'h-[calc(100dvh-116px-env(safe-area-inset-bottom,0px))] md:h-dvh overflow-hidden' : rows.length > 0 ? 'pb-32 md:pb-24' : 'pb-20 md:pb-8'}`}>
+        <main
+          className={`min-w-0 w-full ${
+            isLibraryCanvas
+              ? 'flex-1 min-h-0 md:h-dvh overflow-hidden'
+              : rows.length > 0
+                ? 'pb-[calc(8.5rem+env(safe-area-inset-bottom,0px))] md:pb-24'
+                : 'pb-[calc(6rem+env(safe-area-inset-bottom,0px))] md:pb-8'
+          }`}
+        >
           {activeClubId ? (
             <ClubView
               key={activeClubId}
@@ -1528,11 +1548,11 @@ export const App: React.FC = () => {
         onSaveMarginalia={handleUpdateMarginalia}
       />
 
-      {/* Mobile Fixed Bottom Navigation (below 768px): switches cleanly between Personal and Club Mode */}
+      {/* Mobile Bottom Navigation (below 768px): flex bottom bar in Library canvas mode, fixed on scrolling routes */}
       {activeClubId ? (
         <nav
           aria-label="Book club navigation"
-          className="md:hidden fixed inset-x-0 bottom-0 z-40 grid grid-cols-4 bg-[#12110f]/95 backdrop-blur-md border-t border-[#f4f1ea]/10 pt-2 pb-[calc(10px+env(safe-area-inset-bottom,0px))] px-1"
+          className="md:hidden fixed inset-x-0 bottom-0 z-40 grid grid-cols-4 bg-[#12110f]/95 backdrop-blur-md border-t border-[#f4f1ea]/10 pt-1 pb-[calc(6px+env(safe-area-inset-bottom,0px))] pl-[max(0.25rem,env(safe-area-inset-left,0px))] pr-[max(0.25rem,env(safe-area-inset-right,0px))]"
         >
           {clubNavItems.map((item) => {
             const active = clubTab === item.id;
@@ -1542,7 +1562,7 @@ export const App: React.FC = () => {
                 type="button"
                 onClick={() => openClub(activeClubId, item.id)}
                 aria-current={active ? 'page' : undefined}
-                className={`relative bg-transparent border-0 flex flex-col items-center gap-1 font-mono-editorial text-[10px] tracking-[0.03em] cursor-pointer ${
+                className={`relative min-h-11 min-w-11 py-1 bg-transparent border-0 flex flex-col items-center justify-center gap-1 font-mono-editorial text-[10px] tracking-[0.03em] cursor-pointer ${
                   active ? 'text-[#f4f1ea]' : 'text-[#6f6a62]'
                 }`}
               >
@@ -1563,7 +1583,7 @@ export const App: React.FC = () => {
       ) : (
         <nav
           aria-label="Primary navigation"
-          className="md:hidden fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 bg-[#12110f]/95 backdrop-blur-md border-t border-[#f4f1ea]/10 pt-2 pb-[calc(10px+env(safe-area-inset-bottom,0px))] px-1"
+          className={`md:hidden ${isLibraryCanvas ? 'shrink-0 relative' : 'fixed inset-x-0 bottom-0'} z-40 grid grid-cols-5 bg-[#12110f]/95 backdrop-blur-md border-t border-[#f4f1ea]/10 pt-1 pb-[calc(6px+env(safe-area-inset-bottom,0px))] pl-[max(0.25rem,env(safe-area-inset-left,0px))] pr-[max(0.25rem,env(safe-area-inset-right,0px))]`}
         >
           {navItems
             .filter((item) => !item.desktopOnly)
@@ -1578,7 +1598,7 @@ export const App: React.FC = () => {
                   type="button"
                   onClick={() => goToView(item.id)}
                   aria-current={active ? 'page' : undefined}
-                  className={`bg-transparent border-0 flex flex-col items-center gap-1 font-mono-editorial text-[10px] tracking-[0.03em] cursor-pointer ${
+                  className={`min-h-11 min-w-11 py-1 bg-transparent border-0 flex flex-col items-center justify-center gap-1 font-mono-editorial text-[10px] tracking-[0.03em] cursor-pointer ${
                     active ? 'text-[#f4f1ea]' : 'text-[#6f6a62]'
                   }`}
                 >

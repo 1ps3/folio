@@ -74,8 +74,39 @@ html, body {
 @media (max-width: 767px), (hover: none) and (pointer: coarse) {
   input:not([type='checkbox'], [type='radio'], [type='range']),
   select,
-  textarea {
+  textarea,
+  .folio-select-trigger {
     font-size: 16px;
+  }
+  .folio-select-trigger,
+  .folio-select-option {
+    min-height: 44px;
+  }
+  .folio-status-tab,
+  .folio-status-tabs > button {
+    min-height: 44px;
+    min-width: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding-inline: 8px;
+  }
+  .touch-target {
+    min-height: 44px;
+  }
+  .touch-target-sq {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .touch-group {
+    height: auto;
+    min-height: 44px;
+  }
+  .touch-pr-11 {
+    padding-right: 2.75rem;
+  }
+  .now-reading-pill-bar {
+    padding-block: 4px;
   }
 }
 
@@ -600,7 +631,6 @@ select option {
   .density-airy { --tier: 216px; }
   .placed-sticker { --mobile-scale: .8; }
   .sticker-badge { max-width: 34px; }
-  .library-wall .folio-page-header { padding-bottom: 8px; margin-bottom: 10px; }
 }
 
 /* Shelf Studio */
@@ -1375,19 +1405,19 @@ body:has(.batch-bar) .receipt { display: none; }
     min-width: 0;
     margin-left: 0;
     margin-right: auto;
-    padding: 16px 16px 40px;
+    padding: 16px max(16px, env(safe-area-inset-right, 0px)) 40px max(16px, env(safe-area-inset-left, 0px));
   }
 
   @media (min-width: 768px) {
     .folio-page {
-      padding: 72px 36px 56px;
+      padding: 72px max(36px, env(safe-area-inset-right, 0px)) 56px max(36px, env(safe-area-inset-left, 0px));
     }
   }
 
   @media (min-width: 1024px) {
     .folio-page {
-      padding-left: 40px;
-      padding-right: 40px;
+      padding-left: max(40px, env(safe-area-inset-left, 0px));
+      padding-right: max(40px, env(safe-area-inset-right, 0px));
     }
   }
 

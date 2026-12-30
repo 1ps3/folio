@@ -304,3 +304,140 @@ describe('Unified rosewood .folio-eyebrow and page header parity across all 8 vi
     assert.ok(clubSource.includes('aria-pressed={isMyVote}'), 'ClubView.tsx sets aria-pressed on poll option vote buttons');
   });
 });
+
+describe('Mobile web layout polish & parity contracts (Waves 1-3)', () => {
+  test('JournalView routes its primary reading action through shared nowReadingCta', () => {
+    const journal = readRel('src/views/JournalView.tsx');
+    assert.match(journal, /import\s+\{[^}]*\bnowReadingCta\b[^}]*\}\s+from\s+['"]\.\.\/components\/NowReadingPill['"]/);
+    assert.ok(journal.includes('nowReadingCta(book)'), 'JournalView calls nowReadingCta(book)');
+  });
+
+  test('FolioSelect uses visualViewport and 16px/44px coarse-pointer rules, and AddBookModal guards Escape', () => {
+    const selectSrc = readRel('src/components/FolioSelect.tsx');
+    assert.ok(selectSrc.includes('window.visualViewport'), 'FolioSelect measures via window.visualViewport');
+    assert.ok(selectSrc.includes('folio-select-trigger'), 'FolioSelect tags trigger with .folio-select-trigger');
+    assert.ok(selectSrc.includes('folio-select-option'), 'FolioSelect tags options with .folio-select-option');
+
+    const css = readRel('src/index.css');
+    assert.match(css, /\.folio-select-trigger\s*\{[\s\S]*?font-size:\s*16px/m);
+    assert.match(css, /\.folio-select-trigger,\s*\.folio-select-option\s*\{[\s\S]*?min-height:\s*44px/m);
+
+    const addModal = readRel('src/components/AddBookModal.tsx');
+    assert.ok(
+      addModal.includes('[data-folio-select-listbox]'),
+      'AddBookModal guards Escape against open [data-folio-select-listbox]'
+    );
+  });
+
+  test('html/body never set overflow: hidden and App uses flex h-dvh shell without hardcoded 116px height', () => {
+    const css = readRel('src/index.css');
+    const htmlBodyBlock = css.match(/html,\s*body\s*\{[^}]*\}/);
+    assert.ok(htmlBodyBlock, 'html, body rule exists in src/index.css');
+    const stripped = htmlBodyBlock[0].replace(/\/\*[\s\S]*?\*\//g, '');
+    assert.equal(/overflow(?:-[xy])?\s*:\s*hidden\b/i.test(stripped), false, 'html/body must not set overflow: hidden');
+    assert.match(stripped, /overflow-x:\s*clip\s*;/, 'html/body keeps overflow-x: clip');
+
+    const app = readRel('src/App.tsx');
+    assert.equal(app.includes('116px'), false, 'App.tsx removes hardcoded 116px Library height');
+    assert.equal(app.includes('min-h-screen'), false, 'App.tsx uses min-h-dvh instead of min-h-screen');
+    assert.ok(app.includes('h-dvh flex flex-col'), 'App.tsx uses a real flex h-dvh viewport shell for Library canvas');
+  });
+
+  test('SpaceSwitcher exposes Reading Ledger entry and outside-tap listeners use pointerdown', () => {
+    const switcher = readRel('src/components/SpaceSwitcher.tsx');
+    assert.ok(switcher.includes('Reading Ledger'), 'SpaceSwitcher includes Reading Ledger quick entry');
+    for (const rel of [
+      'src/components/SpaceSwitcher.tsx',
+      'src/views/DigView.tsx',
+      'src/views/JournalView.tsx',
+      'src/components/NowReadingPill.tsx'
+    ]) {
+      const src = readRel(rel);
+      assert.ok(src.includes("addEventListener('pointerdown'"), `${rel} uses pointerdown for outside-tap dismissal`);
+    }
+  });
+
+  test('post-implementation review fixes: tablet panel docking, exact width reframing, independent short-vp, ReaderSheet safe areas, FolioSelect flipAbove clamp, and md:/coarse touch targets', () => {
+    // 1. libraryCreator.css docks .fc-panel cleanly below .fc-tools at 768-910px
+    const creatorCss = readRel('src/styles/libraryCreator.css');
+    const tabletBlock = creatorCss.match(/@media\s*\(min-width:\s*768px\)\s*and\s*\(max-width:\s*910px\)\s*\{[\s\S]*?\n\}/);
+    assert.ok(tabletBlock, '768-910px tablet media block exists in libraryCreator.css');
+    assert.match(tabletBlock[0], /\.fc-root\s+\.fc-panel\s*\{[^}]*top:\s*13\dpx/, '.fc-panel docks below .fc-tools at 768-910px');
+
+    // 2. RoomCanvas uses exact width comparison (no widthBucket) and tracks initial activeShelf focus
+    const roomCanvas = readRel('src/components/creator/RoomCanvas.tsx');
+    assert.equal(roomCanvas.includes('widthBucket'), false, 'RoomCanvas removes coarse widthBucket');
+    assert.ok(roomCanvas.includes('prevSizeWRef.current !== size.w'), 'RoomCanvas compares exact prevSizeWRef.current !== size.w');
+    assert.ok(roomCanvas.includes('initialActiveFocusedRef'), 'RoomCanvas tracks initial activeShelf focus');
+    assert.ok(roomCanvas.includes('userInteractedRef'), 'RoomCanvas tracks manual pan/zoom before async activeShelf focus');
+
+    // 3. LibraryCreator tracks shortViewport independently and includes catalogue in ResizeObserver & focus effects
+    const libraryCreator = readRel('src/views/LibraryCreator.tsx');
+    assert.ok(libraryCreator.includes('syncShortViewport'), 'LibraryCreator tracks shortViewport in an independent effect');
+    assert.ok(
+      libraryCreator.includes("visualViewport?.addEventListener('scroll', syncShortViewport)"),
+      'shortViewport effect listens to visualViewport scroll'
+    );
+    assert.match(
+      libraryCreator,
+      /\[catalogue,\s*ready,\s*panel,\s*selected\?\.id/,
+      'ResizeObserver effect depends on catalogue and ready'
+    );
+    assert.match(
+      libraryCreator,
+      /\[catalogue,\s*ready,\s*panel,\s*measurePanelInset\]/,
+      'focusin/focusout effect depends on catalogue and ready'
+    );
+
+    // 4. ReaderSheet preserves env(safe-area-inset-*) across sm: on header, footer, and scroll article
+    const reader = readRel('src/components/ReaderSheet.tsx');
+    assert.equal(reader.includes('sm:p-3'), false, 'ReaderSheet does not clobber safe-area insets with sm:p-3');
+    assert.equal(reader.includes('sm:py-3'), false, 'ReaderSheet does not clobber safe-area insets with sm:py-3');
+    assert.equal(reader.includes('sm:px-10'), false, 'ReaderSheet does not clobber safe-area insets with sm:px-10');
+    assert.ok(
+      reader.includes('sm:pl-[max(2.5rem,env(safe-area-inset-left,0px))]'),
+      'ReaderSheet scroll article preserves safe-area-inset-left at sm:'
+    );
+
+    // 5. FolioSelect flipAbove maxHeight uses clamped bottom
+    const selectSrc = readRel('src/components/FolioSelect.tsx');
+    assert.ok(
+      selectSrc.includes('Math.floor(layoutH - bottom - (vpTop + edgePad))'),
+      'FolioSelect flipAbove maxHeight derives from clamped bottom'
+    );
+
+    // 6. Zero sm: touch-target shrinking resets remain and coarse-pointer utilities exist
+    const css = readRel('src/index.css');
+    assert.ok(css.includes('.touch-target'), 'src/index.css defines .touch-target');
+    assert.ok(css.includes('.touch-target-sq'), 'src/index.css defines .touch-target-sq');
+    const pill = readRel('src/components/NowReadingPill.tsx');
+    assert.ok(pill.includes('touch-target-sq'), 'NowReadingPill tags icon buttons with touch-target-sq');
+    assert.ok(pill.includes('touch-target'), 'NowReadingPill tags action buttons with touch-target');
+
+    const touchFiles = [
+      'src/components/ReaderSheet.tsx',
+      'src/views/ClubView.tsx',
+      'src/views/JournalView.tsx',
+      'src/views/DigView.tsx',
+      'src/views/TbrView.tsx',
+      'src/views/LedgerView.tsx',
+      'src/components/EditBookSheet.tsx',
+      'src/components/AddBookModal.tsx',
+      'src/components/AddBookForm.tsx',
+      'src/components/ClubModals.tsx',
+      'src/components/ShareToClubModal.tsx',
+      'src/views/DirectoriesView.tsx',
+      'src/components/DigTabs.tsx',
+      'src/components/ResultActions.tsx',
+      'src/views/AddView.tsx'
+    ];
+    for (const rel of touchFiles) {
+      const src = readRel(rel);
+      assert.equal(
+        /(?:min-h-11|h-11|w-11|min-w-11)[^"]*sm:(?:min-h-0|min-h-[0-9]|h-[0-9]|h-\[|w-[0-9]|w-\[|min-w-0|min-w-[0-9])/.test(src),
+        false,
+        `${rel} must not shrink 44px touch targets at sm: (use md: + touch-target utilities)`
+      );
+    }
+  });
+});

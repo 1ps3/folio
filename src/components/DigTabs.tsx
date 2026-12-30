@@ -11,7 +11,7 @@ export const DigTabs: React.FC<DigTabsProps> = ({ current, tbrCount, onOpen }) =
   <div
     role="group"
     aria-label="Discovery view"
-    className="h-9 inline-flex items-center bg-[#12110f] border border-[#f4f1ea]/10 rounded-lg p-[3px] gap-0.5 shrink-0"
+    className="touch-group min-h-11 md:min-h-0 md:h-9 inline-flex items-center bg-[#12110f] border border-[#f4f1ea]/10 rounded-lg p-0.5 md:p-[3px] gap-0.5 shrink-0"
   >
     {(['dig', 'tbr'] as const).map((view) => (
       <button
@@ -19,7 +19,7 @@ export const DigTabs: React.FC<DigTabsProps> = ({ current, tbrCount, onOpen }) =
         type="button"
         onClick={() => onOpen(view)}
         aria-pressed={current === view}
-        className={`h-full inline-flex items-center font-mono-editorial text-[11px] tracking-[0.04em] px-2.5 rounded-md border-0 cursor-pointer transition-colors whitespace-nowrap ${
+        className={`touch-target-sq min-h-11 md:min-h-0 md:h-full min-w-11 inline-flex items-center justify-center font-mono-editorial text-[11px] tracking-[0.04em] px-3 md:px-2.5 rounded-md border-0 cursor-pointer transition-colors whitespace-nowrap ${
           current === view ? 'bg-[#262421] text-[#f4f1ea]' : 'bg-transparent text-[#8f887d] hover:text-[#f4f1ea]'
         }`}
       >

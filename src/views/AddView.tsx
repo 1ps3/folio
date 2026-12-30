@@ -211,7 +211,7 @@ export const AddView: React.FC<AddViewProps> = ({
                 role="tab"
                 aria-selected={active}
                 onClick={() => setActiveMode(tab.id)}
-                className={`h-9 inline-flex items-center justify-center gap-1.5 px-3.5 rounded-lg border-0 font-mono-editorial text-[11px] tracking-[0.04em] cursor-pointer transition-colors whitespace-nowrap ${
+                className={`touch-target h-11 md:h-9 inline-flex items-center justify-center gap-1.5 px-3.5 rounded-lg border-0 font-mono-editorial text-[11px] tracking-[0.04em] cursor-pointer transition-colors whitespace-nowrap ${
                   active
                     ? 'bg-[#262421] text-[#f4f1ea] shadow-sm'
                     : 'bg-transparent text-[#8f887d] hover:text-[#f4f1ea]'
@@ -317,7 +317,7 @@ export const AddView: React.FC<AddViewProps> = ({
                   )}
 
                   <label
-                    className={`inline-flex items-center gap-1.5 h-9 bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12px] font-medium px-3.5 rounded-lg cursor-pointer transition-colors shrink-0 ${
+                    className={`touch-target inline-flex items-center gap-1.5 h-11 md:h-9 bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12px] font-medium px-3.5 rounded-lg cursor-pointer transition-colors shrink-0 ${
                       importingCsv ? 'opacity-60 pointer-events-none' : ''
                     }`}
                   >
@@ -410,9 +410,9 @@ export const AddView: React.FC<AddViewProps> = ({
                           <button
                             type="button"
                             onClick={() => onEditBook(book)}
-                            className="bg-transparent border-0 border-b border-[#f4f1ea]/20 hover:border-[#e2729b] pb-0.5 font-mono-editorial text-[10.5px] text-[#c9c4ba] hover:text-[#e2729b] cursor-pointer whitespace-nowrap transition-colors"
+                            className="touch-target min-h-11 md:min-h-0 inline-flex items-center bg-transparent border-0 p-0 font-mono-editorial text-[10.5px] text-[#c9c4ba] hover:text-[#e2729b] cursor-pointer whitespace-nowrap transition-colors"
                           >
-                            Edit details
+                            <span className="border-b border-[#f4f1ea]/20 hover:border-[#e2729b] pb-0.5">Edit details</span>
                           </button>
                         </div>
                       </div>

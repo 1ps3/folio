@@ -113,10 +113,10 @@ export const NowReadingPill: React.FC<NowReadingPillProps> = ({
     if (hidden || !book) setOpen(false);
   }, [hidden, book]);
 
-  // Outside click and Escape dismiss.
+  // Outside tap/click and Escape dismiss.
   useEffect(() => {
     if (!open) return;
-    const onMouseDown = (e: MouseEvent) => {
+    const onOutsidePointer = (e: Event) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         setOpen(false);
       }
@@ -128,10 +128,10 @@ export const NowReadingPill: React.FC<NowReadingPillProps> = ({
         triggerRef.current?.focus({ preventScroll: true });
       }
     };
-    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('pointerdown', onOutsidePointer);
     window.addEventListener('keydown', onKeyDown);
     return () => {
-      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('pointerdown', onOutsidePointer);
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [open]);
@@ -223,7 +223,7 @@ export const NowReadingPill: React.FC<NowReadingPillProps> = ({
   return (
     <div ref={containerRef} className="hidden md:block fixed top-4 right-4 z-30">
       {/* Frosted Espresso Glass Pill */}
-      <div className="inline-flex items-center gap-2.5 pl-3 pr-2 py-1.5 rounded-full bg-[#171614]/88 backdrop-blur-md border border-[#f4f1ea]/12 shadow-[0_10px_28px_rgba(0,0,0,0.48)] max-w-[368px]">
+      <div className="now-reading-pill-bar inline-flex items-center gap-2.5 pl-3 pr-2 py-1.5 rounded-full bg-[#171614]/88 backdrop-blur-md border border-[#f4f1ea]/12 shadow-[0_10px_28px_rgba(0,0,0,0.48)] max-w-[368px]">
         <div
           className="w-[18px] h-[25px] rounded-[2.5px] overflow-hidden shrink-0 border border-[#f4f1ea]/15 shadow-[0_2px_6px_rgba(0,0,0,0.5)]"
           style={{
@@ -258,7 +258,7 @@ export const NowReadingPill: React.FC<NowReadingPillProps> = ({
           aria-haspopup="dialog"
           aria-label="Reading details"
           title="Details"
-          className={`w-7 h-7 rounded-full grid place-items-center border cursor-pointer shrink-0 transition-colors ${
+          className={`touch-target-sq w-7 h-7 rounded-full grid place-items-center border cursor-pointer shrink-0 transition-colors ${
             open
               ? 'bg-[#e2729b]/20 border-[#e2729b]/60 text-[#f4f1ea]'
               : 'bg-[#f4f1ea]/[0.06] hover:bg-[#f4f1ea]/[0.12] border-[#f4f1ea]/12 text-[#c9c4ba] hover:text-[#f4f1ea]'
@@ -274,7 +274,7 @@ export const NowReadingPill: React.FC<NowReadingPillProps> = ({
               setOpen(false);
               onFind(book);
             }}
-            className="inline-flex items-center gap-1 h-7 px-3 rounded-full bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/40 text-[#f4f1ea] text-[11.5px] font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+            className="touch-target inline-flex items-center gap-1 h-7 px-3 rounded-full bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/40 text-[#f4f1ea] text-[11.5px] font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors"
           >
             <MagnifyingGlass size={12} weight="bold" />
             <span>{cta.label}</span>
@@ -285,7 +285,7 @@ export const NowReadingPill: React.FC<NowReadingPillProps> = ({
             target="_blank"
             rel="noreferrer"
             onClick={() => setOpen(false)}
-            className="inline-flex items-center gap-1 h-7 px-3 rounded-full bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/40 text-[#f4f1ea] text-[11.5px] font-medium no-underline cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+            className="touch-target inline-flex items-center gap-1 h-7 px-3 rounded-full bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/40 text-[#f4f1ea] text-[11.5px] font-medium no-underline cursor-pointer whitespace-nowrap shrink-0 transition-colors"
           >
             <BookOpen size={12} weight="bold" />
             <span>{cta.label}</span>
@@ -297,7 +297,7 @@ export const NowReadingPill: React.FC<NowReadingPillProps> = ({
               setOpen(false);
               onRead(book);
             }}
-            className="inline-flex items-center gap-1 h-7 px-3 rounded-full bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/40 text-[#f4f1ea] text-[11.5px] font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+            className="touch-target inline-flex items-center gap-1 h-7 px-3 rounded-full bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/40 text-[#f4f1ea] text-[11.5px] font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors"
           >
             <BookOpen size={12} weight="bold" />
             <span>{cta.label}</span>
@@ -340,7 +340,7 @@ export const NowReadingPill: React.FC<NowReadingPillProps> = ({
                   type="button"
                   onClick={() => setOpen(false)}
                   aria-label="Close details"
-                  className="w-6 h-6 -mr-1 -mt-0.5 rounded-full grid place-items-center bg-transparent hover:bg-[#f4f1ea]/10 border-0 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer shrink-0 transition-colors"
+                  className="touch-target-sq w-6 h-6 -mr-1 -mt-0.5 rounded-full grid place-items-center bg-transparent hover:bg-[#f4f1ea]/10 border-0 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer shrink-0 transition-colors"
                 >
                   <X size={14} />
                 </button>
@@ -376,7 +376,7 @@ export const NowReadingPill: React.FC<NowReadingPillProps> = ({
                 type="button"
                 disabled={returningThis}
                 onClick={handleReturn}
-                className="shrink-0 h-7 px-2.5 rounded-lg bg-[#f3efe8] hover:bg-white text-[#171614] border-0 font-mono-editorial text-[10px] font-semibold uppercase tracking-[0.06em] cursor-pointer disabled:opacity-55 transition-colors"
+                className="touch-target shrink-0 h-7 px-2.5 rounded-lg bg-[#f3efe8] hover:bg-white text-[#171614] border-0 font-mono-editorial text-[10px] font-semibold uppercase tracking-[0.06em] cursor-pointer disabled:opacity-55 transition-colors"
               >
                 {returningThis ? 'Saving…' : 'Returned'}
               </button>
@@ -437,7 +437,7 @@ export const NowReadingPill: React.FC<NowReadingPillProps> = ({
                 type="button"
                 disabled={!noteDirty || savingThisNote}
                 onClick={handleSaveNote}
-                className={`h-6 px-2.5 rounded-md border font-mono-editorial text-[10px] tracking-[0.04em] transition-colors ${
+                className={`touch-target h-6 px-2.5 rounded-md border font-mono-editorial text-[10px] tracking-[0.04em] transition-colors ${
                   noteDirty && !savingThisNote
                     ? 'bg-[#e2729b]/18 hover:bg-[#e2729b]/28 border-[#e2729b]/50 text-[#f4f1ea] cursor-pointer'
                     : 'bg-transparent border-[#f4f1ea]/10 text-[#6f6a62] cursor-default opacity-60'
@@ -464,7 +464,7 @@ export const NowReadingPill: React.FC<NowReadingPillProps> = ({
                 setOpen(false);
                 onEdit(book);
               }}
-              className="bg-transparent border-0 p-0 text-[12px] text-[#c9c4ba] hover:text-[#f4f1ea] underline underline-offset-4 decoration-[#f4f1ea]/25 hover:decoration-[#f4f1ea] cursor-pointer transition-colors"
+              className="touch-target inline-flex items-center bg-transparent border-0 p-0 text-[12px] text-[#c9c4ba] hover:text-[#f4f1ea] underline underline-offset-4 decoration-[#f4f1ea]/25 hover:decoration-[#f4f1ea] cursor-pointer transition-colors"
             >
               Edit details…
             </button>
@@ -476,7 +476,7 @@ export const NowReadingPill: React.FC<NowReadingPillProps> = ({
                   setOpen(false);
                   onFind(book);
                 }}
-                className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/40 text-[#f4f1ea] text-[12px] font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                className="touch-target inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/40 text-[#f4f1ea] text-[12px] font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors"
               >
                 <MagnifyingGlass size={13} weight="bold" />
                 <span>{cta.label}</span>
@@ -487,7 +487,7 @@ export const NowReadingPill: React.FC<NowReadingPillProps> = ({
                 target="_blank"
                 rel="noreferrer"
                 onClick={() => setOpen(false)}
-                className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/40 text-[#f4f1ea] text-[12px] font-medium no-underline cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                className="touch-target inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/40 text-[#f4f1ea] text-[12px] font-medium no-underline cursor-pointer whitespace-nowrap shrink-0 transition-colors"
               >
                 <BookOpen size={13} weight="bold" />
                 <span>{cta.label}</span>
@@ -499,7 +499,7 @@ export const NowReadingPill: React.FC<NowReadingPillProps> = ({
                   setOpen(false);
                   onRead(book);
                 }}
-                className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/40 text-[#f4f1ea] text-[12px] font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                className="touch-target inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/40 text-[#f4f1ea] text-[12px] font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors"
               >
                 <BookOpen size={13} weight="bold" />
                 <span>{cta.label}</span>

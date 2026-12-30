@@ -243,7 +243,7 @@ const NominateDialog: React.FC<NominateDialogProps> = ({ result, clubs, onNomina
             disabled={busy}
             onClick={onClose}
             aria-label="Close"
-            className="w-8 h-8 rounded-full grid place-items-center bg-[#f4f1ea]/[0.05] hover:bg-[#f4f1ea]/[0.1] border-0 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer transition-colors disabled:opacity-40"
+            className="touch-target-sq w-11 h-11 md:w-8 md:h-8 rounded-full grid place-items-center bg-[#f4f1ea]/[0.05] hover:bg-[#f4f1ea]/[0.1] border-0 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer transition-colors disabled:opacity-40"
           >
             <X size={15} />
           </button>
@@ -328,7 +328,7 @@ const NominateDialog: React.FC<NominateDialogProps> = ({ result, clubs, onNomina
                 type="button"
                 disabled={busy}
                 onClick={handleCreatePollAndNominate}
-                className="h-9 px-3.5 rounded-xl bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[12px] font-medium cursor-pointer transition-colors disabled:opacity-50"
+                className="touch-target h-11 md:h-9 px-3.5 rounded-xl bg-[#a8385f] hover:bg-[#be406c] border border-[#e2729b]/45 text-[#f4f1ea] text-[12px] font-medium cursor-pointer transition-colors disabled:opacity-50"
               >
                 {submittingId === '__new__' ? 'Starting poll…' : 'Start “Next Pick” poll & nominate'}
               </button>
@@ -344,7 +344,7 @@ const NominateDialog: React.FC<NominateDialogProps> = ({ result, clubs, onNomina
                     type="button"
                     disabled={busy}
                     onClick={() => handleNominateToPoll(poll)}
-                    className="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl bg-[#12110f] hover:bg-[#1e1d1b] border border-[#f4f1ea]/10 hover:border-[#e2729b]/50 text-left cursor-pointer transition-colors disabled:opacity-50"
+                    className="w-full min-h-11 flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl bg-[#12110f] hover:bg-[#1e1d1b] border border-[#f4f1ea]/10 hover:border-[#e2729b]/50 text-left cursor-pointer transition-colors disabled:opacity-50"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="text-[13px] font-medium text-[#f4f1ea] truncate">{poll.title}</div>
@@ -416,7 +416,7 @@ export const DigView: React.FC<DigViewProps> = ({
     return map;
   }, [sourceStats]);
 
-  // Dismiss Directories dropdown on Escape or outside click.
+  // Dismiss Directories dropdown on Escape or outside tap/click.
   useEffect(() => {
     if (!dirMenuOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -426,16 +426,16 @@ export const DigView: React.FC<DigViewProps> = ({
         dirTriggerRef.current?.focus();
       }
     };
-    const onPointerDown = (e: MouseEvent) => {
+    const onPointerDown = (e: Event) => {
       if (dirMenuRef.current && !dirMenuRef.current.contains(e.target as Node)) {
         setDirMenuOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('pointerdown', onPointerDown);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
-      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('pointerdown', onPointerDown);
     };
   }, [dirMenuOpen]);
 
@@ -564,12 +564,12 @@ export const DigView: React.FC<DigViewProps> = ({
       </header>
 
       {/* Row 2: [Search | TBR (N)] leading · Directories trailing */}
-      <div className="flex items-center justify-between gap-2 min-h-9 mb-3.5">
+      <div className="flex items-center justify-between gap-2 min-h-11 md:min-h-9 mb-3.5">
         <DigTabs current="dig" tbrCount={tbr.length} onOpen={onOpenTab} />
         <button
           type="button"
           onClick={onOpenDirectories}
-          className="h-9 inline-flex items-center gap-2 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/14 rounded-lg px-3 font-mono-editorial text-[11px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors whitespace-nowrap shrink-0"
+          className="touch-target h-11 md:h-9 inline-flex items-center gap-2 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/14 rounded-lg px-3 font-mono-editorial text-[11px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors whitespace-nowrap shrink-0"
         >
           <Globe size={14} className="text-[#c9c4ba] shrink-0" />
           <span>Directories</span>
@@ -586,9 +586,9 @@ export const DigView: React.FC<DigViewProps> = ({
       {/* Row 3 (wide >= 1100px: Search + Dig + Directories dropdown + [grid|list] all inline; narrow < 1100px: Search on Row 3, controls cleanly on Row 4) */}
       <div className="flex flex-col min-[1100px]:flex-row min-[1100px]:items-center gap-2.5 mb-5">
         <form onSubmit={handleSubmit} className="flex items-center gap-2 flex-1 min-w-0">
-          <div className="flex-1 min-w-0 h-10 flex items-center gap-2 bg-[#12110f] border border-[#f4f1ea]/15 rounded-[10px] pl-3 pr-1.5 shadow-[inset_0_2px_5px_rgba(0,0,0,0.24)] focus-within:border-[#e2729b] focus-within:shadow-[0_0_0_3px_rgba(226,114,155,0.14)] transition-all">
+          <div className="touch-group flex-1 min-w-0 min-h-11 md:min-h-0 md:h-10 flex items-center gap-2 bg-[#12110f] border border-[#f4f1ea]/15 rounded-[10px] pl-3 pr-0.5 md:pr-1.5 shadow-[inset_0_2px_5px_rgba(0,0,0,0.24)] focus-within:border-[#e2729b] focus-within:shadow-[0_0_0_3px_rgba(226,114,155,0.14)] transition-all">
             <MagnifyingGlass size={15} className="text-[#e2729b] shrink-0 pointer-events-none" />
-            <div className="hidden sm:flex items-center h-8 shrink-0">
+            <div className="hidden sm:flex items-center h-8 touch-group shrink-0">
               <FolioSelect
                 variant="ghost"
                 align="left"
@@ -608,7 +608,7 @@ export const DigView: React.FC<DigViewProps> = ({
               aria-label="Search your directories"
               maxLength={200}
               enterKeyHint="search"
-              className="flex-1 min-w-0 bg-transparent text-[#f4f1ea] placeholder:text-[#8f887d] border-0 py-1.5 text-[13px] focus:outline-none"
+              className="flex-1 min-w-0 bg-transparent text-[#f4f1ea] placeholder:text-[#8f887d] border-0 py-2 md:py-1.5 text-[13px] focus:outline-none"
             />
             <span className="w-px h-[20px] bg-[#f4f1ea]/12 shrink-0" aria-hidden="true" />
             <button
@@ -616,7 +616,7 @@ export const DigView: React.FC<DigViewProps> = ({
               onClick={onOpenScanner}
               title="Scan a barcode or upload a file"
               aria-label="Scan a barcode or upload a file"
-              className="w-8 h-8 rounded-[7px] border-0 bg-transparent hover:bg-[#1e1d1b] text-[#8f887d] hover:text-[#f4f1ea] grid place-items-center cursor-pointer shrink-0 transition-colors"
+              className="touch-target-sq w-11 h-11 md:w-8 md:h-8 rounded-[7px] border-0 bg-transparent hover:bg-[#1e1d1b] text-[#8f887d] hover:text-[#f4f1ea] grid place-items-center cursor-pointer shrink-0 transition-colors"
             >
               <Barcode size={17} />
             </button>
@@ -627,7 +627,7 @@ export const DigView: React.FC<DigViewProps> = ({
             type="submit"
             disabled={searching}
             aria-label={searching ? 'Searching directories' : 'Dig'}
-            className="relative h-10 inline-flex items-center justify-center bg-[#a8385f]/20 hover:bg-[#a8385f] border border-[#e2729b]/40 hover:border-[#e2729b] text-[#e99ab5] hover:text-[#f4f1ea] text-[13px] font-medium px-4 rounded-[10px] cursor-pointer whitespace-nowrap shrink-0 transition-colors disabled:opacity-75 disabled:cursor-wait"
+            className="touch-target relative h-11 md:h-10 min-w-11 inline-flex items-center justify-center bg-[#a8385f]/20 hover:bg-[#a8385f] border border-[#e2729b]/40 hover:border-[#e2729b] text-[#e99ab5] hover:text-[#f4f1ea] text-[13px] font-medium px-4 rounded-[10px] cursor-pointer whitespace-nowrap shrink-0 transition-colors disabled:opacity-75 disabled:cursor-wait"
           >
             <span className={searching ? 'invisible' : ''}>Dig</span>
             {searching && (
@@ -647,7 +647,7 @@ export const DigView: React.FC<DigViewProps> = ({
               aria-haspopup="menu"
               aria-expanded={dirMenuOpen}
               onClick={() => setDirMenuOpen((open) => !open)}
-              className="h-10 w-full min-[1100px]:w-auto min-[1100px]:max-w-[220px] inline-flex items-center justify-between gap-2 bg-[#12110f] hover:bg-[#1e1d1b] border border-[#f4f1ea]/15 hover:border-[#f4f1ea]/25 rounded-[10px] px-3 font-mono-editorial text-[11px] text-[#f4f1ea] cursor-pointer transition-colors min-w-0"
+              className="touch-target h-11 md:h-10 w-full min-[1100px]:w-auto min-[1100px]:max-w-[220px] inline-flex items-center justify-between gap-2 bg-[#12110f] hover:bg-[#1e1d1b] border border-[#f4f1ea]/15 hover:border-[#f4f1ea]/25 rounded-[10px] px-3 font-mono-editorial text-[11px] text-[#f4f1ea] cursor-pointer transition-colors min-w-0"
             >
               <span className="inline-flex items-center gap-2 min-w-0">
                 <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${triggerDotClass}`} aria-hidden="true" />
@@ -673,7 +673,7 @@ export const DigView: React.FC<DigViewProps> = ({
                   role="menuitemradio"
                   aria-checked={effectiveSource === 'all'}
                   onClick={() => selectDirectorySource('all')}
-                  className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg border-0 text-left cursor-pointer transition-colors ${
+                  className={`touch-target w-full min-h-11 md:min-h-0 flex items-center gap-2.5 px-2.5 py-2 rounded-lg border-0 text-left cursor-pointer transition-colors ${
                     effectiveSource === 'all'
                       ? 'bg-[#262421] text-[#f4f1ea]'
                       : 'bg-transparent text-[#c9c4ba] hover:bg-[#f4f1ea]/[0.05] hover:text-[#f4f1ea]'
@@ -708,7 +708,7 @@ export const DigView: React.FC<DigViewProps> = ({
                         aria-checked={active}
                         title={stat && !stat.ok ? `${dir.name}: ${stat.error || 'offline'}` : dir.name}
                         onClick={() => selectDirectorySource(dir.id)}
-                        className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg border-0 text-left cursor-pointer transition-colors ${
+                        className={`touch-target w-full min-h-11 md:min-h-0 flex items-center gap-2.5 px-2.5 py-2 rounded-lg border-0 text-left cursor-pointer transition-colors ${
                           active
                             ? 'bg-[#262421] text-[#f4f1ea]'
                             : 'bg-transparent text-[#c9c4ba] hover:bg-[#f4f1ea]/[0.05] hover:text-[#f4f1ea]'
@@ -740,7 +740,7 @@ export const DigView: React.FC<DigViewProps> = ({
                     setDirMenuOpen(false);
                     onOpenDirectories();
                   }}
-                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg border-0 bg-transparent hover:bg-[#f4f1ea]/[0.05] font-mono-editorial text-[11px] text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer transition-colors"
+                  className="touch-target w-full min-h-11 md:min-h-0 flex items-center gap-2 px-2.5 py-2 rounded-lg border-0 bg-transparent hover:bg-[#f4f1ea]/[0.05] font-mono-editorial text-[11px] text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer transition-colors"
                 >
                   <SlidersHorizontal size={12} className="shrink-0" />
                   <span className="truncate">Manage directories…</span>
@@ -764,7 +764,7 @@ export const DigView: React.FC<DigViewProps> = ({
           <div
             role="group"
             aria-label="Layout"
-            className="h-10 shrink-0 inline-flex items-center bg-[#12110f] border border-[#f4f1ea]/12 rounded-[10px] p-[3px] gap-0.5"
+            className="touch-group min-h-11 md:min-h-0 md:h-10 shrink-0 inline-flex items-center bg-[#12110f] border border-[#f4f1ea]/12 rounded-[10px] p-0.5 md:p-[3px] gap-0.5"
           >
             {(['grid', 'list'] as const).map((id) => (
               <button
@@ -774,7 +774,7 @@ export const DigView: React.FC<DigViewProps> = ({
                 aria-pressed={layout === id}
                 aria-label={id === 'grid' ? 'Show as a grid' : 'Show as a list'}
                 title={id === 'grid' ? 'Grid' : 'List'}
-                className={`w-8 h-full grid place-items-center rounded-[7px] border-0 cursor-pointer transition-colors ${
+                className={`touch-target-sq w-11 h-11 md:w-8 md:h-full grid place-items-center rounded-[7px] border-0 cursor-pointer transition-colors ${
                   layout === id ? 'bg-[#262421] text-[#f4f1ea]' : 'bg-transparent text-[#8f887d] hover:text-[#f4f1ea]'
                 }`}
               >
@@ -807,7 +807,7 @@ export const DigView: React.FC<DigViewProps> = ({
               setQuery(suggestion);
               runSearch(suggestion, selectedSource, scope);
             }}
-            className="bg-[#e2729b]/12 hover:bg-[#e2729b]/22 border border-[#e2729b]/40 rounded-full px-3 py-0.5 font-serif-editorial italic text-[13.5px] text-[#f4f1ea] cursor-pointer transition-colors"
+            className="touch-target min-h-11 md:min-h-0 bg-[#e2729b]/12 hover:bg-[#e2729b]/22 border border-[#e2729b]/40 rounded-full px-3.5 md:px-3 py-1 md:py-0.5 font-serif-editorial italic text-[13.5px] text-[#f4f1ea] cursor-pointer transition-colors"
           >
             {suggestion}
           </button>
@@ -829,7 +829,7 @@ export const DigView: React.FC<DigViewProps> = ({
           No matches yet. Try searching an author like “Jane Austen”, “Verne”, or “Dumas”, or add another OPDS directory.
         </div>
       ) : layout === 'list' ? (
-        <div className="max-h-[min(60dvh,620px)] overflow-y-auto overscroll-contain rounded-[10px] border border-[#f4f1ea]/10 bg-[#12110f]/45 px-4 sm:px-5 mb-7">
+        <div className="md:max-h-[min(60dvh,620px)] md:overflow-y-auto md:overscroll-contain rounded-[10px] border border-[#f4f1ea]/10 bg-[#12110f]/45 px-4 sm:px-5 mb-7">
           <ul className="list-none m-0 p-0">
             {editions.slice(0, RESULTS_SHOWN).map((edition, idx, arr) => {
               const [best] = edition.versions;
@@ -892,7 +892,7 @@ export const DigView: React.FC<DigViewProps> = ({
                           type="button"
                           onClick={() => setNominateTarget(best)}
                           title="Nominate to a Book Club poll"
-                          className="inline-flex items-center gap-1 bg-transparent border-0 p-0 font-mono-editorial text-[10.5px] text-[#8f887d] hover:text-[#e2729b] cursor-pointer transition-colors"
+                          className="touch-target min-h-11 md:min-h-0 inline-flex items-center gap-1 bg-transparent border-0 p-0 font-mono-editorial text-[10.5px] text-[#8f887d] hover:text-[#e2729b] cursor-pointer transition-colors"
                         >
                           <UsersThree size={12} />
                           <span>Nominate</span>
@@ -906,7 +906,7 @@ export const DigView: React.FC<DigViewProps> = ({
           </ul>
         </div>
       ) : (
-        <div className="max-h-[min(60dvh,620px)] overflow-y-auto overscroll-contain rounded-[10px] border border-[#f4f1ea]/10 bg-[#12110f]/45 px-4 sm:px-5 py-5 mb-7">
+        <div className="md:max-h-[min(60dvh,620px)] md:overflow-y-auto md:overscroll-contain rounded-[10px] border border-[#f4f1ea]/10 bg-[#12110f]/45 px-4 sm:px-5 py-5 mb-7">
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-x-5 gap-y-7">
             {editions.slice(0, RESULTS_SHOWN).map((edition) => {
               const [best] = edition.versions;
@@ -949,7 +949,7 @@ export const DigView: React.FC<DigViewProps> = ({
                       type="button"
                       onClick={() => setNominateTarget(best)}
                       title="Nominate to a Book Club poll"
-                      className="inline-flex items-center gap-1 bg-transparent border-0 p-0 font-mono-editorial text-[10px] text-[#6f6a62] hover:text-[#e2729b] cursor-pointer transition-colors"
+                      className="touch-target min-h-11 md:min-h-0 inline-flex items-center gap-1 bg-transparent border-0 p-0 font-mono-editorial text-[10px] text-[#6f6a62] hover:text-[#e2729b] cursor-pointer transition-colors"
                     >
                       <UsersThree size={11} />
                       <span>Nominate</span>
@@ -993,7 +993,7 @@ export const DigView: React.FC<DigViewProps> = ({
             No recent downloads yet. Tap “+ Fetch EPUB →” on any book above to pull it straight to your home server.
           </div>
         ) : (
-          <div className="max-h-[240px] overflow-y-auto overscroll-contain">
+          <div className="md:max-h-[240px] md:overflow-y-auto md:overscroll-contain">
             {queue.map((job) => (
               <div
                 key={job.id}
