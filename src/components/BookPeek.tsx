@@ -24,7 +24,7 @@ interface BookPeekProps {
 }
 
 /** How long the book takes to travel back (.peek-book in index.css). */
-const TRAVEL_MS = 460;
+const TRAVEL_MS = 360;
 
 // ── Where the book is ──
 
@@ -34,20 +34,35 @@ interface Spot {
   scale: number;
 }
 
+function readSafeAreaInsets(): { top: number; bottom: number } {
+  if (typeof document === 'undefined' || !document.body) return { top: 0, bottom: 0 };
+  const probe = document.createElement('div');
+  probe.style.cssText =
+    'position:fixed;visibility:hidden;pointer-events:none;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);';
+  document.body.appendChild(probe);
+  const cs = window.getComputedStyle(probe);
+  const top = Number.parseFloat(cs.paddingTop) || 0;
+  const bottom = Number.parseFloat(cs.paddingBottom) || 0;
+  probe.remove();
+  return { top, bottom };
+}
+
 /** The book is laid out as large as it lies open, and is scaled down everywhere else. */
 function measure() {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
   const phone = vw < 768;
-  const top = 58;
-  const room = Math.max(200, vh - top - 92);
-  const widest = phone ? Math.min(vw - 24, 460) : Math.min(430, (vw - 96) / 2);
+  const safe = readSafeAreaInsets();
+  const top = (phone ? 68 : 76) + safe.top;
+  const bottom = (phone ? 104 : 108) + safe.bottom;
+  const room = Math.max(200, vh - top - bottom);
+  const widest = phone ? Math.min(vw - 32, 460) : Math.min(430, (vw - 112) / 2);
   const h = Math.round(Math.min(room, widest * 1.5));
   const w = Math.round(Math.max(h / 1.5, Math.min(widest, 260)));
 
-  const heldHeight = phone ? Math.max(110, Math.min(210, vh * 0.24)) : Math.min(340, room);
+  const heldHeight = phone ? Math.max(110, Math.min(206, vh * 0.23)) : Math.min(340, room);
   const scale = heldHeight / h;
-  const total = Math.min(880, vw - 64);
+  const total = Math.min(880, vw - 80);
   const column = 250;
   const open: Spot = {
     x: Math.round(phone ? (vw - w) / 2 : vw / 2),
@@ -61,7 +76,7 @@ function measure() {
   };
   const details = phone
     ? { left: 0, right: 0, top: top + heldHeight + 14, bottom: 0 }
-    : { left: (vw - total) / 2 + column + 44, width: total - column - 44, top: 0, bottom: 0 };
+    : { left: (vw - total) / 2 + column + 44, width: total - column - 44, top: 24, bottom: 24 };
   return { w, h, phone, open, held, details };
 }
 
@@ -209,7 +224,7 @@ export const BookPeek: React.FC<BookPeekProps> = ({ versions, origin, desk, onCl
     // The page may have scrolled or changed underneath.
     setHome(spotOf(origin, measure().w));
     setStage('back');
-    leaving.current = window.setTimeout(onClose, TRAVEL_MS);
+    leaving.current = window.setTimeout(onClose, window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : TRAVEL_MS);
   }, [origin, onClose]);
 
   // Keys are taken before the page underneath sees them.
@@ -286,8 +301,10 @@ export const BookPeek: React.FC<BookPeekProps> = ({ versions, origin, desk, onCl
     >
       <div
         onMouseDown={() => (open ? setStage('held') : putBack())}
-        className={`peek-fade absolute inset-0 bg-[#0d0c0b]/97 ${away ? 'opacity-0' : ''}`}
-      />
+        className={`peek-fade absolute inset-0 bg-black/75 backdrop-blur-sm ${away ? 'opacity-0' : ''}`}
+      >
+        <div className="absolute inset-0 md:inset-4 md:rounded-[32px] bg-[#0f0e0d]/96 md:border md:border-[#f4f1ea]/12 md:shadow-2xl" />
+      </div>
 
       {/* What the book is, and the copies there are of it */}
       <div
@@ -297,7 +314,7 @@ export const BookPeek: React.FC<BookPeekProps> = ({ versions, origin, desk, onCl
           stage === 'held' ? '' : 'opacity-0 translate-y-3'
         }`}
       >
-        <div className="pointer-events-auto w-full max-h-full overflow-y-auto overscroll-contain no-scrollbar px-5 md:px-0 pb-[calc(2rem+env(safe-area-inset-bottom,0px))] md:py-14 text-center md:text-left">
+        <div className="pointer-events-auto w-full max-h-full overflow-y-auto overscroll-contain no-scrollbar px-5 md:px-0 pb-[calc(2rem+env(safe-area-inset-bottom,0px))] md:py-16 text-center md:text-left">
           <h2 className="font-serif-editorial italic font-normal text-[25px] md:text-[32px] leading-[1.12] text-[#f4f1ea] m-0">
             {best.title}
           </h2>
@@ -338,7 +355,7 @@ export const BookPeek: React.FC<BookPeekProps> = ({ versions, origin, desk, onCl
                       <button
                         type="button"
                         onClick={() => lookInside(version)}
-                        className="group w-full flex items-center gap-3 py-3 px-0 bg-transparent border-0 text-left cursor-pointer"
+                        className="group w-full min-h-11 flex items-center gap-3 py-3 px-0 bg-transparent border-0 text-left cursor-pointer"
                       >
                         {text}
                         <span className="shrink-0 inline-flex items-center gap-1.5 text-[12.5px] text-[#e2729b] group-hover:text-[#f4f1ea] transition-colors">
@@ -372,6 +389,7 @@ export const BookPeek: React.FC<BookPeekProps> = ({ versions, origin, desk, onCl
       <div className={`peek-book ${open ? 'opened' : ''} ${stage === 'back' && !home ? 'opacity-0' : ''}`} style={bookStyle}>
         <Book3D
           title={best.title}
+          author={best.author}
           coverUrl={api.searchCoverSrc(best.coverUrl || versions.find((version) => version.coverUrl)?.coverUrl || '')}
           spineColor={best.spineColor || undefined}
           spineDark={best.spineDark || undefined}
@@ -384,33 +402,36 @@ export const BookPeek: React.FC<BookPeekProps> = ({ versions, origin, desk, onCl
         />
       </div>
 
-      {/* Below the open book */}
+      {/* Below the open book — concentric floating control pill (22px inner pills + 8px padding = 30px outer radius) */}
       <div
         inert={!open}
-        className={`peek-fade absolute inset-x-0 bottom-0 flex items-center justify-between md:justify-center gap-3 md:gap-8 px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] ${
-          open ? '' : 'opacity-0 translate-y-3 pointer-events-none'
+        className={`peek-fade absolute inset-x-0 bottom-0 flex justify-center px-3.5 pt-2 pb-[calc(0.875rem+env(safe-area-inset-bottom,0px))] md:px-7 md:pb-7 pointer-events-none ${
+          open ? '' : 'opacity-0 translate-y-3'
         }`}
       >
-        <button
-          type="button"
-          onClick={() => setStage('held')}
-          className="h-11 inline-flex items-center gap-2 bg-transparent border-0 px-1 text-[13px] text-[#c9c4ba] hover:text-[#f4f1ea] whitespace-nowrap cursor-pointer"
-        >
-          <ArrowLeft size={15} />
-          <span className="max-[359px]:sr-only">{versions.length > 1 ? 'Other copies' : 'Close the book'}</span>
-        </button>
-        <ResultActions key={chosen.id} item={chosen} desk={desk} look="buttons" />
+        <div className="pointer-events-auto w-full md:w-auto max-w-[540px] flex items-center justify-between md:justify-center gap-2.5 md:gap-4 p-2 rounded-[30px] bg-[#1a1917]/92 backdrop-blur-md border border-[#f4f1ea]/12 shadow-2xl">
+          <button
+            type="button"
+            onClick={() => setStage('held')}
+            className="h-11 inline-flex items-center gap-2 rounded-full bg-transparent hover:bg-[#f4f1ea]/[0.07] border border-transparent hover:border-[#f4f1ea]/10 px-3.5 text-[13px] text-[#c9c4ba] hover:text-[#f4f1ea] whitespace-nowrap cursor-pointer transition-colors"
+          >
+            <ArrowLeft size={15} />
+            <span className="max-[359px]:sr-only">{versions.length > 1 ? 'Other copies' : 'Close the book'}</span>
+          </button>
+          <ResultActions key={chosen.id} item={chosen} desk={desk} look="buttons" />
+        </div>
       </div>
 
+      {/* Concentric circular close button: 20px radius + 12px corner inset = 32px modal corner radius on desktop */}
       <button
         type="button"
         onClick={putBack}
         aria-label="Put the book back"
-        className={`peek-fade absolute top-[calc(0.4rem+env(safe-area-inset-top,0px))] right-3 w-11 h-11 grid place-items-center rounded-full bg-transparent border-0 text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer ${
+        className={`touch-target-sq peek-fade absolute top-[calc(0.875rem+env(safe-area-inset-top,0px))] right-[max(0.875rem,env(safe-area-inset-right,0px))] md:top-7 md:right-7 w-11 h-11 md:w-10 md:h-10 grid place-items-center rounded-full bg-[#1e1d1b]/85 hover:bg-[#262421] backdrop-blur-md border border-[#f4f1ea]/12 text-[#c9c4ba] hover:text-[#f4f1ea] shadow-lg cursor-pointer transition-colors ${
           away ? 'opacity-0' : ''
         }`}
       >
-        <X size={20} />
+        <X size={18} />
       </button>
     </div>
   );

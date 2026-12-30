@@ -205,6 +205,7 @@ export interface HealthInfo {
   books: number;
   activeDirectories: number;
   smtpConfigured: boolean;
+  kindleConfigured?: boolean;
 }
 
 /** What the server sends in place of a stored password or API key. */
@@ -212,3 +213,142 @@ export const SECRET_MASK = '••••••••';
 
 export const VIEW_IDS = ['journal', 'library', 'ledger', 'dig', 'tbr', 'add', 'directories'] as const;
 export type ViewId = (typeof VIEW_IDS)[number];
+
+export type ClubTab = 'club' | 'chat' | 'polls' | 'shelf';
+
+export interface ClubProfile {
+  id: string;
+  display_name: string;
+  avatar_color: string;
+  auth_provider: string;
+  created_at: string;
+}
+
+export interface ClubAuthConfig {
+  localEnabled: boolean;
+  googleEnabled: boolean;
+  appleEnabled: boolean;
+  proxyIdentityActive: boolean;
+}
+
+export interface ClubPick {
+  title: string;
+  author: string;
+  cover_url: string;
+  spine_color: string;
+  spine_dark?: string;
+  isbn?: string;
+  year?: string;
+  pages?: number;
+  download_url?: string;
+  source_name?: string;
+  book_id?: string | null;
+}
+
+export interface ClubSummary {
+  id: string;
+  name: string;
+  accent_color: string;
+  invite_code: string;
+  current_pick: ClubPick | null;
+  meeting_at: string;
+  checkpoint_label: string;
+  created_by: string;
+  created_at: string;
+  role: 'host' | 'member';
+  member_count: number;
+  unread_count: number;
+  my_progress: number;
+  my_status: ReadingStatus;
+  share_progress: boolean;
+}
+
+export interface ClubMember {
+  profile_id: string;
+  display_name: string;
+  avatar_color: string;
+  role: 'host' | 'member';
+  reading_progress: number | null;
+  reading_status: ReadingStatus | null;
+  share_progress: boolean;
+  last_seen_at: string;
+  joined_at: string;
+  is_me: boolean;
+}
+
+export interface ClubThread {
+  id: string;
+  club_id: string;
+  title: string;
+  min_progress_pct: number;
+  is_general: boolean;
+  created_by: string;
+  created_at: string;
+  message_count: number;
+  last_message_at: string | null;
+  last_preview: string;
+  locked_for_me: boolean;
+}
+
+export interface ClubMessage {
+  id: string;
+  club_id: string;
+  thread_id: string;
+  profile_id: string;
+  author_name: string;
+  author_color: string;
+  body: string;
+  quote_text: string;
+  quote_chapter: string;
+  created_at: string;
+}
+
+export interface ClubPollOption {
+  id: string;
+  title: string;
+  author: string;
+  cover_url: string;
+  nominated_by_name?: string;
+  source_name?: string;
+  spine_color?: string;
+  vote_count: number;
+  voter_ids: string[];
+  voted_by_me: boolean;
+}
+
+export interface ClubPoll {
+  id: string;
+  club_id: string;
+  title: string;
+  status: 'open' | 'closed';
+  is_closed: boolean;
+  my_vote_option_id: string | null;
+  created_at: string;
+  closes_at: string | null;
+  options: ClubPollOption[];
+}
+
+export interface ClubCopy {
+  id: string;
+  club_id: string;
+  profile_id: string;
+  owner_name: string;
+  owner_color: string;
+  book_id: string | null;
+  title: string;
+  author: string;
+  condition_note: string;
+  status: 'available' | 'lent';
+  borrower_name: string;
+  created_at: string;
+  is_mine: boolean;
+  is_borrowed_by_me?: boolean;
+}
+
+export interface ClubDetail {
+  club: ClubSummary;
+  members: ClubMember[];
+  threads: ClubThread[];
+  polls: ClubPoll[];
+  copies: ClubCopy[];
+}

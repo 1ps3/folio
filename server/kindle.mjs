@@ -82,7 +82,15 @@ export function copyToCwaIngest(filePath, baseName) {
 
 /** True when someone pointed Folio at Calibre-Web-Automated: docker-compose.yml does, or the setting under Directories. */
 export function usesCwa(settings) {
-  return Boolean(process.env.CWA_INGEST_DIR || (settings.cwaIngestDir || '').trim());
+  return Boolean(process.env.CWA_INGEST_DIR || (settings?.cwaIngestDir || '').trim());
+}
+
+/** True when Send-to-Kindle is usable via Calibre-Web-Automated ingest or direct SMTP + Kindle email. */
+export function isKindleConfigured(settings = getSettingsMap()) {
+  return (
+    usesCwa(settings) ||
+    (Boolean((settings?.smtpHost || '').trim()) && Boolean((settings?.kindleEmail || '').trim()))
+  );
 }
 
 /** True when an address refers strictly to this machine's loopback interface. */

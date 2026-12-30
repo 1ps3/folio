@@ -313,11 +313,23 @@ export function storeCoverImage(bookId, body) {
   return `/data/covers/${name}`;
 }
 
-/** Deletes a stored cover that no book, shelved or to be read, shows any more. The bundled sample covers are never touched. */
+/** Deletes a stored cover that no book, TBR entry, or Book Club shows any more. The bundled sample covers are never touched. */
 export function dropUnusedCover(coverUrl) {
   const match = /^\/data\/covers\/([A-Za-z0-9_-][A-Za-z0-9._-]*\.(?:jpg|jpeg|png|webp|gif))$/i.exec(String(coverUrl || ''));
   if (!match) return;
-  if (db.prepare('SELECT 1 FROM books WHERE LOWER(cover_url) = LOWER(?) LIMIT 1').get(match[0])) return;
-  if (db.prepare('SELECT 1 FROM tbr WHERE LOWER(cover_url) = LOWER(?) LIMIT 1').get(match[0])) return;
+  const target = match[0];
+  if (db.prepare('SELECT 1 FROM books WHERE LOWER(cover_url) = LOWER(?) LIMIT 1').get(target)) return;
+  if (db.prepare('SELECT 1 FROM tbr WHERE LOWER(cover_url) = LOWER(?) LIMIT 1').get(target)) return;
+  if (db.prepare('SELECT 1 FROM club_poll_options WHERE LOWER(cover_url) = LOWER(?) LIMIT 1').get(target)) return;
+  const targetLower = target.toLowerCase();
+  const clubPicks = db.prepare("SELECT current_pick_json FROM clubs WHERE current_pick_json <> ''").all();
+  for (const row of clubPicks) {
+    try {
+      const pick = JSON.parse(row.current_pick_json);
+      if (typeof pick?.cover_url === 'string' && pick.cover_url.toLowerCase() === targetLower) return;
+    } catch {
+      // Ignore malformed JSON.
+    }
+  }
   removeQuietly(path.join(COVER_CACHE_DIR, match[1]));
 }

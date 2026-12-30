@@ -98,6 +98,12 @@ db.exec(`
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 
+  CREATE TABLE IF NOT EXISTS library_rooms (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    payload TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -123,6 +129,115 @@ db.exec(`
 
   CREATE INDEX IF NOT EXISTS idx_books_shelf_slot ON books (shelf_id, slot_index);
   CREATE INDEX IF NOT EXISTS idx_queue_jobs_created ON queue_jobs (created_at);
+
+  -- Book Clubs: additive tables safe on pre-existing folio.db databases.
+  CREATE TABLE IF NOT EXISTS club_profiles (
+    id TEXT PRIMARY KEY,
+    display_name TEXT NOT NULL,
+    avatar_color TEXT NOT NULL DEFAULT '#e2729b',
+    auth_provider TEXT NOT NULL DEFAULT 'local',
+    auth_subject TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS clubs (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    accent_color TEXT NOT NULL DEFAULT '#e2729b',
+    invite_code TEXT NOT NULL UNIQUE,
+    current_pick_json TEXT NOT NULL DEFAULT '',
+    meeting_at TEXT NOT NULL DEFAULT '',
+    checkpoint_label TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS club_members (
+    club_id TEXT NOT NULL REFERENCES clubs(id) ON DELETE CASCADE,
+    profile_id TEXT NOT NULL REFERENCES club_profiles(id) ON DELETE CASCADE,
+    role TEXT NOT NULL DEFAULT 'member',
+    reading_progress INTEGER NOT NULL DEFAULT 0,
+    reading_status TEXT NOT NULL DEFAULT 'unread',
+    share_progress INTEGER NOT NULL DEFAULT 1,
+    last_seen_at TEXT NOT NULL DEFAULT (datetime('now')),
+    joined_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (club_id, profile_id)
+  );
+
+  CREATE TABLE IF NOT EXISTS club_threads (
+    id TEXT PRIMARY KEY,
+    club_id TEXT NOT NULL REFERENCES clubs(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    min_progress_pct INTEGER NOT NULL DEFAULT 0,
+    is_general INTEGER NOT NULL DEFAULT 0,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS club_messages (
+    id TEXT PRIMARY KEY,
+    club_id TEXT NOT NULL REFERENCES clubs(id) ON DELETE CASCADE,
+    thread_id TEXT NOT NULL REFERENCES club_threads(id) ON DELETE CASCADE,
+    profile_id TEXT NOT NULL REFERENCES club_profiles(id) ON DELETE CASCADE,
+    body TEXT NOT NULL,
+    quote_text TEXT NOT NULL DEFAULT '',
+    quote_chapter TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS club_polls (
+    id TEXT PRIMARY KEY,
+    club_id TEXT NOT NULL REFERENCES clubs(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS club_poll_options (
+    id TEXT PRIMARY KEY,
+    poll_id TEXT NOT NULL REFERENCES club_polls(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    author TEXT NOT NULL DEFAULT '',
+    cover_url TEXT NOT NULL DEFAULT '',
+    source_name TEXT NOT NULL DEFAULT '',
+    download_url TEXT NOT NULL DEFAULT '',
+    spine_color TEXT NOT NULL DEFAULT '#7d1d1c',
+    nominated_by TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS club_poll_votes (
+    poll_id TEXT NOT NULL REFERENCES club_polls(id) ON DELETE CASCADE,
+    option_id TEXT NOT NULL REFERENCES club_poll_options(id) ON DELETE CASCADE,
+    profile_id TEXT NOT NULL REFERENCES club_profiles(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (poll_id, profile_id)
+  );
+
+  CREATE TABLE IF NOT EXISTS club_copies (
+    id TEXT PRIMARY KEY,
+    club_id TEXT NOT NULL REFERENCES clubs(id) ON DELETE CASCADE,
+    profile_id TEXT NOT NULL REFERENCES club_profiles(id) ON DELETE CASCADE,
+    book_id TEXT,
+    title TEXT NOT NULL,
+    author TEXT NOT NULL DEFAULT '',
+    condition_note TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'available',
+    borrower_name TEXT NOT NULL DEFAULT '',
+    borrower_profile_id TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_club_profiles_auth ON club_profiles (auth_provider, auth_subject);
+  CREATE INDEX IF NOT EXISTS idx_club_members_profile ON club_members (profile_id, joined_at);
+  CREATE INDEX IF NOT EXISTS idx_club_threads_club ON club_threads (club_id, is_general DESC, min_progress_pct ASC, created_at ASC);
+  CREATE INDEX IF NOT EXISTS idx_club_messages_thread ON club_messages (thread_id, created_at ASC);
+  CREATE INDEX IF NOT EXISTS idx_club_messages_club_created ON club_messages (club_id, created_at);
+  CREATE INDEX IF NOT EXISTS idx_club_polls_club ON club_polls (club_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_club_poll_options_poll ON club_poll_options (poll_id, created_at ASC);
+  CREATE INDEX IF NOT EXISTS idx_club_poll_votes_option ON club_poll_votes (option_id);
+  CREATE INDEX IF NOT EXISTS idx_club_copies_club ON club_copies (club_id, created_at DESC);
 `);
 
 // Columns that came after the first release, added to a library that lacks them.
@@ -146,6 +261,13 @@ const LATER_BOOK_COLUMNS = {
   const present = new Set(db.prepare('PRAGMA table_info(books)').all().map(({ name }) => name));
   for (const [name, type] of Object.entries(LATER_BOOK_COLUMNS)) {
     if (!present.has(name)) db.exec(`ALTER TABLE books ADD COLUMN ${name} ${type}`);
+  }
+}
+
+{
+  const present = new Set(db.prepare('PRAGMA table_info(club_copies)').all().map(({ name }) => name));
+  if (!present.has('borrower_profile_id')) {
+    db.exec("ALTER TABLE club_copies ADD COLUMN borrower_profile_id TEXT NOT NULL DEFAULT ''");
   }
 }
 
@@ -367,13 +489,16 @@ export const SETTING_KEYS = [
 
 export function getSettingsMap() {
   const rows = db.prepare('SELECT key, value FROM settings').all();
-  const all = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+  const all = Object.fromEntries(
+    rows.filter((r) => !String(r.key).startsWith('_')).map((r) => [r.key, r.value])
+  );
   return Object.fromEntries(SETTING_KEYS.map((k) => [k, all[k] ?? '']));
 }
 
 export function setSettingsMap(patch) {
   const stmt = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
   for (const key of SETTING_KEYS) {
+    if (key.startsWith('_')) continue;
     const v = patch[key];
     if (v !== undefined && v !== null) {
       stmt.run(key, String(v));
@@ -398,6 +523,20 @@ export function internalSecret(name) {
 }
 
 /**
+ * Persistent 32-byte hex HMAC secret for signing Book Club profile cookies.
+ * Stored under internal `_clubCookieSecret`, which is never exposed or writable via /api/settings.
+ */
+export function getOrCreateClubCookieSecret() {
+  const key = '_clubCookieSecret';
+  const existing = db.prepare('SELECT value FROM settings WHERE key = ?').get(key)?.value;
+  if (existing && /^[0-9a-f]{64}$/i.test(existing)) return existing;
+  const value = crypto.randomBytes(32).toString('hex');
+  db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+    .run(key, value);
+  return value;
+}
+
+/**
  * Where EPUBs are handed to Calibre-Web-Automated. A stored override wins only
  * while it is an absolute path on this machine, so a database created on
  * Windows keeps working when it is mounted into the Linux container.
@@ -410,15 +549,14 @@ export function effectiveCwaIngestDir(settings = getSettingsMap()) {
 // ── Books ──
 
 const SPINE_PALETTE = [
-  ['#7d1d1c', '#430d0c'],
-  ['#114b70', '#092a40'],
-  ['#2b3d4a', '#17222b'],
-  ['#6d5f50', '#3f362d'],
-  ['#4d4c36', '#2b2a1c'],
-  ['#4e3932', '#2b1e1a'],
-  ['#314a37', '#1c2c20'],
-  ['#4a243b', '#27111e'],
-  ['#6d371c', '#3d1e0e']
+  ['#693c42', '#40252a'],
+  ['#744451', '#452831'],
+  ['#534152', '#322733'],
+  ['#354858', '#202c37'],
+  ['#365354', '#213334'],
+  ['#485544', '#2b3429'],
+  ['#665343', '#3e3229'],
+  ['#474746', '#2b2b2a']
 ];
 
 export function pickSpineColors(seedText = '') {
