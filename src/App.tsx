@@ -40,6 +40,7 @@ import { isSameBook } from './duplicates';
 import { playShelfSlide, useFoley } from './foley';
 import { errorText, fileKind, isKindleConfigured, isOnKindle, todayIso } from './format';
 import type { CommandItem } from './lib/commandSearch';
+import { scrollBehavior } from './motion';
 import { startOffline, useOffline } from './offline';
 import { receiptRows, storeReceipt, storedReceipt } from './receipt';
 import type { ReceiptEntry } from './receipt';
@@ -54,8 +55,10 @@ import type {
   ClubProfile,
   ClubSummary,
   ClubTab,
+  DigSearchCache,
   DirectorySource,
   HealthInfo,
+  LibraryFilterState,
   QueueJob,
   ReadingStatus,
   Shelf,
@@ -86,6 +89,14 @@ type ClubModalState =
   | { kind: 'profile'; afterSave?: ClubIntent }
   | { kind: 'create' }
   | { kind: 'join'; initialCode?: string };
+
+interface ToastState {
+  message: string;
+  action?: {
+    label: string;
+    onClick: () => void;
+  };
+}
 
 const CLUB_TABS: readonly ClubTab[] = ['club', 'chat', 'polls', 'shelf'];
 
@@ -206,6 +217,13 @@ export const App: React.FC = () => {
 
   const [activeBookId, setActiveBookId] = useState<string | null>(null);
   const [selectedShelfId, setSelectedShelfId] = useState<string>('all');
+  const [initialLoaded, setInitialLoaded] = useState(false);
+  const [libraryFilters, setLibraryFilters] = useState<LibraryFilterState>({
+    query: '',
+    chosenFacet: null,
+    statusFilter: 'all'
+  });
+  const [digCache, setDigCache] = useState<DigSearchCache | null>(null);
   const [sendingIds, setSendingIds] = useState<ReadonlySet<string>>(() => new Set());
   const sendingIdsRef = useRef<Set<string>>(new Set());
   const togglingTbrRef = useRef<Set<string>>(new Set());
@@ -217,7 +235,7 @@ export const App: React.FC = () => {
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [timerOpen, setTimerOpen] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
   const [receipt, setReceipt] = useState<ReceiptEntry[]>(storedReceipt);
   const [receiptOpen, setReceiptOpen] = useState(false);
   useEffect(() => storeReceipt(receipt), [receipt]);
@@ -232,11 +250,15 @@ export const App: React.FC = () => {
   clubsRef.current = clubs;
 
   const toastTimer = useRef<number | undefined>(undefined);
-  const notify = useCallback((msg: string) => {
+  const notify = useCallback((msg: string, action?: ToastState['action']) => {
     window.clearTimeout(toastTimer.current);
-    setToast(msg);
-    // Longer messages (mostly errors) stay up long enough to be read.
-    toastTimer.current = window.setTimeout(() => setToast(null), Math.min(9000, Math.max(3400, msg.length * 70)));
+    setToast({ message: msg, action });
+    // Longer messages (mostly errors) and undo toasts stay up long enough to act on.
+    const minDuration = action ? 6000 : 3400;
+    toastTimer.current = window.setTimeout(
+      () => setToast(null),
+      Math.min(9000, Math.max(minDuration, msg.length * 70))
+    );
   }, []);
   useEffect(() => () => window.clearTimeout(toastTimer.current), []);
 
@@ -320,6 +342,8 @@ export const App: React.FC = () => {
         if (!warned) notify(errorText(err, 'Could not reach the Folio server'));
         warned = true;
         retry = window.setTimeout(load, 5000);
+      } finally {
+        if (!cancelled) setInitialLoaded(true);
       }
     };
     load();
@@ -380,12 +404,43 @@ export const App: React.FC = () => {
         triggerClubIntent({ type: 'join', code: parsed.code });
       } else {
         setActiveClubId(null);
+        if (parsed.view === 'dig') setDigQuery(lastSearch.current);
         setView(parsed.view);
       }
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
   }, [triggerClubIntent]);
+
+  // Quiet `/` shortcut focuses the active view's primary search input when no dialog or input is active.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing) return;
+      if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (document.querySelector('[data-folio-select-listbox]')) return;
+      const hasOpenDialog = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).some(
+        (el) => el.offsetParent !== null || el.getClientRects().length > 0
+      );
+      if (hasOpenDialog) return;
+      const search = document.querySelector<HTMLInputElement>('[data-folio-search="true"]');
+      if (!search || search.disabled) return;
+      e.preventDefault();
+      search.focus();
+      search.select();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   // Resolve pending create/join club intents once profile status is loaded so existing
   // members jump straight into Create/Join and newcomers seamlessly set up their profile first.
@@ -1020,7 +1075,27 @@ export const App: React.FC = () => {
       if (saved) {
         await api.removeFromTbr(saved.id);
         setTbr((prev) => prev.filter((entry) => entry.id !== saved.id));
-        notify(`Took “${saved.title}” off your TBR`);
+        const { created_at: _createdAt, ...wanted } = saved;
+        let clicked = false;
+        notify(`Took “${saved.title}” off your TBR`, {
+          label: 'Undo',
+          onClick: () => {
+            if (clicked) return;
+            clicked = true;
+            window.clearTimeout(toastTimer.current);
+            setToast(null);
+            void (async () => {
+              try {
+                const restored = await api.addToTbr(wanted);
+                setTbr((prev) => [restored, ...prev.filter((other) => other.id !== restored.id)]);
+                notify(`Restored “${restored.title}” to your TBR`);
+              } catch (err) {
+                notify(errorText(err, 'Could not restore to your TBR'));
+                refreshTbr();
+              }
+            })();
+          }
+        });
       } else {
         const entry = await api.addToTbr(item);
         setTbr((prev) => [entry, ...prev.filter((other) => other.id !== entry.id)]);
@@ -1042,27 +1117,27 @@ export const App: React.FC = () => {
     );
   }, []);
 
-  const goToView = (v: ViewId, search = '') => {
+  const goToView = (v: ViewId, search?: string) => {
     setActiveClubId(null);
-    if (v === 'dig') setDigQuery(search);
+    if (v === 'dig') setDigQuery(search !== undefined ? search : lastSearch.current);
     if (v === 'add') setAddMode((prev) => ({ mode: 'isbn', nonce: prev.nonce }));
     setHashIfDifferent(`/${v}`);
     setView(v);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.scrollTo({ top: 0, behavior: scrollBehavior() });
   };
 
   const goPersonal = useCallback(() => {
     setActiveClubId(null);
     setClubTab('club');
     setHashIfDifferent(`/${viewRef.current}`);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.scrollTo({ top: 0, behavior: scrollBehavior() });
   }, []);
 
   const openClub = useCallback((clubId: string, nextTab: ClubTab = 'club') => {
     setActiveClubId(clubId);
     setClubTab(nextTab);
     setHashIfDifferent(clubHash(clubId, nextTab));
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.scrollTo({ top: 0, behavior: scrollBehavior() });
   }, []);
 
   const handleClubLeftOrDeleted = useCallback((clubId: string) => {
@@ -1099,7 +1174,7 @@ export const App: React.FC = () => {
   const jobFor = (book: Book) =>
     book.epub_path ? undefined : queue.find((job) => isActiveJob(job) && isSameBook(book, job));
 
-  const desk: Desk = { books, queue, tbr, requested, onAcquire: handleAcquire, onToggleTbr: handleToggleTbr };
+  const desk: Desk = { books, queue, tbr, requested, offline, onAcquire: handleAcquire, onToggleTbr: handleToggleTbr };
 
   const rows = receiptRows(receipt, queue, books);
 
@@ -1108,10 +1183,22 @@ export const App: React.FC = () => {
     setAddMode((prev) => ({ mode, nonce: prev.nonce + 1 }));
     setHashIfDifferent('/add');
     setView('add');
-    if (mode !== 'csv') window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (mode !== 'csv') window.scrollTo({ top: 0, behavior: scrollBehavior() });
   };
 
-  const handleFindBook = (book: Book) => goToView('dig', book.title);
+  const handleOpenBookFromReceipt = useCallback((bookId: string) => {
+    setActiveBookId(bookId);
+    setActiveClubId(null);
+    if (window.innerWidth < 768) setReceiptOpen(false);
+    setHashIfDifferent('/journal');
+    setView('journal');
+    window.scrollTo({ top: 0, behavior: scrollBehavior() });
+  }, []);
+
+  const handleFindBook = (book: Book) => {
+    setDigCache(null);
+    goToView('dig', book.title);
+  };
 
   const openDigTab = (v: 'dig' | 'tbr') => goToView(v, v === 'dig' ? lastSearch.current : '');
 
@@ -1228,6 +1315,7 @@ export const App: React.FC = () => {
           setTimerOpen(false);
           setShareToClubPayload(null);
           setClubModal(null);
+          setDigCache(null);
           goToView('dig', activeBook.title);
           notify(`No file attached to “${activeBook.title}” yet — searching catalogs`);
         }
@@ -1283,6 +1371,13 @@ export const App: React.FC = () => {
 
   return (
     <div className={`${isLibraryCanvas ? 'h-dvh flex flex-col overflow-hidden' : 'min-h-dvh'} bg-[#171614] text-[#f4f1ea]`}>
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[80] focus:px-3.5 focus:py-2 focus:rounded-lg focus:bg-[#f3efe8] focus:text-[#171614] focus:font-mono-editorial focus:text-[11px] focus:uppercase focus:tracking-[0.08em] focus:shadow-2xl focus:border focus:border-[#171614]/20"
+      >
+        Skip to main content
+      </a>
+
       {/* Mobile Sticky Header (below 768px): SpaceSwitcher + active timer chip + command palette trigger */}
       <header
         className={`md:hidden ${isLibraryCanvas ? 'shrink-0' : 'sticky top-0'} z-40 flex items-center justify-between gap-2 pt-[calc(0.5rem+env(safe-area-inset-top,0px))] pb-2 pl-[max(1rem,env(safe-area-inset-left,0px))] pr-[max(1rem,env(safe-area-inset-right,0px))] bg-[#171614]/90 backdrop-blur-md border-b border-[#f4f1ea]/10`}
@@ -1461,6 +1556,7 @@ export const App: React.FC = () => {
                       setSelectedShelfId('all');
                       goToView('library');
                     }}
+                    aria-current={view === 'library' && selectedShelfId === 'all' ? 'true' : undefined}
                     className={`touch-target flex items-center justify-between px-2.5 py-1.5 rounded-md text-[12px] border-0 cursor-pointer transition-colors ${
                       view === 'library' && selectedShelfId === 'all'
                         ? 'bg-[#1e1d1b] text-[#f4f1ea]'
@@ -1468,10 +1564,10 @@ export const App: React.FC = () => {
                     }`}
                   >
                     <span className="inline-flex items-center gap-2 truncate">
-                      <span className="w-1.5 h-1.5 rounded-full bg-[#8f887d]" />
+                      <span className="w-1.5 h-1.5 rounded-full bg-[#968f84]" />
                       All books
                     </span>
-                    <span className="font-mono-editorial text-[11px] text-[#6f6a62]">{books.length}</span>
+                    <span className="font-mono-editorial text-[11px] tabular-nums text-[#8c8579]">{books.length}</span>
                   </button>
 
                   {shelves.map((s) => (
@@ -1482,6 +1578,7 @@ export const App: React.FC = () => {
                         setSelectedShelfId(s.id);
                         goToView('library');
                       }}
+                      aria-current={view === 'library' && selectedShelfId === s.id ? 'true' : undefined}
                       className={`touch-target flex items-center justify-between px-2.5 py-1.5 rounded-md text-[12px] border-0 cursor-pointer transition-colors ${
                         view === 'library' && selectedShelfId === s.id
                           ? 'bg-[#1e1d1b] text-[#f4f1ea]'
@@ -1492,7 +1589,7 @@ export const App: React.FC = () => {
                         <span className="w-1.5 h-1.5 rounded-full" style={{ background: s.color }} />
                         <span className="truncate">{s.name}</span>
                       </span>
-                      <span className="font-mono-editorial text-[11px] text-[#6f6a62]">
+                      <span className="font-mono-editorial text-[11px] tabular-nums text-[#8c8579]">
                         {books.filter((b) => b.shelf_id === s.id).length}
                       </span>
                     </button>
@@ -1504,6 +1601,7 @@ export const App: React.FC = () => {
                       setSelectedShelfId('kindle');
                       goToView('library');
                     }}
+                    aria-current={view === 'library' && selectedShelfId === 'kindle' ? 'true' : undefined}
                     className={`touch-target flex items-center justify-between px-2.5 py-1.5 rounded-md text-[12px] border-0 cursor-pointer transition-colors ${
                       view === 'library' && selectedShelfId === 'kindle'
                         ? 'bg-[#1e1d1b] text-[#f4f1ea]'
@@ -1514,7 +1612,7 @@ export const App: React.FC = () => {
                       <span className="w-1.5 h-1.5 rounded-full bg-[#86efac]" />
                       On Kindle
                     </span>
-                    <span className="font-mono-editorial text-[11px] text-[#6f6a62]">
+                    <span className="font-mono-editorial text-[11px] tabular-nums text-[#8c8579]">
                       {books.filter(isOnKindle).length}
                     </span>
                   </button>
@@ -1522,6 +1620,7 @@ export const App: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => goToView('tbr')}
+                    aria-current={view === 'tbr' ? 'true' : undefined}
                     className={`touch-target flex items-center justify-between px-2.5 py-1.5 rounded-md text-[12px] border-0 cursor-pointer transition-colors ${
                       view === 'tbr' ? 'bg-[#1e1d1b] text-[#f4f1ea]' : 'bg-transparent text-[#c9c4ba] hover:bg-[#1e1d1b]'
                     }`}
@@ -1530,7 +1629,7 @@ export const App: React.FC = () => {
                       <span className="w-1.5 h-1.5 rounded-full bg-[#c9c4ba]" />
                       TBR
                     </span>
-                    <span className="font-mono-editorial text-[11px] text-[#6f6a62]">{tbr.length}</span>
+                    <span className="font-mono-editorial text-[11px] tabular-nums text-[#8c8579]">{tbr.length}</span>
                   </button>
                 </div>
               </>
@@ -1561,7 +1660,9 @@ export const App: React.FC = () => {
 
         {/* Main Content Canvas — every view owns its own flush-left .folio-page container */}
         <main
-          className={`min-w-0 w-full ${
+          id="main-content"
+          tabIndex={-1}
+          className={`min-w-0 w-full focus:outline-none ${
             isLibraryCanvas
               ? 'flex-1 min-h-0 md:h-dvh overflow-hidden'
               : rows.length > 0
@@ -1595,6 +1696,8 @@ export const App: React.FC = () => {
                 <JournalView
                   books={books}
                   activeBook={activeBook}
+                  initialLoaded={initialLoaded}
+                  offline={offline}
                   onSelectBook={(b) => setActiveBookId(b.id)}
                   onSendKindle={handleSendKindle}
                   onFindBook={handleFindBook}
@@ -1625,6 +1728,10 @@ export const App: React.FC = () => {
                     shelves={shelves}
                     activeBook={nowReadingBook}
                     selectedShelfId={selectedShelfId}
+                    initialLoaded={initialLoaded}
+                    offline={offline}
+                    filters={libraryFilters}
+                    onFiltersChange={setLibraryFilters}
                     onSelectShelf={setSelectedShelfId}
                     onSelectBook={(b) => setActiveBookId(b.id)}
                     onOpenJournalWith={(b) => {
@@ -1667,6 +1774,7 @@ export const App: React.FC = () => {
               {view === 'ledger' && (
                 <LedgerView
                   books={books}
+                  offline={offline}
                   onOpenBook={(b) => {
                     setActiveBookId(b.id);
                     goToView('journal');
@@ -1682,6 +1790,9 @@ export const App: React.FC = () => {
                   // Looking for another title starts over, also from inside this view.
                   key={digQuery}
                   initialQuery={digQuery}
+                  offline={offline}
+                  cachedSearch={digCache}
+                  onCacheSearch={setDigCache}
                   onSearched={(q) => {
                     lastSearch.current = q;
                   }}
@@ -1702,8 +1813,12 @@ export const App: React.FC = () => {
               {view === 'tbr' && (
                 <TbrView
                   desk={desk}
+                  offline={offline}
                   onOpenTab={openDigTab}
-                  onFind={(item) => goToView('dig', item.title)}
+                  onFind={(item) => {
+                    setDigCache(null);
+                    goToView('dig', item.title);
+                  }}
                   onRemove={(item) => handleToggleTbr(item, item)}
                   directories={directories}
                   onOpenDirectories={() => goToView('directories')}
@@ -1717,6 +1832,7 @@ export const App: React.FC = () => {
                   books={books}
                   shelves={shelves}
                   initialMode={addMode.mode}
+                  offline={offline}
                   onCreated={handleCreated}
                   onImported={refreshAll}
                   onEditBook={(b) => setEditingId(b.id)}
@@ -1728,6 +1844,7 @@ export const App: React.FC = () => {
                 <DirectoriesView
                   directories={directories}
                   settings={settings}
+                  offline={offline}
                   health={health}
                   onRefreshDirectories={async () => setDirectories(await api.getDirectories())}
                   onSaveSettings={async (patch) => {
@@ -1829,6 +1946,7 @@ export const App: React.FC = () => {
         open={addOpen}
         books={books}
         shelves={shelves}
+        offline={offline}
         onClose={() => setAddOpen(false)}
         onCreated={handleCreated}
         onNotify={notify}
@@ -1837,10 +1955,12 @@ export const App: React.FC = () => {
       <LibrarySlip
         rows={rows}
         open={receiptOpen}
+        offline={offline}
         onOpen={setReceiptOpen}
         onSend={handleSendMany}
         onRetry={({ entry }) => entry.item && handleAcquire(entry.item)}
         onDone={(done) => setReceipt((prev) => prev.filter((e) => !done.some((row) => row.entry.id === e.id)))}
+        onOpenBook={handleOpenBookFromReceipt}
       />
 
       {/* Edit sheet for one book, and the reader that can lie on top of it */}
@@ -1850,6 +1970,7 @@ export const App: React.FC = () => {
           book={editingBook}
           books={books}
           shelves={shelves}
+          offline={offline}
           onClose={closeEdit}
           onChanged={handleBookChanged}
           onDelete={handleDeleteBook}
@@ -1861,6 +1982,8 @@ export const App: React.FC = () => {
         <ReaderSheet
           key={previewBook.id}
           book={previewBook}
+          offline={offline}
+          onQuickUpdateBook={handleQuickUpdateBook}
           onClose={closePreview}
           timer={timer}
           timerOpen={timerOpen}
@@ -1915,6 +2038,7 @@ export const App: React.FC = () => {
             setTimerOpen(false);
             setShareToClubPayload(null);
             setClubModal(null);
+            setDigCache(null);
             goToView('dig', q);
           }}
           onClose={() => setPaletteOpen(false)}
@@ -1975,9 +2099,20 @@ export const App: React.FC = () => {
         <div
           role="status"
           aria-live="polite"
-          className="folio-toast pointer-events-none bg-[#f3efe8] text-[#171614] px-3.5 py-2.5 rounded-lg shadow-2xl font-mono-editorial text-[11px] border border-[#171614]/15"
+          className={`folio-toast ${
+            toast.action ? 'pointer-events-auto' : 'pointer-events-none'
+          } bg-[#f3efe8] text-[#171614] px-3.5 py-2.5 rounded-lg shadow-2xl font-mono-editorial text-[11px] border border-[#171614]/15 flex items-center gap-3`}
         >
-          {toast}
+          <span>{toast.message}</span>
+          {toast.action && (
+            <button
+              type="button"
+              onClick={toast.action.onClick}
+              className="touch-target-sq min-h-11 min-w-11 md:min-h-0 md:min-w-0 inline-flex items-center justify-center -my-2.5 -mr-2 px-2.5 md:m-0 md:p-0 shrink-0 bg-transparent border-0 font-mono-editorial text-[11px] font-semibold uppercase tracking-[0.06em] text-[#a8385f] hover:text-[#171614] underline underline-offset-2 cursor-pointer transition-colors"
+            >
+              {toast.action.label}
+            </button>
+          )}
         </div>
       )}
     </div>

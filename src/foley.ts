@@ -16,6 +16,8 @@ const PAGE_FLIPS: ClipKey[] = ['pageFlip1', 'pageFlip2', 'pageFlip3'];
 
 let enabledCache: boolean | null = null;
 let audioCtx: AudioContext | null = null;
+let audioUnlocked = false;
+let unlockListenersAttached = false;
 const bufferCache = new Map<ClipKey, Promise<AudioBuffer | null>>();
 let lastFlipIdx = -1;
 
@@ -31,6 +33,7 @@ export function isFoleyEnabled(): boolean {
 
 export function setFoleyEnabled(next: boolean): void {
   enabledCache = next;
+  if (next && !audioUnlocked) attachUnlockListeners();
   try {
     window.localStorage.setItem(STORAGE_KEY, next ? 'on' : 'off');
   } catch {
@@ -56,12 +59,66 @@ export function useFoley(): { enabled: boolean; toggle: () => void } {
   };
 }
 
+function detachUnlockListeners(): void {
+  if (!unlockListenersAttached || typeof window === 'undefined') return;
+  unlockListenersAttached = false;
+  window.removeEventListener('pointerdown', handleFirstGesture);
+  window.removeEventListener('keydown', handleFirstGesture);
+}
+
+/** Pre-unlocks Web Audio on the first user gesture so iOS Safari plays clips on the first tap. */
+function handleFirstGesture(): void {
+  if (audioUnlocked) {
+    detachUnlockListeners();
+    return;
+  }
+  if (!isFoleyEnabled()) return;
+  const ac = getContext();
+  if (!ac) {
+    detachUnlockListeners();
+    return;
+  }
+  try {
+    const silent = ac.createBuffer(1, 1, ac.sampleRate);
+    const src = ac.createBufferSource();
+    src.buffer = silent;
+    src.connect(ac.destination);
+    src.start(0);
+  } catch {
+    // Ignore if browser policy still blocks playback on this event.
+  }
+  const markIfRunning = () => {
+    if (ac.state === 'running') {
+      audioUnlocked = true;
+      detachUnlockListeners();
+    }
+  };
+  if (ac.state === 'suspended') {
+    ac.resume().then(markIfRunning, () => {});
+  } else {
+    markIfRunning();
+  }
+}
+
+function attachUnlockListeners(): void {
+  if (unlockListenersAttached || audioUnlocked || typeof window === 'undefined') return;
+  unlockListenersAttached = true;
+  window.addEventListener('pointerdown', handleFirstGesture, { passive: true });
+  window.addEventListener('keydown', handleFirstGesture, { passive: true });
+}
+
+attachUnlockListeners();
+
 function getContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
   const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!Ctx) return null;
   if (!audioCtx) audioCtx = new Ctx();
   if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+  if (audioCtx.state === 'running') {
+    audioUnlocked = true;
+    detachUnlockListeners();
+  }
   return audioCtx;
 }
 

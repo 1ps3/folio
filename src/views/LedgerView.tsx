@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useId, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, BookOpen, DownloadSimple } from '@phosphor-icons/react';
 import { FolioSelect } from '../components/FolioSelect';
 import type { FolioSelectOption } from '../components/FolioSelect';
@@ -13,6 +13,7 @@ export interface LedgerViewProps {
   onQuickUpdateBook?: (book: Book, patch: Partial<Book>) => Promise<void>;
   /** Optional dedicated callback for marking a lent book returned. */
   onReturnBook?: (book: Book) => Promise<void>;
+  offline?: boolean;
 }
 
 function yearOfFinished(book: Book): string {
@@ -49,7 +50,8 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
-function fitEllipsis(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string {
+function fitEllipsis(ctx: CanvasRenderingContext2D, text: string, maxWidth: number, force = false): string {
+  if (!force && ctx.measureText(text).width <= maxWidth) return text;
   const ellipsis = '…';
   let trimmed = text.trimEnd();
   while (trimmed.length > 0 && ctx.measureText(trimmed + ellipsis).width > maxWidth) {
@@ -74,7 +76,7 @@ function wrapText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number,
 
     if (line) {
       if (lines.length === maxLines - 1) {
-        lines.push(fitEllipsis(ctx, line, maxWidth));
+        lines.push(fitEllipsis(ctx, line, maxWidth, true));
         return lines;
       }
       lines.push(line);
@@ -88,7 +90,7 @@ function wrapText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number,
 
     while (word.length > 0 && ctx.measureText(word).width > maxWidth) {
       if (lines.length === maxLines - 1) {
-        lines.push(fitEllipsis(ctx, word, maxWidth));
+        lines.push(fitEllipsis(ctx, word, maxWidth, true));
         return lines;
       }
       let cut = Math.max(1, word.length - 1);
@@ -105,13 +107,70 @@ function wrapText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number,
   return lines;
 }
 
+/** Deterministic archival cotton-paper grain tile for HiDPI PNG broadsheet exports. */
+function makePaperGrainPattern(ctx: CanvasRenderingContext2D): CanvasPattern | null {
+  const tile = document.createElement('canvas');
+  tile.width = 128;
+  tile.height = 128;
+  const gctx = tile.getContext('2d');
+  if (!gctx) return null;
+  const img = gctx.createImageData(128, 128);
+  const data = img.data;
+  let seed = 0x5f3759df;
+  for (let i = 0; i < data.length; i += 4) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const v = seed >>> 24;
+    if (v < 96) {
+      data[i] = 28;
+      data[i + 1] = 24;
+      data[i + 2] = 19;
+      data[i + 3] = Math.round((96 - v) * 0.14);
+    } else if (v > 220) {
+      data[i] = 255;
+      data[i + 1] = 252;
+      data[i + 2] = 245;
+      data[i + 3] = Math.round((v - 220) * 0.2);
+    }
+  }
+  gctx.putImageData(img, 0, 0);
+  return ctx.createPattern(tile, 'repeat');
+}
+
+function drawCornerAccent(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  dx: 1 | -1,
+  dy: 1 | -1
+) {
+  ctx.strokeStyle = 'rgba(23, 22, 20, 0.36)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(x, y + dy * 14);
+  ctx.lineTo(x, y);
+  ctx.lineTo(x + dx * 14, y);
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(168, 56, 95, 0.55)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(x + dx * 4, y + dy * 11);
+  ctx.lineTo(x + dx * 4, y + dy * 4);
+  ctx.lineTo(x + dx * 11, y + dy * 4);
+  ctx.stroke();
+}
+
 export const LedgerView: React.FC<LedgerViewProps> = ({
   books,
   onOpenBook,
   onNotify,
   onQuickUpdateBook,
-  onReturnBook
+  onReturnBook,
+  offline = false
 }) => {
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const grainId = `folio-paper-grain-${uid}`;
+
   const currentYear = String(new Date().getFullYear());
   const finishedAll = useMemo(() => books.filter((b) => b.reading_status === 'finished'), [books]);
 
@@ -122,6 +181,8 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   }, [finishedAll, currentYear]);
 
   const [selectedYear, setSelectedYear] = useState<string>(years[0] || currentYear);
+  const [inspectedSpineId, setInspectedSpineId] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
   const effectiveYear = years.includes(selectedYear) ? selectedYear : years[0] || currentYear;
   const yearOptions = useMemo<FolioSelectOption[]>(
     () => years.map((yr) => ({ value: yr, label: `Edition ${yr}` })),
@@ -137,6 +198,11 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
         .filter((b) => yearOfFinished(b) === effectiveYear)
         .sort((a, b) => String(b.finished_at || b.created_at).localeCompare(String(a.finished_at || a.created_at))),
     [finishedAll, effectiveYear]
+  );
+
+  const inspectedSpine = useMemo(
+    () => (inspectedSpineId ? finishedYear.find((b) => b.id === inspectedSpineId) ?? null : null),
+    [finishedYear, inspectedSpineId]
   );
 
   const readingNow = useMemo(() => books.filter((b) => b.reading_status === 'reading'), [books]);
@@ -156,7 +222,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   const canMarkReturned = Boolean(onReturnBook || onQuickUpdateBook);
 
   const handleReturnBook = async (book: Book) => {
-    if (!canMarkReturned) return;
+    if (!canMarkReturned || offline) return;
     if (returningGuardRef.current.has(book.id)) return;
     returningGuardRef.current.add(book.id);
     setReturningIds((prev) => {
@@ -181,30 +247,52 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
     }
   };
 
-  const exportBroadsheetPng = () => {
+  const exportBroadsheetPng = async () => {
+    if (exporting) return;
+    setExporting(true);
     try {
+      if (typeof document !== 'undefined' && document.fonts?.ready) {
+        await document.fonts.ready;
+      }
+
       const width = 1200;
-      const listRows = Math.min(finishedYear.length, 14);
-      const quoteBlockHeight = quotes.length > 0 ? 120 + quotes.length * 64 : 0;
-      const height = Math.max(980, 560 + listRows * 46 + quoteBlockHeight + 90);
+      const scale = 2;
+      const shownRows = finishedYear.slice(0, 14);
+      const overflowCount = Math.max(0, finishedYear.length - 14);
+      const overflowHeight = overflowCount > 0 ? 32 : 0;
+      const quoteBlockHeight = quotes.length > 0 ? 120 + quotes.length * 68 : 0;
+      const height = Math.max(980, 560 + shownRows.length * 46 + overflowHeight + quoteBlockHeight + 90);
 
       const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
+      canvas.width = width * scale;
+      canvas.height = height * scale;
       const ctx = canvas.getContext('2d');
       if (!ctx) throw new Error('Canvas unavailable');
 
-      // Archival cream paper ground
+      // Archival cream paper ground + fine 1:1 HiDPI procedural paper grain
       ctx.fillStyle = '#f3efe8';
-      ctx.fillRect(0, 0, width, height);
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-      // Subtle double border frame
+      const grain = makePaperGrainPattern(ctx);
+      if (grain) {
+        ctx.fillStyle = grain;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
+
+      ctx.scale(scale, scale);
+
+      // Subtle double border frame + crisp letterpress double-hairline corners
       ctx.strokeStyle = 'rgba(23, 22, 20, 0.18)';
       ctx.lineWidth = 2;
       ctx.strokeRect(36, 36, width - 72, height - 72);
       ctx.strokeStyle = 'rgba(168, 56, 95, 0.35)';
       ctx.lineWidth = 1;
       ctx.strokeRect(44, 44, width - 88, height - 88);
+
+      drawCornerAccent(ctx, 52, 52, 1, 1);
+      drawCornerAccent(ctx, width - 52, 52, -1, 1);
+      drawCornerAccent(ctx, 52, height - 52, 1, -1);
+      drawCornerAccent(ctx, width - 52, height - 52, -1, -1);
 
       const pad = 76;
       const contentW = width - pad * 2;
@@ -323,32 +411,48 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
         ctx.fillText(`No books marked finished in ${effectiveYear} yet.`, pad, y + 18);
         y += 50;
       } else {
-        finishedYear.slice(0, 14).forEach((b, idx) => {
+        shownRows.forEach((b, idx) => {
           ctx.fillStyle = b.spine_color || '#7d1d1c';
           ctx.fillRect(pad, y + 3, 6, 22);
 
+          ctx.font = '500 13px "Geist Mono", ui-monospace, monospace';
+          const meta = [shortDate(b.finished_at), b.pages > 0 ? `${b.pages} pp.` : ''].filter(Boolean).join(' · ');
+          const metaW = meta ? ctx.measureText(meta).width : 0;
+          const maxTextW = Math.max(240, contentW - 18 - metaW - 24);
+
           ctx.font = 'italic 600 20px "Source Serif 4", Georgia, serif';
           ctx.fillStyle = '#171614';
-          const titleStr = b.title.length > 48 ? `${b.title.slice(0, 47)}…` : b.title;
-          ctx.fillText(titleStr, pad + 18, y + 20);
+          ctx.fillText(fitEllipsis(ctx, b.title, maxTextW), pad + 18, y + 20);
 
           ctx.font = '400 14px "Geist", -apple-system, sans-serif';
           ctx.fillStyle = '#5c564e';
-          ctx.fillText(b.author || 'Unknown Author', pad + 18, y + 38);
+          ctx.fillText(fitEllipsis(ctx, b.author || 'Unknown Author', maxTextW), pad + 18, y + 38);
 
-          ctx.textAlign = 'right';
-          ctx.font = '500 13px "Geist Mono", ui-monospace, monospace';
-          ctx.fillStyle = '#6f6a62';
-          const meta = [shortDate(b.finished_at), `${b.pages} pp.`].filter(Boolean).join(' · ');
-          ctx.fillText(meta, width - pad, y + 22);
-          ctx.textAlign = 'left';
+          if (meta) {
+            ctx.textAlign = 'right';
+            ctx.font = '500 13px "Geist Mono", ui-monospace, monospace';
+            ctx.fillStyle = '#6f6a62';
+            ctx.fillText(meta, width - pad, y + 22);
+            ctx.textAlign = 'left';
+          }
 
           y += 46;
-          if (idx < Math.min(finishedYear.length, 14) - 1) {
+          if (idx < shownRows.length - 1) {
             ctx.fillStyle = 'rgba(23, 22, 20, 0.08)';
             ctx.fillRect(pad, y - 4, contentW, 1);
           }
         });
+
+        if (overflowCount > 0) {
+          ctx.font = 'italic 500 15px "Source Serif 4", Georgia, serif';
+          ctx.fillStyle = '#5c564e';
+          ctx.fillText(
+            `+ ${overflowCount} more ${overflowCount === 1 ? 'volume' : 'volumes'}`,
+            pad + 18,
+            y + 18
+          );
+          y += 32;
+        }
       }
 
       // Marginalia quotes
@@ -371,25 +475,55 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           });
           ctx.font = '600 12px "Geist Mono", ui-monospace, monospace';
           ctx.fillStyle = '#6f6a62';
-          ctx.fillText(`— ${b.title} (${b.author})`, pad + 8, y);
+          const attr = b.author ? `— ${b.title} (${b.author})` : `— ${b.title}`;
+          ctx.fillText(fitEllipsis(ctx, attr, contentW - 16), pad + 8, y);
           y += 24;
         });
       }
 
-      // Footer
+      // Footer (WCAG AA #5c564e on #f3efe8 cream paper)
       ctx.font = '500 11px "Geist Mono", ui-monospace, monospace';
-      ctx.fillStyle = '#8f887d';
+      ctx.fillStyle = '#5c564e';
       ctx.textAlign = 'center';
       ctx.fillText('PRINTED BY FOLIO · PERSONAL LIBRARY LEDGER', width / 2, height - 56);
 
-      const url = canvas.toDataURL('image/png');
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `folio-ledger-${effectiveYear}.png`;
-      a.click();
-      onNotify(`Saved folio-ledger-${effectiveYear}.png`);
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG export failed'))), 'image/png');
+      });
+
+      const filename = `folio-ledger-${effectiveYear}.png`;
+      const file = typeof File !== 'undefined' ? new File([blob], filename, { type: 'image/png' }) : null;
+      if (
+        file &&
+        typeof navigator !== 'undefined' &&
+        typeof navigator.share === 'function' &&
+        navigator.canShare?.({ files: [file] })
+      ) {
+        try {
+          await navigator.share({ files: [file], title: `The Folio Ledger — ${effectiveYear}` });
+          onNotify(`Shared ${filename}`);
+          return;
+        } catch (err) {
+          if (err instanceof Error && err.name === 'AbortError') return;
+        }
+      }
+
+      const url = URL.createObjectURL(blob);
+      try {
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        onNotify(`Saved ${filename}`);
+      } finally {
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
     } catch {
       onNotify('Could not export the broadsheet image.');
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -419,11 +553,12 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
 
         <button
           type="button"
-          onClick={exportBroadsheetPng}
-          className="touch-target inline-flex items-center gap-1.5 h-11 md:h-9 bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12px] font-medium px-3.5 rounded-lg border-0 cursor-pointer transition-colors"
+          disabled={exporting}
+          onClick={() => void exportBroadsheetPng()}
+          className="touch-target inline-flex items-center gap-1.5 h-11 md:h-9 bg-[#a8385f] hover:bg-[#b63b66] disabled:opacity-60 text-[#f4f1ea] text-[12px] font-medium px-3.5 rounded-lg border-0 cursor-pointer transition-colors"
         >
-          <DownloadSimple size={14} weight="bold" />
-          Save broadsheet PNG
+          <DownloadSimple size={14} weight="bold" aria-hidden="true" />
+          {exporting ? 'Preparing PNG…' : 'Save broadsheet PNG'}
         </button>
       </div>
 
@@ -433,9 +568,9 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
         <div className="h-full flex flex-col bg-[#1e1d1b] border border-[#f4f1ea]/10 rounded-xl p-4 sm:p-5">
           <div className="flex items-center justify-between gap-2 pb-2.5 mb-3 border-b border-[#f4f1ea]/10">
             <span className="font-mono-editorial text-[10px] tracking-[0.14em] uppercase text-[#e2729b] flex items-center gap-1.5">
-              <BookOpen size={12} /> On the Reading Desk
+              <BookOpen size={12} aria-hidden="true" /> On the Reading Desk
             </span>
-            <span className="font-mono-editorial text-[10.5px] text-[#8f887d] tabular-nums">
+            <span className="font-mono-editorial text-[10.5px] text-[#968f84] tabular-nums">
               {readingNow.length}
             </span>
           </div>
@@ -445,7 +580,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
               <p className="font-serif-editorial italic text-[14.5px] text-[#c9c4ba] m-0">
                 Your reading desk is clear.
               </p>
-              <p className="font-mono-editorial text-[10px] tracking-[0.06em] text-[#6f6a62] mt-1.5 mb-0">
+              <p className="font-mono-editorial text-[10px] tracking-[0.06em] text-[#8c8579] mt-1.5 mb-0">
                 Mark a volume Reading in the Journal or Shelves to keep it open here.
               </p>
             </div>
@@ -461,6 +596,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                     className="touch-target w-full min-h-11 md:min-h-0 bg-transparent hover:bg-[#262421] border-0 rounded-lg px-2.5 py-2 text-left flex items-center gap-3 cursor-pointer transition-colors group"
                   >
                     <span
+                      aria-hidden="true"
                       className="w-2 h-7 rounded-[2px] shrink-0"
                       style={{ background: b.spine_color || '#7d1d1c' }}
                     />
@@ -468,7 +604,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                       <div className="font-serif-editorial italic text-[15px] leading-snug text-[#f4f1ea] group-hover:text-[#e2729b] truncate transition-colors">
                         {b.title}
                       </div>
-                      <div className="text-[11.5px] text-[#8f887d] truncate">{b.author}</div>
+                      <div className="text-[11.5px] text-[#968f84] truncate">{b.author}</div>
                     </div>
                     {pct > 0 && (
                       <div className="flex items-center gap-2 shrink-0">
@@ -491,9 +627,9 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
         <div className="h-full flex flex-col bg-[#1e1d1b] border border-[#f4f1ea]/10 rounded-xl p-4 sm:p-5">
           <div className="flex items-center justify-between gap-2 pb-2.5 mb-3 border-b border-[#f4f1ea]/10">
             <span className="font-mono-editorial text-[10px] tracking-[0.14em] uppercase text-[#e4cfa5] flex items-center gap-1.5">
-              <ArrowUpRight size={12} /> Lent Out
+              <ArrowUpRight size={12} aria-hidden="true" /> Lent Out
             </span>
-            <span className="font-mono-editorial text-[10.5px] text-[#8f887d] tabular-nums">
+            <span className="font-mono-editorial text-[10.5px] text-[#968f84] tabular-nums">
               {lentOut.length}
             </span>
           </div>
@@ -503,7 +639,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
               <p className="font-serif-editorial italic text-[14.5px] text-[#c9c4ba] m-0">
                 Every physical copy is on its shelf.
               </p>
-              <p className="font-mono-editorial text-[10px] tracking-[0.06em] text-[#6f6a62] mt-1.5 mb-0">
+              <p className="font-mono-editorial text-[10px] tracking-[0.06em] text-[#8c8579] mt-1.5 mb-0">
                 Books you lend out appear here with borrower and due-slip dates.
               </p>
             </div>
@@ -523,6 +659,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                       className="touch-target flex-1 min-w-0 bg-transparent border-0 p-0 text-left flex items-center gap-3 cursor-pointer group"
                     >
                       <span
+                        aria-hidden="true"
                         className="w-2 h-7 rounded-[2px] shrink-0"
                         style={{ background: b.spine_color || '#7d1d1c' }}
                       />
@@ -530,10 +667,10 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                         <div className="font-serif-editorial italic text-[15px] leading-snug text-[#f4f1ea] group-hover:text-[#e2729b] truncate transition-colors">
                           {b.title}
                         </div>
-                        <div className="flex items-center gap-1.5 text-[11.5px] text-[#8f887d] min-w-0">
+                        <div className="flex items-center gap-1.5 text-[11.5px] text-[#968f84] min-w-0">
                           <span className="truncate">{b.lent_to}</span>
                           {lentDate && (
-                            <span className="font-mono-editorial text-[10px] text-[#6f6a62] shrink-0">
+                            <span className="font-mono-editorial text-[10px] text-[#8c8579] tabular-nums shrink-0">
                               · {lentDate}
                             </span>
                           )}
@@ -544,7 +681,8 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                     {canMarkReturned ? (
                       <button
                         type="button"
-                        disabled={isReturning}
+                        disabled={isReturning || offline}
+                        title={offline ? 'Requires server connection' : undefined}
                         onClick={() => handleReturnBook(b)}
                         className="touch-target shrink-0 h-11 md:h-7 min-w-11 px-3 md:px-2.5 rounded-md bg-[#f3efe8] hover:bg-white border-0 text-[#171614] font-mono-editorial text-[10px] font-semibold uppercase tracking-[0.06em] cursor-pointer disabled:opacity-55 disabled:cursor-default transition-colors"
                       >
@@ -564,10 +702,48 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
       </div>
 
       {/* Archival Cream Paper Broadsheet */}
-      <article className="bg-[#f3efe8] text-[#171614] rounded-xl p-5 sm:p-8 shadow-2xl border border-[#171614]/15">
-        <div className="border border-[#a8385f]/30 rounded-lg p-4 sm:p-7">
+      <article className="relative overflow-hidden bg-[#f3efe8] text-[#171614] rounded-xl p-5 sm:p-8 shadow-2xl border border-[#171614]/15">
+        {/* Subtle monochrome SVG archival paper grain (4% opacity) */}
+        <svg
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 w-full h-full opacity-[0.04] mix-blend-multiply"
+        >
+          <filter id={grainId}>
+            <feTurbulence type="fractalNoise" baseFrequency="0.82" numOctaves="3" stitchTiles="stitch" />
+            <feColorMatrix type="saturate" values="0" />
+          </filter>
+          <rect width="100%" height="100%" filter={`url(#${grainId})`} />
+        </svg>
+
+        <div className="relative border border-[#a8385f]/30 rounded-lg p-4 sm:p-7">
+          {/* Crisp letterpress double-hairline corners */}
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute top-1 left-1 w-2.5 h-2.5 border-t-2 border-l-2 border-[#171614]/35"
+          >
+            <span className="block w-1.5 h-1.5 mt-[2px] ml-[2px] border-t border-l border-[#a8385f]/55" />
+          </span>
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute top-1 right-1 w-2.5 h-2.5 border-t-2 border-r-2 border-[#171614]/35"
+          >
+            <span className="block w-1.5 h-1.5 mt-[2px] ml-auto mr-[2px] border-t border-r border-[#a8385f]/55" />
+          </span>
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute bottom-1 left-1 w-2.5 h-2.5 border-b-2 border-l-2 border-[#171614]/35 flex items-end"
+          >
+            <span className="block w-1.5 h-1.5 mb-[2px] ml-[2px] border-b border-l border-[#a8385f]/55" />
+          </span>
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute bottom-1 right-1 w-2.5 h-2.5 border-b-2 border-r-2 border-[#171614]/35 flex items-end justify-end"
+          >
+            <span className="block w-1.5 h-1.5 mb-[2px] mr-[2px] border-b border-r border-[#a8385f]/55" />
+          </span>
+
           {/* Masthead */}
-          <div className="flex items-center justify-between font-mono-editorial text-[10px] tracking-[0.14em] uppercase pb-2 border-b-2 border-[#171614]">
+          <div className="flex items-center justify-between font-mono-editorial text-[10px] tracking-[0.14em] uppercase pb-2 border-b-2 border-[#171614] tabular-nums">
             <span className="text-[#a8385f] font-semibold">EDITION {effectiveYear}</span>
             <span className="text-[#5c564e]">{books.length} VOLUMES CATALOGUED</span>
           </div>
@@ -582,9 +758,9 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           </header>
 
           {/* 4-column Stats Strip */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 py-4 border-b border-[#171614]/15 text-center">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 py-4 border-b border-[#171614]/15 text-center tabular-nums">
             <div>
-              <div className="font-serif-editorial font-bold text-[28px] leading-none text-[#a8385f]">
+              <div className="font-serif-editorial font-bold text-[28px] leading-none text-[#a8385f] tabular-nums">
                 {finishedYear.length}
               </div>
               <div className="font-mono-editorial text-[9.5px] tracking-[0.12em] uppercase text-[#5c564e] mt-1">
@@ -592,7 +768,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
               </div>
             </div>
             <div>
-              <div className="font-serif-editorial font-bold text-[28px] leading-none text-[#171614]">
+              <div className="font-serif-editorial font-bold text-[28px] leading-none text-[#171614] tabular-nums">
                 {totalPages.toLocaleString()}
               </div>
               <div className="font-mono-editorial text-[9.5px] tracking-[0.12em] uppercase text-[#5c564e] mt-1">
@@ -600,7 +776,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
               </div>
             </div>
             <div>
-              <div className="font-serif-editorial font-bold text-[28px] leading-none text-[#171614]">
+              <div className="font-serif-editorial font-bold text-[28px] leading-none text-[#171614] tabular-nums">
                 {readingNow.length}
               </div>
               <div className="font-mono-editorial text-[9.5px] tracking-[0.12em] uppercase text-[#5c564e] mt-1">
@@ -608,7 +784,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
               </div>
             </div>
             <div>
-              <div className="font-serif-editorial font-bold text-[28px] leading-none text-[#171614]">
+              <div className="font-serif-editorial font-bold text-[28px] leading-none text-[#171614] tabular-nums">
                 {kindleCount}
               </div>
               <div className="font-mono-editorial text-[9.5px] tracking-[0.12em] uppercase text-[#5c564e] mt-1">
@@ -617,33 +793,89 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
             </div>
           </div>
 
-          {/* Colorful Spine Palette Bar */}
+          {/* Colorful Spine Palette Bar + Live Hover/Focus Callout Strip */}
           {finishedYear.length > 0 && (
             <div className="py-5 border-b border-[#171614]/15">
               <div className="font-mono-editorial text-[9.5px] tracking-[0.12em] uppercase text-[#5c564e] mb-2">
                 Spines Completed in {effectiveYear}
               </div>
-              <div className="flex gap-1 w-full overflow-x-auto no-scrollbar pt-1.5 -mt-1.5">
-                {finishedYear.map((b) => (
-                  <button
-                    key={b.id}
-                    type="button"
-                    onClick={() => onOpenBook(b)}
-                    title={`${b.title} — ${b.author} (${b.pages} pages)`}
-                    style={{
-                      flexGrow: Math.max(80, b.pages || 260),
-                      background: `linear-gradient(180deg, rgba(255,255,255,0.22), rgba(0,0,0,0.08) 55%, rgba(0,0,0,0.35)), ${b.spine_color || '#7d1d1c'}`
-                    }}
-                    className="h-11 min-w-[6px] rounded-[3px] border-0 cursor-pointer relative hover:-translate-y-1 transition-transform"
-                  />
-                ))}
+              <div
+                onMouseLeave={() => setInspectedSpineId(null)}
+                onBlur={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                    setInspectedSpineId(null);
+                  }
+                }}
+                className="flex gap-1 w-full overflow-x-auto no-scrollbar pt-1.5 pb-1 -mt-1.5"
+              >
+                {finishedYear.map((b) => {
+                  const active = inspectedSpine?.id === b.id;
+                  const finishedStr = shortDate(b.finished_at);
+                  const ariaParts = [
+                    b.title,
+                    b.author ? `by ${b.author}` : '',
+                    finishedStr ? `finished ${finishedStr}` : '',
+                    b.pages > 0 ? `${b.pages} pages` : ''
+                  ].filter(Boolean);
+                  return (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => onOpenBook(b)}
+                      onMouseEnter={() => setInspectedSpineId(b.id)}
+                      onFocus={() => setInspectedSpineId(b.id)}
+                      aria-label={ariaParts.join(', ')}
+                      title={`${b.title} — ${b.author}${b.pages > 0 ? ` (${b.pages} pages)` : ''}`}
+                      style={{
+                        flexGrow: Math.max(80, b.pages || 260),
+                        background: `linear-gradient(180deg, rgba(255,255,255,0.22), rgba(0,0,0,0.08) 55%, rgba(0,0,0,0.35)), ${b.spine_color || '#7d1d1c'}`
+                      }}
+                      className={`h-11 min-w-[6px] rounded-[3px] border-0 cursor-pointer relative hover:-translate-y-1 focus-visible:-translate-y-1 motion-safe:transition-transform ${
+                        active ? '-translate-y-1 ring-1 ring-[#171614]/35' : ''
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+
+              {/* Live hover/focus spine callout strip */}
+              <div
+                aria-live="polite"
+                className="mt-2.5 min-h-[26px] flex items-center justify-between gap-3 flex-wrap border-t border-[#171614]/10 pt-2"
+              >
+                {inspectedSpine ? (
+                  <>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        aria-hidden="true"
+                        className="w-2 h-3.5 rounded-[1px] shrink-0"
+                        style={{ background: inspectedSpine.spine_color || '#7d1d1c' }}
+                      />
+                      <span className="font-serif-editorial italic font-semibold text-[13.5px] text-[#171614] truncate">
+                        {inspectedSpine.title}
+                      </span>
+                      {inspectedSpine.author && (
+                        <span className="text-[12px] text-[#5c564e] truncate">· {inspectedSpine.author}</span>
+                      )}
+                    </div>
+                    <div className="font-mono-editorial text-[10.5px] tracking-[0.06em] text-[#5c564e] shrink-0 tabular-nums">
+                      {[shortDate(inspectedSpine.finished_at), inspectedSpine.pages > 0 ? `${inspectedSpine.pages} pp.` : '']
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </div>
+                  </>
+                ) : (
+                  <span className="font-mono-editorial text-[10px] tracking-[0.06em] uppercase text-[#5c564e]">
+                    Hover or focus a spine to inspect · select any volume to open in Journal
+                  </span>
+                )}
               </div>
             </div>
           )}
 
           {/* Finished Volumes List */}
           <div className="pt-5">
-            <div className="font-mono-editorial text-[10px] tracking-[0.14em] uppercase text-[#a8385f] font-semibold mb-3">
+            <div className="font-mono-editorial text-[10px] tracking-[0.14em] uppercase text-[#a8385f] font-semibold mb-3 tabular-nums">
               Volumes Completed ({finishedYear.length})
             </div>
 
@@ -663,6 +895,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                     >
                       <div className="flex items-center gap-3 min-w-0">
                         <span
+                          aria-hidden="true"
                           className="w-2 h-7 rounded-[2px] shrink-0"
                           style={{ background: b.spine_color || '#7d1d1c' }}
                         />
@@ -677,9 +910,9 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                         </div>
                       </div>
 
-                      <div className="font-mono-editorial text-[11px] text-[#5c564e] shrink-0 text-right">
+                      <div className="font-mono-editorial text-[11px] text-[#5c564e] shrink-0 text-right tabular-nums">
                         {shortDate(b.finished_at) && <div>{shortDate(b.finished_at)}</div>}
-                        <div className="text-[10px] text-[#8f887d]">{b.pages} pp.</div>
+                        {b.pages > 0 && <div className="text-[10px] text-[#5c564e]">{b.pages} pp.</div>}
                       </div>
                     </button>
                   </li>
@@ -698,24 +931,21 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                 {quotes.map((b) => (
                   <blockquote
                     key={b.id}
-                    role="button"
-                    tabIndex={0}
-                    aria-label={`Open ${b.title}`}
-                    onClick={() => onOpenBook(b)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        onOpenBook(b);
-                      }
-                    }}
-                    className="m-0 pl-3 py-1 pr-2 rounded-r-md border-l-2 border-[#a8385f]/50 hover:border-[#a8385f] hover:bg-[#171614]/[0.04] cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#a8385f] focus-visible:ring-offset-2 focus-visible:ring-offset-[#f3efe8]"
+                    className="m-0 pl-3 py-1 pr-2 rounded-r-md border-l-2 border-[#a8385f]/50 hover:border-[#a8385f] focus-within:border-[#a8385f] hover:bg-[#171614]/[0.04] transition-colors"
                   >
-                    <p className="font-serif-editorial italic text-[14px] leading-snug text-[#171614] m-0">
-                      “{b.marginalia}”
-                    </p>
-                    <footer className="font-mono-editorial text-[10px] uppercase tracking-[0.06em] text-[#5c564e] mt-1">
-                      — {b.title}
-                    </footer>
+                    <button
+                      type="button"
+                      onClick={() => onOpenBook(b)}
+                      className="touch-target m-0 w-full min-h-11 md:min-h-0 text-left bg-transparent border-0 p-0 cursor-pointer group rounded-sm"
+                    >
+                      <span className="block font-serif-editorial italic text-[14px] leading-snug text-[#171614] group-hover:text-[#a8385f] transition-colors">
+                        “{b.marginalia}”
+                      </span>
+                      <span className="block font-mono-editorial text-[10px] uppercase tracking-[0.06em] text-[#5c564e] mt-1">
+                        — {b.title}
+                      </span>
+                      <span className="sr-only"> — Open in Journal</span>
+                    </button>
                   </blockquote>
                 ))}
               </div>

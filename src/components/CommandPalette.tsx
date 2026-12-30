@@ -13,6 +13,7 @@ import {
   Timer,
   X
 } from '@phosphor-icons/react';
+import { useDialogFocus } from '../dialog';
 import { buildCommandItems, searchCommands } from '../lib/commandSearch';
 import type { CommandCategory, CommandItem } from '../lib/commandSearch';
 import type { Book, Shelf, ViewId } from '../types';
@@ -160,15 +161,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
-  // Move focus into the search input on open and restore it cleanly on close.
+  useDialogFocus(dialogRef);
+
+  // Move focus into the search input on open (useDialogFocus handles inert stack & focus restoration).
   useEffect(() => {
-    const opener = document.activeElement;
     inputRef.current?.focus({ preventScroll: true });
-    return () => {
-      if (opener instanceof HTMLElement && opener.isConnected) {
-        opener.focus({ preventScroll: true });
-      }
-    };
   }, []);
 
   // Decoupled from live timer ticks: catalog rebuilds only when library/reader context changes.

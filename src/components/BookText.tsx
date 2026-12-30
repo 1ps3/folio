@@ -9,7 +9,7 @@ export const PAPER = {
 } as React.CSSProperties;
 
 export const SEPIA = {
-  '--r-page': '#ece2cf', '--r-ink': '#1d1711', '--r-text': '#332a20', '--r-muted': '#746656', '--r-accent': '#a8385f',
+  '--r-page': '#ece2cf', '--r-ink': '#1d1711', '--r-text': '#332a20', '--r-muted': '#695c4d', '--r-accent': '#a8385f',
   '--r-brass': '#6e5122', '--r-brass-deep': '#533d1a',
   '--r-rule': 'rgba(45, 34, 22, 0.16)', '--r-chip': '#e1d5be', '--r-chip-hover': '#d6c7ac', colorScheme: 'light'
 } as React.CSSProperties;
@@ -34,11 +34,13 @@ function inked({ text, italic }: PreviewChapter['blocks'][number], alreadyItalic
 export function TextBlock({
   block,
   index,
-  indented = false
+  indented = false,
+  justify = false
 }: {
   block: PreviewChapter['blocks'][number];
   index: number;
   indented?: boolean;
+  justify?: boolean;
 }) {
   switch (block.type) {
     case 'heading':
@@ -49,7 +51,12 @@ export function TextBlock({
       );
     case 'quote':
       return (
-        <blockquote data-block={index} className="my-5 ml-1 pl-4 border-l-2 border-[var(--r-rule)] italic whitespace-pre-wrap opacity-90">
+        <blockquote
+          data-block={index}
+          className={`book-prose my-5 ml-1 pl-4 border-l-2 border-[var(--r-rule)] italic whitespace-pre-wrap opacity-90${
+            justify ? ' text-justify' : ''
+          }`}
+        >
           {inked(block, true)}
         </blockquote>
       );
@@ -59,11 +66,9 @@ export function TextBlock({
       return (
         <p
           data-block={index}
-          className={
-            indented
-              ? 'm-0 mb-[0.32em] indent-[1.65em] whitespace-pre-wrap'
-              : 'm-0 mb-[0.9em] whitespace-pre-wrap'
-          }
+          className={`book-prose m-0 whitespace-pre-wrap ${
+            indented ? 'mb-[0.32em] indent-[1.65em]' : 'mb-[0.9em]'
+          }${justify ? ' text-justify' : ''}`}
         >
           {inked(block)}
         </p>

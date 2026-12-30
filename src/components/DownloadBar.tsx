@@ -40,7 +40,7 @@ export const DownloadBar: React.FC<{ job: QueueJob; className?: string }> = ({ j
           style={{ width: known ? `${share}%` : job.status === 'queued' ? '8%' : '100%' }}
         />
       </div>
-      <div className="mt-1 font-mono-editorial text-[11px] text-[#e2729b] whitespace-nowrap">{label}</div>
+      <div className="mt-1 font-mono-editorial tabular-nums text-[11px] text-[#e2729b] whitespace-nowrap">{label}</div>
     </div>
   );
 };

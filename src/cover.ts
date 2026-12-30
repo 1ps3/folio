@@ -192,3 +192,22 @@ export function clothFromPicture(picture: HTMLImageElement): Cloth | null {
     return null;
   }
 }
+
+// ── Organic 3D Cover Posture ──
+
+/** Deterministic 0..1 hash from a book id so each volume keeps its own posture across renders. */
+function bookUnit(id: string, salt = 0): number {
+  let h = (2166136261 ^ salt) >>> 0;
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return (h % 10000) / 10000;
+}
+
+/** Subtle cover posture for 3D cover grids and strips so volumes feel hand-placed rather than cloned. */
+export function coverPostureFor(id: string): { tilt: number; yaw: number } {
+  const tilt = Number(((bookUnit(id, 31) - 0.5) * 3.2).toFixed(2)); // -1.6° .. +1.6°
+  const yaw = Number((18 + bookUnit(id, 79) * 8.5).toFixed(1)); // 18° .. 26.5°
+  return { tilt, yaw };
+}

@@ -16,6 +16,8 @@ export interface Book3DProps {
   pulled?: boolean;
   /** Subtle organic lean in degrees (negative leans left, positive leans right). */
   tilt?: number;
+  /** Optional subtle 3D cover yaw in degrees for angled cover grids and strips. */
+  yaw?: number;
   interactive?: boolean;
   onClick?: () => void;
   /** Spine pose only: extra attributes and a ref for the slot's own button (the shelf's drag handling). */
@@ -35,6 +37,10 @@ export interface Book3DProps {
   open?: boolean;
   lining?: React.ReactNode;
   page?: React.ReactNode;
+  /** Accessible label for interactive wrappers (spine slot or clickable non-spine book). */
+  ariaLabel?: string;
+  /** True when adjacent visible text already names the book, so cover art stays decorative (`alt=""`). */
+  decorative?: boolean;
 }
 
 export function getBook3DDimensions(size: Book3DProps['size'], pages = 320, narrow = false) {
@@ -75,6 +81,7 @@ export const Book3D: React.FC<Book3DProps> = ({
   pose = 'angled',
   pulled = false,
   tilt = 0,
+  yaw,
   interactive = true,
   onClick,
   slotProps,
@@ -86,7 +93,9 @@ export const Book3D: React.FC<Book3DProps> = ({
   dims,
   open = false,
   lining,
-  page
+  page,
+  ariaLabel,
+  decorative = false
 }) => {
   const [cloth, shade] = binding(spineColor, spineDark);
   const { bw, bh, bd, fs } = dims ? { ...dims, fs: dims.bh / 20 } : getBook3DDimensions(size, pages, narrow);
@@ -109,7 +118,8 @@ export const Book3D: React.FC<Book3DProps> = ({
     '--spine-dark': shade,
     '--spine-fs': `${fs}px`,
     ...(pose === 'spine' && tilt ? { '--tilt': `${tilt}deg`, '--tilt-lift': `${tiltLift}px` } : {}),
-    ...(pose === 'angled' && tilt ? { '--book-tilt': `${tilt}deg` } : {})
+    ...(pose === 'angled' && tilt ? { '--book-tilt': `${tilt}deg` } : {}),
+    ...(pose === 'angled' && yaw !== undefined ? { '--book-yaw': `${yaw}deg` } : {})
   } as React.CSSProperties;
 
   const bookInner = (
@@ -133,6 +143,7 @@ export const Book3D: React.FC<Book3DProps> = ({
       <div className="book3d-spine">
         <span
           className="book3d-spine-text"
+          aria-hidden={pose !== 'spine' ? 'true' : undefined}
           // Chinese, Japanese and Korean titles are read upright.
           style={/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(title) ? { textOrientation: 'mixed' } : undefined}
         >
@@ -145,13 +156,16 @@ export const Book3D: React.FC<Book3DProps> = ({
         {showCover ? (
           <img
             src={coverUrl}
-            alt={title}
+            alt={decorative || pose === 'spine' || Boolean(onClick && ariaLabel) ? '' : title}
             loading="lazy"
             referrerPolicy="no-referrer"
             onError={() => setFailedCover(coverUrl ?? null)}
           />
         ) : (
-          <div className="book3d-cloth">
+          <div
+            className="book3d-cloth"
+            aria-hidden={decorative || pose === 'spine' || Boolean(onClick) ? 'true' : undefined}
+          >
             <span className="cloth-title">{title}</span>
             {author && <span className="cloth-author">{author}</span>}
             <i aria-hidden="true" />
@@ -188,7 +202,7 @@ export const Book3D: React.FC<Book3DProps> = ({
         onClick={onClick}
         className={slotClass}
         style={slotStyle ? { ...cssVars, ...slotStyle } : cssVars}
-        aria-label={isLent ? `${title} (lent to ${lentTo})` : title}
+        aria-label={ariaLabel ?? (isLent ? `${title} (lent to ${lentTo})` : title)}
         aria-pressed={pulled}
         title={isLent ? `${title} — lent to ${lentTo}${formattedLentDate ? ` (${formattedLentDate})` : ''}` : title}
         {...slotProps}
@@ -217,23 +231,22 @@ export const Book3D: React.FC<Book3DProps> = ({
     );
   }
 
+  if (onClick) {
+    return (
+      <button
+        type="button"
+        className={`book3d-scene ${interactive ? 'interactive' : ''} cursor-pointer`}
+        onClick={onClick}
+        aria-label={ariaLabel ?? title}
+      >
+        {bookInner}
+        <div className="book3d-shadow" style={cssVars} />
+      </button>
+    );
+  }
+
   return (
-    <div
-      className={`book3d-scene ${interactive ? 'interactive' : ''} ${onClick ? 'cursor-pointer' : ''}`}
-      onClick={onClick}
-      role={onClick ? 'button' : undefined}
-      tabIndex={onClick ? 0 : undefined}
-      onKeyDown={
-        onClick
-          ? (e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                onClick();
-              }
-            }
-          : undefined
-      }
-    >
+    <div className={`book3d-scene ${interactive ? 'interactive' : ''}`}>
       {bookInner}
       <div className="book3d-shadow" style={cssVars} />
     </div>

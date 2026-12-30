@@ -23,6 +23,7 @@ import type { FolioSelectOption } from '../components/FolioSelect';
 import { BrassBookend, CandleSideStack, LeaningPostcard, TrailingPlant } from '../components/ShelfDecor';
 import { ShelfDragLayer, ShelfSpine } from '../components/ShelfDragLayer';
 import { ShelfSettingsSheet } from '../components/ShelfSettingsSheet';
+import { coverPostureFor } from '../cover';
 import { useDialogFocus } from '../dialog';
 import { NO_FILE_LABEL, fileKind, fileSizeLabel, isOnKindle, todayIso } from '../format';
 import { playShelfSlide, playShelfTick } from '../foley';
@@ -38,14 +39,22 @@ import {
   tagsOf
 } from '../libraryList';
 import type { Facet, SortId, StatusFilter } from '../libraryList';
+import { prefersReducedMotion, scrollBehavior, useArmedConfirm } from '../motion';
 import type { DropTarget } from '../shelfOrder';
 import { designFor, useShelfPrefs } from '../shelfPrefs';
 import { packShelfRows } from '../lib/shelfLayout';
 import type { ShelfTierLayout } from '../lib/shelfLayout';
 import { ShelfTier } from '../components/ShelfTier';
-import type { Book, QueueJob, ReadingStatus, Shelf } from '../types';
+import type { Book, LibraryFilterState, QueueJob, ReadingStatus, Shelf } from '../types';
 
 const SORT_KEY = 'folio-library-sort';
+const VIEW_KEY = 'folio-library-view';
+
+const DEFAULT_FILTERS: LibraryFilterState = {
+  query: '',
+  chosenFacet: null,
+  statusFilter: 'all'
+};
 
 /** The order chosen last time on this device. */
 function storedSort(): SortId {
@@ -57,11 +66,41 @@ function storedSort(): SortId {
   }
 }
 
+/** The library layout (Grid or Spines) chosen last time on this device. */
+function storedViewMode(): 'grid' | 'spine' {
+  try {
+    const saved = window.localStorage.getItem(VIEW_KEY);
+    return saved === 'grid' || saved === 'spine' ? saved : 'spine';
+  } catch {
+    return 'spine';
+  }
+}
+
+const SKELETON_ROWS: Array<Array<{ w: number; h: number }>> = [
+  [
+    { w: 30, h: 174 },
+    { w: 36, h: 186 },
+    { w: 26, h: 168 },
+    { w: 34, h: 182 },
+    { w: 28, h: 176 },
+    { w: 40, h: 192 },
+    { w: 32, h: 172 }
+  ],
+  [
+    { w: 34, h: 180 },
+    { w: 28, h: 170 },
+    { w: 38, h: 188 },
+    { w: 30, h: 176 },
+    { w: 26, h: 168 }
+  ]
+];
+
 interface RouletteDialogProps {
   pickedBook: Book;
   settled: boolean;
   step: number;
   canPullAnother: boolean;
+  offline?: boolean;
   onClose: () => void;
   onOpenJournal: (book: Book) => void;
   onPreviewBook: (book: Book) => void;
@@ -73,6 +112,7 @@ const RouletteDialog: React.FC<RouletteDialogProps> = ({
   settled,
   step,
   canPullAnother,
+  offline = false,
   onClose,
   onOpenJournal,
   onPreviewBook,
@@ -80,6 +120,18 @@ const RouletteDialog: React.FC<RouletteDialogProps> = ({
 }) => {
   const dialogRef = useRef<HTMLDivElement>(null);
   useDialogFocus(dialogRef);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (e.defaultPrevented || dialogRef.current?.inert || dialogRef.current?.closest('[inert]')) return;
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   return (
     <div
@@ -131,6 +183,8 @@ const RouletteDialog: React.FC<RouletteDialogProps> = ({
               size="md"
               pose="angled"
               interactive={settled}
+              decorative={!settled}
+              ariaLabel={settled ? `Open ${pickedBook.title} in Journal` : undefined}
               onClick={
                 settled
                   ? () => {
@@ -145,12 +199,12 @@ const RouletteDialog: React.FC<RouletteDialogProps> = ({
           <h3 className="font-serif-editorial italic font-normal text-[24px] leading-tight text-[#f4f1ea] mt-2 mb-0.5 max-w-full truncate px-2">
             {pickedBook.title}
           </h3>
-          <div className="text-[13px] text-[#8f887d] truncate max-w-full px-2">
+          <div className="text-[13px] text-[#968f84] truncate max-w-full px-2">
             {pickedBook.author}
             {pickedBook.year ? ` · ${pickedBook.year}` : ''}
           </div>
           {pickedBook.shelf_name && (
-            <div className="font-mono-editorial text-[10px] tracking-[0.1em] uppercase text-[#6f6a62] mt-1">
+            <div className="font-mono-editorial text-[10px] tracking-[0.1em] uppercase text-[#8c8579] mt-1">
               {pickedBook.shelf_name}
             </div>
           )}
@@ -170,18 +224,20 @@ const RouletteDialog: React.FC<RouletteDialogProps> = ({
                   onClose();
                   onOpenJournal(pickedBook);
                 }}
-                className="bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12.5px] font-medium px-4 py-2 rounded-lg border-0 cursor-pointer transition-colors"
+                className="bg-[#a8385f] hover:bg-[#b63b66] text-[#f4f1ea] text-[12.5px] font-medium px-4 py-2 rounded-lg border-0 cursor-pointer transition-colors"
               >
                 Open in Journal →
               </button>
               {pickedBook.epub_path && fileKind(pickedBook) === 'EPUB' && (
                 <button
                   type="button"
+                  disabled={offline}
+                  title={offline ? 'Requires server connection' : undefined}
                   onClick={() => {
                     onClose();
                     onPreviewBook(pickedBook);
                   }}
-                  className="bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/15 text-[#f4f1ea] text-[12.5px] px-3.5 py-2 rounded-lg cursor-pointer transition-colors"
+                  className="bg-[#1e1d1b] hover:bg-[#262421] disabled:opacity-45 disabled:cursor-not-allowed border border-[#f4f1ea]/15 text-[#f4f1ea] text-[12.5px] px-3.5 py-2 rounded-lg cursor-pointer transition-colors"
                 >
                   Read now
                 </button>
@@ -249,6 +305,10 @@ export interface LibraryViewProps {
   sendingId: string | null;
   /** All book ids currently being sent to Kindle concurrently. */
   sendingIds?: ReadonlySet<string>;
+  initialLoaded?: boolean;
+  offline?: boolean;
+  filters?: LibraryFilterState;
+  onFiltersChange?: (next: LibraryFilterState) => void;
 }
 
 export const LibraryView: React.FC<LibraryViewProps> = ({
@@ -280,9 +340,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onOpenAddCsv,
   onOpenDirectories,
   sendingId,
-  sendingIds
+  sendingIds,
+  initialLoaded = true,
+  offline = false,
+  filters,
+  onFiltersChange
 }) => {
-  const [viewMode, setViewMode] = useState<'grid' | 'spine'>('spine');
+  const [viewMode, setViewMode] = useState<'grid' | 'spine'>(storedViewMode);
   const [shelfMenuOpen, setShelfMenuOpen] = useState(false);
   const [addingShelf, setAddingShelf] = useState(false);
   const [newShelfName, setNewShelfName] = useState('');
@@ -293,13 +357,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [shelfWidth, setShelfWidth] = useState(320);
   const [narrow, setNarrow] = useState(() => window.innerWidth < 520);
   const [inspecting, setInspecting] = useState(false);
-  // Removing a book asks once more before it happens.
-  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
-  const [query, setQuery] = useState('');
   const [sort, setSort] = useState<SortId>(storedSort);
-  const [chosenFacet, setFacet] = useState<Facet | null>(null);
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [localFilters, setLocalFilters] = useState<LibraryFilterState>(DEFAULT_FILTERS);
   // The ids of the books chosen to be handled together; null while nobody is choosing.
   const [chosen, setChosen] = useState<Set<string> | null>(null);
   const { prefs, updatePrefs } = useShelfPrefs();
@@ -328,6 +388,41 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const shelfMenuRef = useRef<HTMLDivElement>(null);
   const shelfMenuTriggerRef = useRef<HTMLButtonElement>(null);
 
+  const {
+    armed: confirmRemove,
+    arm: armRemove,
+    disarm: disarmRemove,
+    containerRef: removeBtnRef
+  } = useArmedConfirm<HTMLButtonElement>();
+
+  const activeFilters = filters ?? localFilters;
+  const commitFilters = useCallback(
+    (next: LibraryFilterState) => {
+      if (onFiltersChange) onFiltersChange(next);
+      else setLocalFilters(next);
+    },
+    [onFiltersChange]
+  );
+
+  const query = activeFilters.query;
+  const statusFilter: StatusFilter = activeFilters.statusFilter;
+  const chosenFacet: Facet | null = activeFilters.chosenFacet;
+
+  const setQuery = (nextQuery: string) => commitFilters({ ...activeFilters, query: nextQuery });
+  const setStatusFilter = (nextStatus: StatusFilter) =>
+    commitFilters({ ...activeFilters, statusFilter: nextStatus });
+  const setFacet = (next: Facet | null) => commitFilters({ ...activeFilters, chosenFacet: next });
+  const clearAllFilters = () => commitFilters({ query: '', chosenFacet: null, statusFilter: 'all' });
+
+  const pickViewMode = (next: 'grid' | 'spine') => {
+    setViewMode(next);
+    try {
+      window.localStorage.setItem(VIEW_KEY, next);
+    } catch {
+      // Storage unavailable: choice lasts for this session.
+    }
+  };
+
   const toggleDecor = () => {
     const next = { ...design, decor: !decorEnabled };
     updatePrefs(shelves.some(s => s.id === selectedShelfId)
@@ -353,22 +448,20 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   );
 
   useEffect(() => {
+    if (offline) {
+      setChosen(null);
+      setAddingShelf(false);
+    }
+  }, [offline]);
+
+  useEffect(() => {
     if (gridPick && !pickedBook) cancelRoulette();
   }, [gridPick, pickedBook, cancelRoulette]);
 
-  useEffect(() => {
-    if (!gridPick || !pickedBook) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') cancelRoulette();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [gridPick, pickedBook, cancelRoulette]);
-
-  // Escape & outside-click dismiss for the Room & Shelf dropdown menu.
+  // Escape & outside-tap dismiss for the Room & Shelf dropdown menu.
   useEffect(() => {
     if (!shelfMenuOpen) return;
-    const onMouseDown = (e: MouseEvent) => {
+    const onOutsidePointer = (e: Event) => {
       if (shelfMenuRef.current && !shelfMenuRef.current.contains(e.target as Node)) {
         setShelfMenuOpen(false);
       }
@@ -380,10 +473,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         shelfMenuTriggerRef.current?.focus({ preventScroll: true });
       }
     };
-    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('pointerdown', onOutsidePointer);
     window.addEventListener('keydown', onKeyDown);
     return () => {
-      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('pointerdown', onOutsidePointer);
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [shelfMenuOpen]);
@@ -518,10 +611,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   // The "are you sure" and inline lend box belong to one book; pulling another one cancels them.
   useEffect(() => {
-    setConfirmRemoveId(null);
+    disarmRemove();
     setLendingOpen(false);
     setBorrowerName('');
-  }, [pulledId]);
+  }, [pulledId, offline, disarmRemove]);
 
   interface ShelfBay {
     id: string;
@@ -571,7 +664,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     for (const t of rouletteTimers.current) window.clearTimeout(t);
     rouletteTimers.current = [];
 
-    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const reducedMotion = prefersReducedMotion();
 
     // In 3D Covers mode: stay on 3D Covers and cycle through random covers in a centered popup before landing.
     if (viewMode === 'grid') {
@@ -660,7 +753,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         setRouletteId(stepBook.id);
         playShelfTick(idx);
         const el = bookcaseEl?.querySelector<HTMLElement>(`[data-book-id="${CSS.escape(stepBook.id)}"]`);
-        el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        el?.scrollIntoView({ behavior: scrollBehavior(), block: 'nearest' });
 
         if (isLast) {
           // Hold the lit landing beat on the winning spine, then pull it forward while glowing.
@@ -682,7 +775,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   };
 
   const handleSetReadingStatus = async (book: Book, status: ReadingStatus) => {
-    if (quickGuardRef.current.has(book.id) || book.reading_status === status) return;
+    if (offline || quickGuardRef.current.has(book.id) || book.reading_status === status) return;
     quickGuardRef.current.add(book.id);
     setSavingQuickIds((prev) => {
       const next = new Set(prev);
@@ -710,7 +803,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const handleConfirmLend = async (e: React.FormEvent, book: Book) => {
     e.preventDefault();
     const who = borrowerName.trim();
-    if (!who || quickGuardRef.current.has(book.id)) return;
+    if (offline || !who || quickGuardRef.current.has(book.id)) return;
     quickGuardRef.current.add(book.id);
     setSavingQuickIds((prev) => {
       const next = new Set(prev);
@@ -735,7 +828,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   };
 
   const handleMarkReturned = async (book: Book) => {
-    if (quickGuardRef.current.has(book.id)) return;
+    if (offline || quickGuardRef.current.has(book.id)) return;
     quickGuardRef.current.add(book.id);
     setSavingQuickIds((prev) => {
       const next = new Set(prev);
@@ -756,7 +849,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   };
 
   const handleMoveShelfGuarded = async (book: Book, shelfId: string) => {
-    if (!shelfId || shelfId === book.shelf_id || positionGuardRef.current.has(book.id)) return;
+    if (offline || !shelfId || shelfId === book.shelf_id || positionGuardRef.current.has(book.id)) return;
     positionGuardRef.current.add(book.id);
     setMovingPositionIds((prev) => {
       const next = new Set(prev);
@@ -777,7 +870,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   };
 
   const handleReorderGuarded = async (book: Book, delta: -1 | 1) => {
-    if (positionGuardRef.current.has(book.id)) return;
+    if (offline || positionGuardRef.current.has(book.id)) return;
     positionGuardRef.current.add(book.id);
     setMovingPositionIds((prev) => {
       const next = new Set(prev);
@@ -820,7 +913,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const handleAddShelf = async (e: React.FormEvent) => {
     e.preventDefault();
     const name = newShelfName.trim();
-    if (!name || savingShelf) return;
+    if (!name || savingShelf || offline) return;
     setSavingShelf(true);
     const created = await onCreateShelf(name, name.split('·')[0].trim() || name);
     setSavingShelf(false);
@@ -830,16 +923,26 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   };
 
   const handleRemoveBook = async (book: Book) => {
-    if (removing) return;
-    if (confirmRemoveId !== book.id) {
-      setConfirmRemoveId(book.id);
+    if (removing || offline) return;
+    if (!confirmRemove) {
+      armRemove();
       return;
     }
+    disarmRemove();
     setRemoving(true);
     await onDeleteBook(book);
     setRemoving(false);
-    setConfirmRemoveId(null);
   };
+
+  const showBootSkeleton = !initialLoaded && books.length === 0;
+  const inspectedMeta = pulledBook
+    ? [
+        fileSizeLabel(pulledBook) ?? (pulledBook.epub_path ? fileKind(pulledBook) : NO_FILE_LABEL),
+        pulledBook.source_name
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : '';
 
   // Keep the book actions by the selected tier without narrowing the wall.
   const inspector = pulledBook && !chosen && (
@@ -857,24 +960,25 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           pages={pulledBook.pages}
           size="sm"
           pose="angled"
+          ariaLabel={`Open ${pulledBook.title} in Journal`}
           onClick={() => onOpenJournalWith(pulledBook)}
         />
       </div>
 
       <div className="flex flex-col gap-1.5 min-w-0 sm:pr-9 break-words">
-        <div className="font-mono-editorial text-[11px] tracking-[0.14em] text-[#e2729b] uppercase">
+        <div className="font-mono-editorial text-[11px] tracking-[0.14em] text-[#e2729b] uppercase tabular-nums">
           {(pulledBook.shelf_name || 'Unassigned').toUpperCase()} · SLOT #{pulledBook.slot_index + 1}
         </div>
         <h3 className="font-serif-editorial italic font-normal text-[24px] leading-tight text-[#f4f1ea] m-0">
           {pulledBook.title}
         </h3>
-        <div className="text-[13px] text-[#8f887d]">
+        <div className="text-[13px] text-[#968f84]">
           {pulledBook.author ? (
             <button
               type="button"
               onClick={() => toggleFacet({ kind: 'author', value: pulledBook.author })}
               title={`Show all books by ${pulledBook.author}`}
-              className="bg-transparent border-0 p-0 text-[13px] text-[#8f887d] hover:text-[#e2729b] cursor-pointer transition-colors"
+              className="bg-transparent border-0 p-0 text-[13px] text-[#968f84] hover:text-[#e2729b] cursor-pointer transition-colors"
             >
               {pulledBook.author}
             </button>
@@ -906,10 +1010,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             ))}
           </div>
         )}
-        <div className="font-mono-editorial text-[10.5px] tracking-[0.1em] text-[#6f6a62] uppercase mb-2">
-          {fileSizeLabel(pulledBook) ?? (pulledBook.epub_path ? fileKind(pulledBook) : NO_FILE_LABEL)} ·{' '}
-          {pulledBook.source_name}
-        </div>
+        {inspectedMeta && (
+          <div className="font-mono-editorial text-[10.5px] tracking-[0.1em] text-[#8c8579] uppercase mb-2 tabular-nums">
+            {inspectedMeta}
+          </div>
+        )}
 
         <div className="flex items-center justify-center sm:justify-start gap-4 flex-wrap mb-3">
           {incoming ? (
@@ -917,9 +1022,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           ) : (
             <button
               type="button"
-              disabled={Boolean(sendingIds?.has(pulledBook.id)) || sendingId === pulledBook.id}
+              disabled={offline || Boolean(sendingIds?.has(pulledBook.id)) || sendingId === pulledBook.id}
+              title={offline ? 'Requires server connection' : undefined}
               onClick={() => (pulledBook.epub_path ? onSendKindle(pulledBook) : onFindBook(pulledBook))}
-              className="bg-transparent border-0 border-b-[1.5px] border-[#e2729b] pb-0.5 text-[12.5px] font-medium text-[#f4f1ea] hover:text-[#e2729b] cursor-pointer disabled:opacity-65 disabled:cursor-default"
+              className="bg-transparent border-0 border-b-[1.5px] border-[#e2729b] pb-0.5 text-[12.5px] font-medium text-[#f4f1ea] hover:text-[#e2729b] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             >
               {Boolean(sendingIds?.has(pulledBook.id)) || sendingId === pulledBook.id
                 ? 'Sending…'
@@ -930,19 +1036,31 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           )}
           {pulledBook.epub_path &&
             (fileKind(pulledBook) === 'PDF' ? (
-              <a
-                href={api.fileUrl(pulledBook.id, true)}
-                target="_blank"
-                rel="noreferrer"
-                className="border-b border-[#f4f1ea]/20 pb-0.5 text-[12.5px] text-[#8f887d] hover:text-[#f4f1ea] no-underline"
-              >
-                Open PDF
-              </a>
+              offline ? (
+                <span
+                  aria-disabled="true"
+                  title="Requires server connection"
+                  className="border-b border-[#f4f1ea]/15 pb-0.5 text-[12.5px] text-[#8c8579] opacity-55 cursor-not-allowed"
+                >
+                  Open PDF
+                </span>
+              ) : (
+                <a
+                  href={api.fileUrl(pulledBook.id, true)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="border-b border-[#f4f1ea]/20 pb-0.5 text-[12.5px] text-[#968f84] hover:text-[#f4f1ea] no-underline"
+                >
+                  Open PDF
+                </a>
+              )
             ) : (
               <button
                 type="button"
+                disabled={offline}
+                title={offline ? 'Requires server connection' : undefined}
                 onClick={() => onPreviewBook(pulledBook)}
-                className="bg-transparent border-0 border-b border-[#f4f1ea]/20 pb-0.5 text-[12.5px] text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer"
+                className="bg-transparent border-0 border-b border-[#f4f1ea]/20 pb-0.5 text-[12.5px] text-[#968f84] hover:text-[#f4f1ea] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 Read
               </button>
@@ -950,7 +1068,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           <button
             type="button"
             onClick={() => onEditBook(pulledBook)}
-            className="bg-transparent border-0 border-b border-[#f4f1ea]/20 pb-0.5 text-[12.5px] text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer"
+            className="bg-transparent border-0 border-b border-[#f4f1ea]/20 pb-0.5 text-[12.5px] text-[#968f84] hover:text-[#f4f1ea] cursor-pointer"
           >
             Edit details
           </button>
@@ -982,17 +1100,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 <button
                   key={st}
                   type="button"
-                  disabled={savingQuick}
+                  disabled={savingQuick || offline}
+                  title={offline ? 'Requires server connection' : undefined}
                   onClick={() => handleSetReadingStatus(pulledBook, st)}
                   aria-pressed={active}
-                  className={`px-2 py-1 rounded text-[10.5px] font-mono-editorial tracking-[0.04em] border-0 cursor-pointer transition-colors ${
+                  className={`px-2 py-1 rounded text-[10.5px] font-mono-editorial tracking-[0.04em] border-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors ${
                     active
                       ? st === 'reading'
                         ? 'bg-[#a8385f] text-[#f4f1ea]'
                         : st === 'finished'
                           ? 'bg-[#2b4d3b] text-[#d5f2e1]'
                           : 'bg-[#262421] text-[#f4f1ea]'
-                      : 'bg-transparent text-[#8f887d] hover:text-[#f4f1ea]'
+                      : 'bg-transparent text-[#968f84] hover:text-[#f4f1ea]'
                   }`}
                 >
                   {st === 'unread' ? 'Unread' : st === 'reading' ? 'Reading' : 'Finished'}
@@ -1009,9 +1128,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </span>
               <button
                 type="button"
-                disabled={savingQuick}
+                disabled={savingQuick || offline}
                 onClick={() => handleMarkReturned(pulledBook)}
-                className="bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] rounded px-1.5 py-0.5 border-0 text-[10px] cursor-pointer disabled:opacity-55"
+                className="bg-[#a8385f] hover:bg-[#b63b66] text-[#f4f1ea] rounded px-1.5 py-0.5 border-0 text-[10px] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 Returned
               </button>
@@ -1029,19 +1148,20 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 aria-label="Borrower name"
                 maxLength={80}
                 autoFocus
+                disabled={offline}
                 className="w-32 bg-[#12110f] border border-[#e2729b]/60 rounded-md px-2 py-1 text-[11.5px] text-[#f4f1ea] focus:outline-none"
               />
               <button
                 type="submit"
-                disabled={savingQuick || !borrowerName.trim()}
-                className="bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] rounded-md px-2 py-1 font-mono-editorial text-[10.5px] border-0 cursor-pointer disabled:opacity-50"
+                disabled={savingQuick || offline || !borrowerName.trim()}
+                className="bg-[#a8385f] hover:bg-[#b63b66] text-[#f4f1ea] rounded-md px-2 py-1 font-mono-editorial text-[10.5px] border-0 cursor-pointer disabled:opacity-45"
               >
                 Lend
               </button>
               <button
                 type="button"
                 onClick={() => setLendingOpen(false)}
-                className="bg-transparent text-[#8f887d] hover:text-[#f4f1ea] border-0 p-1 cursor-pointer"
+                className="bg-transparent text-[#968f84] hover:text-[#f4f1ea] border-0 p-1 cursor-pointer"
                 aria-label="Cancel lending"
               >
                 <X size={12} />
@@ -1050,8 +1170,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           ) : (
             <button
               type="button"
+              disabled={offline}
+              title={offline ? 'Requires server connection' : undefined}
               onClick={() => setLendingOpen(true)}
-              className="inline-flex items-center gap-1 bg-transparent hover:bg-[#1e1d1b] border border-[#f4f1ea]/15 rounded-md px-2.5 py-1 font-mono-editorial text-[10.5px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer"
+              className="inline-flex items-center gap-1 bg-transparent hover:bg-[#1e1d1b] border border-[#f4f1ea]/15 rounded-md px-2.5 py-1 font-mono-editorial text-[10.5px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             >
               <HandArrowDown size={11} /> Lend out
             </button>
@@ -1064,7 +1186,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             variant="compact"
             size="sm"
             value={pulledBook.shelf_id || ''}
-            disabled={movingPosition}
+            disabled={movingPosition || offline}
             onChange={(nextShelfId) => handleMoveShelfGuarded(pulledBook, nextShelfId)}
             options={moveShelfOptions}
             placeholder="Move to shelf…"
@@ -1078,44 +1200,46 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             <>
               <button
                 type="button"
-                disabled={movingPosition}
+                disabled={movingPosition || offline}
                 onClick={() => handleReorderGuarded(pulledBook, -1)}
-                title="Shift left on physical shelf"
-                className="inline-flex items-center gap-1 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/10 rounded-md px-2 py-1 font-mono-editorial text-[10.5px] text-[#c9c4ba] cursor-pointer disabled:opacity-55 disabled:cursor-default"
+                title={offline ? 'Requires server connection' : 'Shift left on physical shelf'}
+                className="inline-flex items-center gap-1 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/10 rounded-md px-2 py-1 font-mono-editorial text-[10.5px] text-[#c9c4ba] cursor-pointer disabled:opacity-45 disabled:cursor-default"
               >
                 <ArrowLeft size={11} /> Left
               </button>
               <button
                 type="button"
-                disabled={movingPosition}
+                disabled={movingPosition || offline}
                 onClick={() => handleReorderGuarded(pulledBook, 1)}
-                title="Shift right on physical shelf"
-                className="inline-flex items-center gap-1 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/10 rounded-md px-2 py-1 font-mono-editorial text-[10.5px] text-[#c9c4ba] cursor-pointer disabled:opacity-55 disabled:cursor-default"
+                title={offline ? 'Requires server connection' : 'Shift right on physical shelf'}
+                className="inline-flex items-center gap-1 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/10 rounded-md px-2 py-1 font-mono-editorial text-[10.5px] text-[#c9c4ba] cursor-pointer disabled:opacity-45 disabled:cursor-default"
               >
                 Right <ArrowRight size={11} />
               </button>
             </>
           )}
 
-          {/* Remove from the library: a second tap confirms, tapping elsewhere backs out */}
+          {/* Remove from the library: a second tap confirms; timeout, Escape, or tapping elsewhere disarms */}
           <button
+            ref={removeBtnRef}
             type="button"
             onClick={() => handleRemoveBook(pulledBook)}
-            onBlur={() => setConfirmRemoveId(null)}
-            disabled={removing}
+            disabled={removing || offline}
             title={
-              pulledBook.epub_path
-                ? 'Remove this book and its stored file from Folio'
-                : 'Remove this book from Folio'
+              offline
+                ? 'Requires server connection'
+                : pulledBook.epub_path
+                  ? 'Remove this book and its stored file from Folio'
+                  : 'Remove this book from Folio'
             }
-            className={`inline-flex items-center gap-1 bg-[#1e1d1b] hover:bg-[#262421] border rounded-md px-2 py-1 font-mono-editorial text-[10.5px] cursor-pointer ${
-              confirmRemoveId === pulledBook.id
+            className={`inline-flex items-center gap-1 bg-[#1e1d1b] hover:bg-[#262421] border rounded-md px-2 py-1 font-mono-editorial text-[10.5px] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+              confirmRemove
                 ? 'border-[#f87171] text-[#f87171]'
                 : 'border-[#f4f1ea]/10 text-[#c9c4ba]'
             }`}
           >
             <Trash size={11} />
-            {removing ? 'Removing…' : confirmRemoveId === pulledBook.id ? 'Tap again to remove' : 'Remove'}
+            {removing ? 'Removing…' : confirmRemove ? 'Tap again to remove' : 'Remove'}
           </button>
         </div>
       </div>
@@ -1273,11 +1397,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 <button
                   type="button"
                   role="menuitem"
+                  disabled={offline}
+                  title={offline ? 'Connect to the server to create a shelf' : undefined}
                   onClick={() => {
                     setShelfMenuOpen(false);
                     setAddingShelf(true);
                   }}
-                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg bg-transparent hover:bg-[#e2729b]/12 border-0 text-left text-[12.5px] text-[#e2729b] font-medium cursor-pointer transition-colors"
+                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg bg-transparent hover:bg-[#e2729b]/12 border-0 text-left text-[12.5px] text-[#e2729b] font-medium cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
                 >
                   <Plus size={13} weight="bold" />
                   <span>New shelf…</span>
@@ -1296,7 +1422,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 aria-label={spinning ? 'Picking a book' : 'Pull one for me'}
                 className="w-9 h-9 rounded-full grid place-items-center bg-[#12110f] hover:bg-[#1e1d1b] border border-[#f4f1ea]/14 hover:border-[#e2729b]/55 text-[#c9c4ba] hover:text-[#e2729b] cursor-pointer transition-colors shrink-0 disabled:opacity-60"
               >
-                <Sparkle size={15} className={spinning ? 'text-[#e2729b] animate-spin' : 'text-[#e2729b]'} />
+                <Sparkle size={15} className={spinning ? 'text-[#e2729b] motion-safe:animate-spin' : 'text-[#e2729b]'} />
               </button>
             )}
 
@@ -1307,24 +1433,24 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             >
               <button
                 type="button"
-                onClick={() => setViewMode('spine')}
+                onClick={() => pickViewMode('spine')}
                 aria-pressed={viewMode === 'spine'}
                 className={`h-full inline-flex items-center font-mono-editorial text-[11px] tracking-[0.04em] px-2.5 rounded-md border-0 cursor-pointer transition-colors whitespace-nowrap ${
                   viewMode === 'spine'
                     ? 'bg-[#262421] text-[#f4f1ea]'
-                    : 'bg-transparent text-[#8f887d] hover:text-[#f4f1ea]'
+                    : 'bg-transparent text-[#968f84] hover:text-[#f4f1ea]'
                 }`}
               >
                 Spines
               </button>
               <button
                 type="button"
-                onClick={() => setViewMode('grid')}
+                onClick={() => pickViewMode('grid')}
                 aria-pressed={viewMode === 'grid'}
                 className={`h-full inline-flex items-center font-mono-editorial text-[11px] tracking-[0.04em] px-2.5 rounded-md border-0 cursor-pointer transition-colors whitespace-nowrap ${
                   viewMode === 'grid'
                     ? 'bg-[#262421] text-[#f4f1ea]'
-                    : 'bg-transparent text-[#8f887d] hover:text-[#f4f1ea]'
+                    : 'bg-transparent text-[#968f84] hover:text-[#f4f1ea]'
                 }`}
               >
                 Grid
@@ -1393,6 +1519,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             <input
               type="text"
               role="searchbox"
+              data-folio-search="true"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
@@ -1404,14 +1531,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               maxLength={200}
               enterKeyHint="search"
               autoComplete="off"
-              className="w-full h-10 bg-[#12110f] border border-[#f4f1ea]/15 rounded-[10px] pl-10 pr-9 text-[13px] text-[#f4f1ea] placeholder:text-[#8f887d] focus:outline-none focus:border-[#e2729b] transition-colors"
+              className="w-full h-10 bg-[#12110f] border border-[#f4f1ea]/15 rounded-[10px] pl-10 pr-9 text-[13px] text-[#f4f1ea] placeholder:text-[#968f84] focus:outline-none focus:border-[#e2729b] transition-colors"
             />
             {query && (
               <button
                 type="button"
                 onClick={() => setQuery('')}
                 aria-label="Clear the search"
-                className="absolute right-0 top-0 w-10 h-10 grid place-items-center bg-transparent border-0 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer"
+                className="absolute right-0 top-0 w-10 h-10 grid place-items-center bg-transparent border-0 text-[#968f84] hover:text-[#f4f1ea] cursor-pointer"
               >
                 <X size={13} />
               </button>
@@ -1430,12 +1557,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           />
           <button
             type="button"
+            disabled={offline}
+            title={offline ? 'Batch edits require your home server' : undefined}
             onClick={() => {
               if (!chosen) cancelRoulette();
               setChosen(chosen ? null : new Set());
             }}
             aria-pressed={chosen !== null}
-            className={`h-10 px-3.5 rounded-[10px] border text-[12.5px] cursor-pointer transition-colors ${
+            className={`h-10 px-3.5 rounded-[10px] border text-[12.5px] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors ${
               chosen
                 ? 'bg-[#e2729b]/15 border-[#e2729b] text-[#f4f1ea]'
                 : 'bg-[#1e1d1b] hover:bg-[#262421] border-[#f4f1ea]/15 text-[#c9c4ba]'
@@ -1522,9 +1651,26 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         )}
       </div>
 
-      {filtered.length === 0 ? (
+      {showBootSkeleton ? (
+        <div role="status" aria-label="Loading your shelves" className="library-tools max-w-[1380px] py-6">
+          <span className="sr-only">Loading your shelves…</span>
+          <div className="flex flex-col gap-6">
+            {SKELETON_ROWS.map((row, rowIdx) => (
+              <div key={rowIdx} className="flex items-end gap-2 px-4 pt-6 pb-3 border-b border-[#f4f1ea]/12">
+                {row.map((s, idx) => (
+                  <div
+                    key={idx}
+                    style={{ width: s.w, height: s.h }}
+                    className="rounded-t-[3px] bg-[#1e1d1b] border border-[#f4f1ea]/8 motion-safe:animate-pulse"
+                  />
+                ))}
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : filtered.length === 0 ? (
         narrowed ? (
-          <div className="py-12 text-center font-serif-editorial italic text-[#8f887d]">
+          <div className="py-12 text-center font-serif-editorial italic text-[#968f84]">
             {matching.length > 0 ? 'Nothing on this shelf matches.' : 'None of your books match.'}
             <div className="mt-4 flex items-center justify-center gap-2 flex-wrap not-italic font-sans">
               {matching.length > 0 && (
@@ -1538,11 +1684,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               )}
               <button
                 type="button"
-                onClick={() => {
-                  setQuery('');
-                  setFacet(null);
-                  setStatusFilter('all');
-                }}
+                onClick={clearAllFilters}
                 className="bg-transparent border border-[#f4f1ea]/15 rounded-lg px-3.5 py-2 text-[12.5px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer"
               >
                 Clear the search
@@ -1554,6 +1696,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             isWholeLibraryEmpty={books.length === 0}
             design={design}
             shelfName={selectedShelfId === 'kindle' ? 'On Kindle' : activeShelfObj?.name}
+            offline={offline}
             onSearchDig={onOpenDig}
             onUploadBook={onOpenAddUpload}
             onImportCsv={onOpenAddCsv}
@@ -1569,6 +1712,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               const isReading = !isLent && b.reading_status === 'reading';
               const isFinished = !isLent && b.reading_status === 'finished';
               const isRibbonMode = prefs.coverStatusStyle === 'ribbon';
+              const posture = coverPostureFor(b.id);
               return (
                 <div
                   key={b.id}
@@ -1609,6 +1753,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       pages={b.pages}
                       size="sm"
                       pose="angled"
+                      tilt={posture.tilt}
+                      yaw={posture.yaw}
+                      decorative
                     />
                     {isRibbonMode && isReading && <span className="cover-corner-ribbon" aria-hidden="true" />}
                     {isRibbonMode && isLent && (
@@ -1715,7 +1862,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                                 tilt={tilt}
                                 marginLeft={chosen ? 0 : marginLeft}
                                 chosen={chosen?.has(book.id)}
-                                fixed={Boolean(chosen) || !inShelfOrder}
+                                fixed={Boolean(chosen) || !inShelfOrder || offline}
                                 ribbonTone={book.reading_status === 'reading' ? 'rose' : null}
                                 rouletteLit={rouletteId === book.id}
                                 onClick={() => {
@@ -1748,6 +1895,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           books={chosenBooks}
           shown={filtered.length}
           shelves={shelves}
+          offline={offline}
           onAll={() => setChosen(new Set(chosenBooks.length === filtered.length ? [] : filtered.map((b) => b.id)))}
           onSend={onSendMany}
           onMove={onMoveMany}
@@ -1764,6 +1912,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           settled={gridPick.settled}
           step={gridPick.step}
           canPullAnother={filtered.length > 1}
+          offline={offline}
           onClose={cancelRoulette}
           onOpenJournal={onOpenJournalWith}
           onPreviewBook={onPreviewBook}
@@ -1781,10 +1930,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           initialShelf={activeShelfObj}
           onImported={(shelf, added) => {
             onImported(shelf, added);
-            setQuery('');
-            setFacet(null);
-            setStatusFilter('all');
-            setViewMode('spine');
+            clearAllFilters();
+            pickViewMode('spine');
             pickSort('shelf');
           }}
           onClose={() => setSettingsOpen(false)}

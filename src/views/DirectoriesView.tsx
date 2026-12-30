@@ -17,6 +17,7 @@ import { CLUB_ACCENT_SWATCHES } from '../components/ClubModals';
 import { FolioSelect } from '../components/FolioSelect';
 import type { FolioSelectOption } from '../components/FolioSelect';
 import { errorText, isKindleConfigured } from '../format';
+import { useArmedConfirmKey } from '../motion';
 import type {
   AppSettings,
   ClubAuthConfig,
@@ -30,6 +31,7 @@ import type {
 export interface DirectoriesViewProps {
   directories: DirectorySource[];
   settings: AppSettings;
+  offline?: boolean;
   onRefreshDirectories: () => Promise<void>;
   onSaveSettings: (patch: Partial<AppSettings>) => Promise<void>;
   onNotify: (msg: string) => void;
@@ -94,14 +96,15 @@ const cardClass =
   'bg-[#12110f]/75 border border-[#f4f1ea]/10 rounded-2xl p-4 sm:p-5 min-w-0 flex flex-col';
 
 const inputClass =
-  'w-full min-w-0 bg-[#171614] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 text-[12.5px] text-[#f4f1ea] placeholder:text-[#6f6a62] focus:outline-none focus:border-[#e2729b] transition-colors';
+  'w-full min-w-0 bg-[#171614] border border-[#f4f1ea]/15 rounded-lg px-3 py-2 text-[12.5px] text-[#f4f1ea] placeholder:text-[#8c8579] focus:outline-none focus:border-[#e2729b] transition-colors';
 
 const fieldLabelClass =
-  'block font-mono-editorial text-[10px] uppercase tracking-[0.1em] text-[#8f887d] mb-1';
+  'block font-mono-editorial text-[10px] uppercase tracking-[0.1em] text-[#968f84] mb-1';
 
 export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
   directories,
   settings,
+  offline = false,
   onRefreshDirectories,
   onSaveSettings,
   onNotify,
@@ -121,7 +124,12 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
   const [testingIds, setTestingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [togglingIds, setTogglingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [deletingIds, setDeletingIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const {
+    arm: armDeleteDir,
+    disarm: disarmDeleteDir,
+    isArmed: isDeleteDirArmed,
+    containerRef: deleteBtnRef
+  } = useArmedConfirmKey<string, HTMLButtonElement>(4500);
   const togglingRef = useRef<Set<string>>(new Set());
   const deletingRef = useRef<Set<string>>(new Set());
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; message: string }>>({});
@@ -136,6 +144,9 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
   const [testingKindle, setTestingKindle] = useState(false);
   const [kindleTest, setKindleTest] = useState<{ ok: boolean; message: string } | null>(null);
   const [copiedOpds, setCopiedOpds] = useState(false);
+  const [smtpFromToggled, setSmtpFromToggled] = useState<boolean | null>(null);
+  const hasCustomFrom = Boolean(formSettings.smtpFrom && formSettings.smtpFrom !== formSettings.smtpUser);
+  const smtpFromOpen = smtpFromToggled ?? hasCustomFrom;
 
   // Book Club Profile & Sync state (hydrates gracefully even before App.tsx passes props)
   const [localProfile, setLocalProfile] = useState<ClubProfile | null>(null);
@@ -179,7 +190,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
 
   const handleSaveClubProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!trimmedProfileName || savingProfileRef.current) return;
+    if (!trimmedProfileName || savingProfileRef.current || offline) return;
     savingProfileRef.current = true;
     setSavingProfile(true);
     setProfileError(null);
@@ -215,7 +226,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
 
   const handleAddDirectory = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !url.trim() || addingDirectory) return;
+    if (!name.trim() || !url.trim() || addingDirectory || offline) return;
     const usesKey = kind === 'readarr' || kind === 'shelfmark';
     setAddingDirectory(true);
     try {
@@ -250,7 +261,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
   };
 
   const handleToggle = async (dir: DirectorySource) => {
-    if (togglingRef.current.has(dir.id) || deletingRef.current.has(dir.id)) return;
+    if (offline || togglingRef.current.has(dir.id) || deletingRef.current.has(dir.id)) return;
     togglingRef.current.add(dir.id);
     setTogglingIds((prev) => {
       const next = new Set(prev);
@@ -274,7 +285,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
   };
 
   const handleTest = async (dir: DirectorySource) => {
-    if (testingIds.has(dir.id)) return;
+    if (offline || testingIds.has(dir.id)) return;
     setTestingIds((prev) => {
       const next = new Set(prev);
       next.add(dir.id);
@@ -301,11 +312,12 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
   };
 
   const handleDelete = async (dir: DirectorySource) => {
-    if (deletingRef.current.has(dir.id) || togglingRef.current.has(dir.id)) return;
-    if (confirmDeleteId !== dir.id) {
-      setConfirmDeleteId(dir.id);
+    if (offline || deletingRef.current.has(dir.id) || togglingRef.current.has(dir.id)) return;
+    if (!isDeleteDirArmed(dir.id)) {
+      armDeleteDir(dir.id);
       return;
     }
+    disarmDeleteDir();
     deletingRef.current.add(dir.id);
     setDeletingIds((prev) => {
       const next = new Set(prev);
@@ -314,7 +326,6 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
     });
     try {
       await api.deleteDirectory(dir.id);
-      setConfirmDeleteId((cur) => (cur === dir.id ? null : cur));
       onNotify(`Removed ${dir.name}`);
       await onRefreshDirectories();
     } catch (err) {
@@ -343,7 +354,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
 
   const handleSaveDelivery = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (savingSettings) return;
+    if (savingSettings || offline) return;
     setSavingSettings(true);
     try {
       await onSaveSettings(changedSettings);
@@ -358,7 +369,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
 
   /** The test uses what is saved, so anything typed is saved first. */
   const handleTestKindle = async () => {
-    if (testingKindle || savingSettings) return;
+    if (testingKindle || savingSettings || offline) return;
     setTestingKindle(true);
     setKindleTest(null);
     try {
@@ -406,13 +417,13 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                 <h2 className="font-serif-editorial italic font-normal text-[23px] leading-tight text-[#f4f1ea] m-0">
                   Search directories
                 </h2>
-                <p className="text-[12.5px] text-[#8f887d] mt-1.5 mb-0">
+                <p className="text-[12.5px] text-[#968f84] mt-1.5 mb-0">
                   Add OPDS catalogs, local folders, Shelfmark, or Readarr. Enabled sources appear immediately in Dig Next.
                 </p>
               </div>
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#1e1d1b] border border-[#f4f1ea]/10 font-mono-editorial text-[10.5px] text-[#c9c4ba] whitespace-nowrap shrink-0">
                 <span
-                  className={`w-1.5 h-1.5 rounded-full ${enabledCount > 0 ? 'bg-[#7fa886]' : 'bg-[#6f6a62]'}`}
+                  className={`w-1.5 h-1.5 rounded-full ${enabledCount > 0 ? 'bg-[#7fa886]' : 'bg-[#8c8579]'}`}
                 />
                 {enabledCount} active
               </span>
@@ -423,7 +434,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                 const tr = testResults[dir.id];
                 const isToggling = togglingIds.has(dir.id);
                 const isDeleting = deletingIds.has(dir.id);
-                const confirmingDelete = confirmDeleteId === dir.id;
+                const armed = isDeleteDirArmed(dir.id);
                 return (
                   <div
                     key={dir.id}
@@ -438,7 +449,12 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                           {dir.kind.replace('_', ' ')}
                         </span>
                       </div>
-                      <div className="font-mono-editorial text-[11px] text-[#6f6a62] truncate mt-0.5">
+                      {dir.description && (
+                        <div className="text-[12px] text-[#968f84] leading-snug mt-0.5">
+                          {dir.description}
+                        </div>
+                      )}
+                      <div className="font-mono-editorial text-[11px] text-[#8c8579] truncate mt-0.5">
                         {dir.url || 'Built-in endpoint'}
                       </div>
                       {tr && (
@@ -457,8 +473,9 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                       <button
                         type="button"
                         onClick={() => handleTest(dir)}
-                        disabled={testingIds.has(dir.id) || isDeleting}
-                        className="touch-target min-h-11 md:min-h-0 inline-flex items-center gap-1.5 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/12 rounded-md px-3 md:px-2.5 py-2 md:py-1.5 font-mono-editorial text-[11px] text-[#c9c4ba] cursor-pointer whitespace-nowrap transition-colors disabled:opacity-50"
+                        disabled={testingIds.has(dir.id) || isDeleting || offline}
+                        title={offline ? 'Connect to the server to test directories' : undefined}
+                        className="touch-target min-h-11 md:min-h-0 inline-flex items-center gap-1.5 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/12 rounded-md px-3 md:px-2.5 py-2 md:py-1.5 font-mono-editorial text-[11px] text-[#c9c4ba] cursor-pointer whitespace-nowrap transition-colors disabled:opacity-45 disabled:cursor-default"
                       >
                         <PlugsConnected size={12} />
                         {testingIds.has(dir.id) ? 'Testing…' : 'Test'}
@@ -467,12 +484,13 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                       <button
                         type="button"
                         onClick={() => handleToggle(dir)}
-                        disabled={isToggling || isDeleting}
+                        disabled={isToggling || isDeleting || offline}
+                        title={offline ? 'Connect to the server to change directories' : undefined}
                         aria-pressed={Boolean(dir.enabled)}
-                        className={`touch-target min-h-11 md:min-h-0 font-mono-editorial text-[11px] px-3 md:px-2.5 py-2 md:py-1.5 rounded-md border cursor-pointer whitespace-nowrap transition-colors disabled:opacity-50 ${
+                        className={`touch-target min-h-11 md:min-h-0 font-mono-editorial text-[11px] px-3 md:px-2.5 py-2 md:py-1.5 rounded-md border cursor-pointer whitespace-nowrap transition-colors disabled:opacity-45 disabled:cursor-default ${
                           dir.enabled
                             ? 'bg-[#e2729b]/15 border-[#e2729b] text-[#f4f1ea]'
-                            : 'bg-transparent border-[#f4f1ea]/15 text-[#6f6a62] hover:text-[#c9c4ba]'
+                            : 'bg-transparent border-[#f4f1ea]/15 text-[#8c8579] hover:text-[#c9c4ba]'
                         }`}
                       >
                         {isToggling ? 'Saving…' : dir.enabled ? 'Enabled' : 'Paused'}
@@ -481,25 +499,32 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                       {!dir.built_in && (
                         <>
                           <button
+                            ref={armed ? deleteBtnRef : undefined}
                             type="button"
                             onClick={() => handleDelete(dir)}
-                            disabled={isDeleting || isToggling}
-                            title={confirmingDelete ? `Confirm removing ${dir.name}` : 'Remove directory'}
-                            aria-label={confirmingDelete ? `Confirm removing ${dir.name}` : `Remove ${dir.name}`}
-                            className={`touch-target-sq min-h-11 min-w-11 md:min-h-0 md:min-w-0 inline-flex items-center justify-center gap-1 rounded-md border cursor-pointer transition-colors whitespace-nowrap disabled:opacity-50 ${
-                              confirmingDelete
+                            disabled={isDeleting || isToggling || offline}
+                            title={
+                              offline
+                                ? 'Connect to the server to remove directories'
+                                : armed
+                                  ? 'Tap again to remove this directory'
+                                  : 'Remove directory'
+                            }
+                            aria-label={armed ? `Confirm removing ${dir.name}` : `Remove ${dir.name}`}
+                            className={`touch-target-sq min-h-11 min-w-11 md:min-h-0 md:min-w-0 inline-flex items-center justify-center gap-1 rounded-md border cursor-pointer transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-default ${
+                              armed
                                 ? 'px-3 md:px-2.5 py-2 md:py-1.5 bg-[#a8385f] border-[#e2729b] text-[#f4f1ea] font-mono-editorial text-[11px]'
-                                : 'p-2 md:p-1.5 bg-transparent border-[#f4f1ea]/10 hover:border-[#f87171] text-[#8f887d] hover:text-[#f87171]'
+                                : 'p-2 md:p-1.5 bg-transparent border-[#f4f1ea]/10 hover:border-[#f87171] text-[#968f84] hover:text-[#f87171]'
                             }`}
                           >
                             <Trash size={13} />
-                            {confirmingDelete && <span>{isDeleting ? 'Removing…' : 'Confirm?'}</span>}
+                            {armed && <span>{isDeleting ? 'Removing…' : 'Remove?'}</span>}
                           </button>
-                          {confirmingDelete && !isDeleting && (
+                          {armed && !isDeleting && (
                             <button
                               type="button"
-                              onClick={() => setConfirmDeleteId(null)}
-                              className="touch-target min-h-11 md:min-h-0 font-mono-editorial text-[10.5px] px-3 md:px-2 py-2 md:py-1.5 rounded-md bg-transparent border border-[#f4f1ea]/12 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer whitespace-nowrap"
+                              onClick={disarmDeleteDir}
+                              className="touch-target min-h-11 md:min-h-0 font-mono-editorial text-[10.5px] px-3 md:px-2 py-2 md:py-1.5 rounded-md bg-transparent border border-[#f4f1ea]/12 text-[#968f84] hover:text-[#f4f1ea] cursor-pointer whitespace-nowrap"
                             >
                               Cancel
                             </button>
@@ -523,8 +548,9 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                     <button
                       key={p.name}
                       type="button"
+                      disabled={offline}
                       onClick={() => applyPreset(p)}
-                      className="touch-target min-h-11 md:min-h-0 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/10 rounded-full px-3 md:px-2.5 py-1 md:py-0.5 font-mono-editorial text-[10px] text-[#c9c4ba] cursor-pointer transition-colors"
+                      className="touch-target min-h-11 md:min-h-0 bg-[#1e1d1b] hover:bg-[#262421] disabled:opacity-45 disabled:cursor-default border border-[#f4f1ea]/10 rounded-full px-3 md:px-2.5 py-1 md:py-0.5 font-mono-editorial text-[10px] text-[#c9c4ba] cursor-pointer transition-colors"
                     >
                       {p.name}
                     </button>
@@ -548,7 +574,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                   variant="default"
                   size="sm"
                   value={kind}
-                  disabled={addingDirectory}
+                  disabled={addingDirectory || offline}
                   onChange={(next) => setKind(next as DirectoryKind)}
                   options={DIRECTORY_KIND_OPTIONS}
                   ariaLabel="Directory kind"
@@ -611,10 +637,11 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                 <div className="2xl:col-span-2 flex justify-end pt-1">
                   <button
                     type="submit"
-                    disabled={addingDirectory}
-                    className="touch-target min-h-11 md:min-h-0 inline-flex items-center gap-1.5 bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12.5px] font-medium px-4 py-2 rounded-lg border-0 cursor-pointer transition-colors disabled:opacity-60"
+                    disabled={addingDirectory || offline}
+                    title={offline ? 'Connect to the server to add directories' : undefined}
+                    className="touch-target min-h-11 md:min-h-0 inline-flex items-center gap-1.5 bg-[#a8385f] hover:bg-[#b63b66] text-[#f4f1ea] text-[12.5px] font-medium px-4 py-2 rounded-lg border-0 cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-default"
                   >
-                    <Plus size={14} /> {addingDirectory ? 'Adding…' : 'Add Directory'}
+                    <Plus size={14} /> {addingDirectory ? 'Adding…' : offline ? 'Unavailable offline' : 'Add Directory'}
                   </button>
                 </div>
               </form>
@@ -630,7 +657,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
               <h2 className="font-serif-editorial italic font-normal text-[23px] leading-tight text-[#f4f1ea] m-0">
                 OPDS 1.2 Catalog Feed
               </h2>
-              <p className="text-[12.5px] text-[#8f887d] mt-1.5 mb-0">
+              <p className="text-[12.5px] text-[#968f84] mt-1.5 mb-0">
                 Browse and download your stored EPUBs &amp; PDFs directly from KOReader, Kobo, Boox, PocketBook, or Moon+ Reader.
               </p>
             </div>
@@ -641,7 +668,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                   <Broadcast size={14} />
                   OPDS 1.2 Catalog Live
                 </div>
-                <span className="font-mono-editorial text-[10px] text-[#6f6a62]">
+                <span className="font-mono-editorial text-[10px] text-[#8c8579]">
                   Uses HTTP Basic Auth when FOLIO_PASSWORD is set
                 </span>
               </div>
@@ -660,7 +687,7 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                 </button>
               </div>
 
-              <div className="font-mono-editorial text-[10.5px] text-[#6f6a62] flex flex-wrap gap-x-4 gap-y-1">
+              <div className="font-mono-editorial text-[10.5px] text-[#8c8579] flex flex-wrap gap-x-4 gap-y-1">
                 <span>All books: /opds/all</span>
                 <span>Recent: /opds/recent</span>
                 <span>By shelf: /opds/shelves</span>
@@ -682,13 +709,13 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                 <h2 className="font-serif-editorial italic font-normal text-[23px] leading-tight text-[#f4f1ea] m-0">
                   Kindle Delivery
                 </h2>
-                <p className="text-[12.5px] text-[#8f887d] mt-1 mb-0">
+                <p className="text-[12.5px] text-[#968f84] mt-1 mb-0">
                   Direct SMTP to @kindle.com or handoff into Calibre-Web-Automated.
                 </p>
               </div>
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#1e1d1b] border border-[#f4f1ea]/10 font-mono-editorial text-[10.5px] text-[#c9c4ba] whitespace-nowrap shrink-0">
                 <span
-                  className={`w-1.5 h-1.5 rounded-full ${kindleReady ? 'bg-[#7fa886]' : 'bg-[#6f6a62]'}`}
+                  className={`w-1.5 h-1.5 rounded-full ${kindleReady ? 'bg-[#7fa886]' : 'bg-[#8c8579]'}`}
                 />
                 {kindleReady ? 'Configured' : 'Not set'}
               </span>
@@ -787,6 +814,37 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                 />
               </div>
 
+              <div className="2xl:col-span-2">
+                <button
+                  type="button"
+                  onClick={() => setSmtpFromToggled(!smtpFromOpen)}
+                  aria-expanded={smtpFromOpen}
+                  className="touch-target min-h-11 md:min-h-0 inline-flex items-center bg-transparent border-0 p-0 py-1 font-mono-editorial text-[10.5px] uppercase tracking-[0.08em] text-[#968f84] hover:text-[#f4f1ea] cursor-pointer transition-colors"
+                >
+                  {smtpFromOpen
+                    ? '▾ Hide separate sender address (From)'
+                    : '▸ Use a separate approved sender address (From)'}
+                </button>
+                {smtpFromOpen && (
+                  <div className="mt-2">
+                    <label htmlFor="settings-smtpFrom" className={fieldLabelClass}>
+                      SMTP From Address (Optional)
+                    </label>
+                    <input
+                      id="settings-smtpFrom"
+                      type="email"
+                      value={formSettings.smtpFrom}
+                      onChange={(e) => editSettings({ smtpFrom: e.target.value })}
+                      placeholder={formSettings.smtpUser || 'approved-sender@example.com'}
+                      className={inputClass}
+                    />
+                    <p className="m-0 mt-1 text-[11.5px] text-[#8c8579]">
+                      Only needed if your SMTP username differs from the sender approved in your Amazon Kindle settings.
+                    </p>
+                  </div>
+                )}
+              </div>
+
               <div className="2xl:col-span-2 flex flex-col gap-3 pt-2 border-t border-[#f4f1ea]/10 mt-1">
                 <label className="inline-flex items-center gap-2 text-[12.5px] text-[#c9c4ba] cursor-pointer">
                   <input
@@ -802,19 +860,21 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                   <button
                     type="button"
                     onClick={handleTestKindle}
-                    disabled={testingKindle || savingSettings}
-                    className="touch-target min-h-11 md:min-h-0 inline-flex items-center justify-center gap-1.5 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/15 text-[#f4f1ea] text-[12px] font-medium px-3.5 py-2 rounded-lg cursor-pointer transition-colors disabled:opacity-60 whitespace-nowrap"
+                    disabled={testingKindle || savingSettings || offline}
+                    title={offline ? 'Connect to the server to send a test email' : undefined}
+                    className="touch-target min-h-11 md:min-h-0 inline-flex items-center justify-center gap-1.5 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/15 text-[#f4f1ea] text-[12px] font-medium px-3.5 py-2 rounded-lg cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-default whitespace-nowrap"
                   >
                     <PaperPlaneTilt size={14} />
                     {testingKindle ? 'Sending…' : hasUnsaved ? 'Save & send test' : 'Send test to Kindle'}
                   </button>
                   <button
                     type="submit"
-                    disabled={savingSettings || testingKindle}
-                    className="touch-target min-h-11 md:min-h-0 inline-flex items-center justify-center gap-1.5 bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12px] font-medium px-3.5 py-2 rounded-lg border-0 cursor-pointer transition-colors disabled:opacity-60 whitespace-nowrap"
+                    disabled={savingSettings || testingKindle || offline}
+                    title={offline ? 'Connect to the server to save settings' : undefined}
+                    className="touch-target min-h-11 md:min-h-0 inline-flex items-center justify-center gap-1.5 bg-[#a8385f] hover:bg-[#b63b66] text-[#f4f1ea] text-[12px] font-medium px-3.5 py-2 rounded-lg border-0 cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-default whitespace-nowrap"
                   >
                     <CheckCircle size={14} />
-                    {savingSettings ? 'Saving…' : 'Save Delivery'}
+                    {savingSettings ? 'Saving…' : offline ? 'Offline' : 'Save Delivery'}
                   </button>
                 </div>
               </div>
@@ -931,11 +991,12 @@ export const DirectoriesView: React.FC<DirectoriesViewProps> = ({
                 </span>
                 <button
                   type="submit"
-                  disabled={!trimmedProfileName || savingProfile || (!profileDirty && Boolean(effectiveProfile))}
-                  className="touch-target min-h-11 md:min-h-0 inline-flex items-center justify-center gap-1.5 bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12px] font-medium px-3.5 py-2 rounded-lg border-0 cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+                  disabled={offline || !trimmedProfileName || savingProfile || (!profileDirty && Boolean(effectiveProfile))}
+                  title={offline ? 'Connect to the server to update your Book Club profile' : undefined}
+                  className="touch-target min-h-11 md:min-h-0 inline-flex items-center justify-center gap-1.5 bg-[#a8385f] hover:bg-[#b63b66] text-[#f4f1ea] text-[12px] font-medium px-3.5 py-2 rounded-lg border-0 cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
                 >
                   <CheckCircle size={14} />
-                  {savingProfile ? 'Saving…' : effectiveProfile ? 'Save Profile' : 'Create Profile'}
+                  {savingProfile ? 'Saving…' : offline ? 'Offline' : effectiveProfile ? 'Save Profile' : 'Create Profile'}
                 </button>
               </div>
             </form>

@@ -16,6 +16,7 @@ export interface AddViewProps {
   books: Book[];
   shelves: Shelf[];
   initialMode?: AddFocusMode;
+  offline?: boolean;
   onCreated: (book: Book) => void;
   onImported: () => Promise<void>;
   onEditBook: (book: Book) => void;
@@ -53,6 +54,7 @@ export const AddView: React.FC<AddViewProps> = ({
   books,
   shelves,
   initialMode = 'isbn',
+  offline = false,
   onCreated,
   onImported,
   onEditBook,
@@ -88,7 +90,7 @@ export const AddView: React.FC<AddViewProps> = ({
   );
 
   const handleImportCsv = async (file: File) => {
-    if (importingCsvRef.current) return;
+    if (importingCsvRef.current || offline) return;
     importingCsvRef.current = true;
     setImportingCsv(true);
     setImportSummary(null);
@@ -214,7 +216,7 @@ export const AddView: React.FC<AddViewProps> = ({
                 className={`touch-target h-11 md:h-9 inline-flex items-center justify-center gap-1.5 px-3.5 rounded-lg border-0 font-mono-editorial text-[11px] tracking-[0.04em] cursor-pointer transition-colors whitespace-nowrap ${
                   active
                     ? 'bg-[#262421] text-[#f4f1ea] shadow-sm'
-                    : 'bg-transparent text-[#8f887d] hover:text-[#f4f1ea]'
+                    : 'bg-transparent text-[#968f84] hover:text-[#f4f1ea]'
                 }`}
               >
                 <span className={active ? 'text-[#e2729b]' : 'opacity-80'}>{tab.icon}</span>
@@ -235,6 +237,7 @@ export const AddView: React.FC<AddViewProps> = ({
               <AddBookForm
                 roomy
                 hideTabs
+                offline={offline}
                 active={!isCsvMode}
                 mode={isCsvMode ? 'isbn' : activeMode}
                 books={books}
@@ -255,33 +258,41 @@ export const AddView: React.FC<AddViewProps> = ({
                     <FileCsv size={14} />
                     Import from Goodreads or StoryGraph
                   </div>
-                  <p className="text-[13px] text-[#8f887d] m-0 leading-relaxed">
+                  <p className="text-[13px] text-[#968f84] m-0 leading-relaxed">
                     Bring over your entire library CSV in one go—reading status, finish dates, series, tags, and reviews are preserved and duplicates are automatically skipped.
                   </p>
                 </div>
 
                 <label
-                  onDragOver={(e) => e.preventDefault()}
+                  title={offline ? 'Connect to the server to import a CSV' : undefined}
+                  onDragOver={(e) => {
+                    if (!offline) e.preventDefault();
+                  }}
                   onDrop={(e) => {
                     e.preventDefault();
+                    if (offline) return;
                     const dropped = e.dataTransfer.files[0];
                     if (dropped) void handleImportCsv(dropped);
                   }}
-                  className={`w-full border border-dashed border-[#f4f1ea]/20 hover:border-[#e2729b] rounded-xl text-center cursor-pointer bg-[#12110f] transition-colors flex flex-col items-center gap-2 py-8 px-4 ${
-                    importingCsv ? 'opacity-60 pointer-events-none' : ''
+                  className={`w-full border border-dashed border-[#f4f1ea]/20 hover:border-[#e2729b] rounded-xl text-center cursor-pointer bg-[#12110f] transition-colors flex flex-col items-center gap-2 py-8 px-4 focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[#e2729b] ${
+                    importingCsv || offline ? 'opacity-50 pointer-events-none' : ''
                   }`}
                 >
                   <UploadSimple size={28} weight="light" className="text-[#e2729b]" />
                   <span className="text-[13px] text-[#c9c4ba]">
-                    {importingCsv ? 'Importing your CSV…' : 'Drop a Goodreads or StoryGraph .csv file here, or click to browse'}
+                    {importingCsv
+                      ? 'Importing your CSV…'
+                      : offline
+                        ? 'CSV import requires your Folio server'
+                        : 'Drop a Goodreads or StoryGraph .csv file here, or click to browse'}
                   </span>
-                  <span className="font-mono-editorial text-[10.5px] text-[#6f6a62]">
+                  <span className="font-mono-editorial text-[10.5px] text-[#8c8579]">
                     Supports standard Goodreads &amp; StoryGraph library exports
                   </span>
                   <input
                     type="file"
                     accept=".csv,text/csv"
-                    disabled={importingCsv}
+                    disabled={importingCsv || offline}
                     onChange={(e) => {
                       const file = e.target.files?.[0];
                       e.target.value = '';
@@ -297,7 +308,7 @@ export const AddView: React.FC<AddViewProps> = ({
                       <label
                         id={importShelfLabelId}
                         htmlFor="csv-import-shelf"
-                        className="font-mono-editorial text-[10.5px] uppercase tracking-[0.1em] text-[#8f887d] whitespace-nowrap"
+                        className="font-mono-editorial text-[10.5px] uppercase tracking-[0.1em] text-[#968f84] whitespace-nowrap"
                       >
                         Target shelf
                       </label>
@@ -307,7 +318,7 @@ export const AddView: React.FC<AddViewProps> = ({
                         variant="default"
                         size="sm"
                         value={effectiveImportShelf}
-                        disabled={importingCsv}
+                        disabled={importingCsv || offline}
                         onChange={setImportShelfId}
                         options={shelfOptions}
                         className="flex-1 max-w-[240px]"
@@ -317,16 +328,17 @@ export const AddView: React.FC<AddViewProps> = ({
                   )}
 
                   <label
-                    className={`touch-target inline-flex items-center gap-1.5 h-11 md:h-9 bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12px] font-medium px-3.5 rounded-lg cursor-pointer transition-colors shrink-0 ${
-                      importingCsv ? 'opacity-60 pointer-events-none' : ''
+                    title={offline ? 'Connect to the server to import a CSV' : undefined}
+                    className={`touch-target inline-flex items-center gap-1.5 h-11 md:h-9 bg-[#a8385f] hover:bg-[#b63b66] text-[#f4f1ea] text-[12px] font-medium px-3.5 rounded-lg cursor-pointer transition-colors shrink-0 focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[#e2729b] ${
+                      importingCsv || offline ? 'opacity-50 pointer-events-none' : ''
                     }`}
                   >
                     <UploadSimple size={14} weight="bold" />
-                    {importingCsv ? 'Importing…' : 'Choose CSV file'}
+                    {importingCsv ? 'Importing…' : offline ? 'Unavailable offline' : 'Choose CSV file'}
                     <input
                       type="file"
                       accept=".csv,text/csv"
-                      disabled={importingCsv}
+                      disabled={importingCsv || offline}
                       onChange={(e) => {
                         const file = e.target.files?.[0];
                         e.target.value = '';
@@ -351,18 +363,18 @@ export const AddView: React.FC<AddViewProps> = ({
           {/* RECENTLY ADDED directly below the active form card inside the left column */}
           <div className="border-t border-[#f4f1ea]/10 pt-5">
             <div className="flex items-center justify-between gap-2 mb-3.5">
-              <h2 className="font-mono-editorial font-normal text-[10.5px] tracking-[0.12em] text-[#8f887d] uppercase m-0">
+              <h2 className="font-mono-editorial font-normal text-[10.5px] tracking-[0.12em] text-[#968f84] uppercase m-0">
                 RECENTLY ADDED{sessionAdded.length > 0 ? ` · ${sessionAdded.length} NEW` : ''}
               </h2>
               {recentlyAdded.length > 0 && (
-                <span className="font-mono-editorial text-[10px] text-[#6f6a62]">
+                <span className="font-mono-editorial text-[10px] text-[#8c8579]">
                   Tap Edit to refine cover or shelf
                 </span>
               )}
             </div>
 
             {recentlyAdded.length === 0 ? (
-              <div className="py-5 font-serif-editorial italic text-[13.5px] text-[#6f6a62]">
+              <div className="py-5 font-serif-editorial italic text-[13.5px] text-[#8c8579]">
                 Books you scan, upload, or catalog will appear right here.
               </div>
             ) : (
@@ -386,6 +398,7 @@ export const AddView: React.FC<AddViewProps> = ({
                           dims={{ bw: 44, bh: 66, bd: 9 }}
                           pose="angled"
                           interactive={false}
+                          decorative
                         />
                       </div>
                       <div className="min-w-0 flex-1">
@@ -400,11 +413,11 @@ export const AddView: React.FC<AddViewProps> = ({
                             {book.title}
                           </div>
                         </div>
-                        <div className="text-[11.5px] text-[#8f887d] truncate mt-0.5">
+                        <div className="text-[11.5px] text-[#968f84] truncate mt-0.5">
                           {book.author || book.shelf_name || 'Personal Library'}
                         </div>
                         <div className="flex items-center justify-between gap-2 mt-2">
-                          <span className="font-mono-editorial text-[10px] text-[#6f6a62] truncate">
+                          <span className="font-mono-editorial text-[10px] text-[#8c8579] truncate">
                             {book.shelf_name || 'Shelf'}
                           </span>
                           <button
@@ -439,10 +452,10 @@ export const AddView: React.FC<AddViewProps> = ({
 
             {/* Header Row */}
             <div className="relative z-10 flex items-center justify-between gap-2 mb-5">
-              <span className="font-mono-editorial text-[10px] tracking-[0.14em] uppercase text-[#8f887d]">
+              <span className="font-mono-editorial text-[10px] tracking-[0.14em] uppercase text-[#968f84]">
                 LIVE EDITION PREVIEW
               </span>
-              <span className="inline-flex items-center gap-1 font-mono-editorial text-[10px] text-[#6f6a62]">
+              <span className="inline-flex items-center gap-1 font-mono-editorial text-[10px] text-[#8c8579]">
                 <ArrowsClockwise size={11} />
                 {flipped ? 'Spine view' : 'Click to flip'}
               </span>
@@ -469,6 +482,7 @@ export const AddView: React.FC<AddViewProps> = ({
                   size="md"
                   pose={flipped ? 'turned' : 'angled'}
                   interactive
+                  decorative
                 />
               </button>
             </div>
@@ -478,18 +492,18 @@ export const AddView: React.FC<AddViewProps> = ({
               <div>
                 <div
                   className={`font-serif-editorial italic text-[19px] leading-snug line-clamp-2 ${
-                    isBlankPreview ? 'text-[#8f887d]' : 'text-[#f4f1ea]'
+                    isBlankPreview ? 'text-[#968f84]' : 'text-[#f4f1ea]'
                   }`}
                 >
                   {previewTitle}
                 </div>
-                <div className="text-[12.5px] text-[#8f887d] truncate mt-0.5">
+                <div className="text-[12.5px] text-[#968f84] truncate mt-0.5">
                   {previewAuthor || (isBlankPreview ? 'Scan an ISBN, upload a file, or enter details' : 'Author not specified')}
                 </div>
               </div>
 
               {metaBits.length > 0 && (
-                <div className="font-mono-editorial text-[10.5px] tracking-[0.06em] text-[#6f6a62] flex flex-wrap gap-x-2 gap-y-0.5">
+                <div className="font-mono-editorial text-[10.5px] tracking-[0.06em] text-[#8c8579] flex flex-wrap gap-x-2 gap-y-0.5">
                   {metaBits.map((bit, i) => (
                     <React.Fragment key={bit}>
                       {i > 0 && <span aria-hidden="true">·</span>}
@@ -510,7 +524,7 @@ export const AddView: React.FC<AddViewProps> = ({
                   </span>
                 )}
                 {clothName && (activeMode === 'manual' || !previewCover) && (
-                  <span className="inline-flex items-center gap-1.5 font-mono-editorial text-[10px] uppercase tracking-[0.08em] text-[#8f887d]">
+                  <span className="inline-flex items-center gap-1.5 font-mono-editorial text-[10px] uppercase tracking-[0.08em] text-[#968f84]">
                     <span
                       className="w-2.5 h-2.5 rounded-full border border-[#f4f1ea]/25"
                       style={{ backgroundColor: previewSpineColor }}

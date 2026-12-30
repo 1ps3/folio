@@ -196,7 +196,7 @@ export const CoverTrimmer: React.FC<CoverTrimmerProps> = ({ picture, onDone, onC
         )}
       </div>
 
-      <label className="w-[232px] max-w-full flex items-center gap-3 font-mono-editorial text-[10.5px] uppercase tracking-[0.1em] text-[#8f887d]">
+      <label className="w-[232px] max-w-full flex items-center gap-3 font-mono-editorial text-[10.5px] uppercase tracking-[0.1em] text-[#968f84]">
         Zoom
         <input
           type="range"
@@ -210,7 +210,7 @@ export const CoverTrimmer: React.FC<CoverTrimmerProps> = ({ picture, onDone, onC
         />
       </label>
 
-      <p className="m-0 max-w-[280px] text-center font-mono-editorial text-[10.5px] leading-[15px] uppercase tracking-[0.08em] text-[#6f6a62]">
+      <p className="m-0 max-w-[280px] text-center font-mono-editorial text-[10.5px] leading-[15px] uppercase tracking-[0.08em] text-[#8c8579]">
         Drag the picture into place. What shows in the frame becomes the cover.
       </p>
 
@@ -226,7 +226,7 @@ export const CoverTrimmer: React.FC<CoverTrimmerProps> = ({ picture, onDone, onC
           type="button"
           onClick={confirmTrim}
           disabled={!area || saving || Boolean(problem)}
-          className="min-h-10 bg-[#a8385f] hover:bg-[#be436e] disabled:opacity-50 text-[#f4f1ea] text-[13px] font-medium px-4 rounded-lg border-0 cursor-pointer"
+          className="min-h-10 bg-[#a8385f] hover:bg-[#b63b66] disabled:opacity-50 text-[#f4f1ea] text-[13px] font-medium px-4 rounded-lg border-0 cursor-pointer"
         >
           {saving ? 'Trimming…' : 'Use this cover'}
         </button>

@@ -352,3 +352,19 @@ export interface ClubDetail {
   polls: ClubPoll[];
   copies: ClubCopy[];
 }
+
+export interface LibraryFilterState {
+  query: string;
+  chosenFacet: { kind: 'series' | 'tag' | 'author'; value: string } | null;
+  statusFilter: 'all' | ReadingStatus | 'lent';
+}
+
+export interface DigSearchCache {
+  query: string;
+  scope: SearchScope;
+  selectedSource: string;
+  results: SearchResult[];
+  sourceStats: SearchSourceStatus[];
+  suggestion: string | null;
+  shown: number;
+}

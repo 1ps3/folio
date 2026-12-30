@@ -158,7 +158,10 @@ export function ShelfSettingsSheet({
   useDialogFocus(dialogRef);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !busy && !document.querySelector('[data-folio-select-listbox]')) onClose();
+      if (event.key !== 'Escape' || event.defaultPrevented || busy) return;
+      if (dialogRef.current?.inert || dialogRef.current?.closest('[inert]')) return;
+      if (document.querySelector('[data-folio-select-listbox]')) return;
+      onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);

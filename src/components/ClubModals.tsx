@@ -95,6 +95,7 @@ const ClubModalShell: React.FC<ModalShellProps> = ({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !busy) {
+        if (e.defaultPrevented || dialogRef.current?.inert || dialogRef.current?.closest('[inert]')) return;
         if (document.querySelector('[data-folio-select-listbox]')) return;
         e.preventDefault();
         onClose();

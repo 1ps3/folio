@@ -60,6 +60,7 @@ export const ShareToClubModal: React.FC<ShareToClubModalProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       if (suspendedRef.current) return;
       if (e.key === 'Escape') {
+        if (e.defaultPrevented || dialogRef.current?.inert || dialogRef.current?.closest('[inert]')) return;
         if (document.querySelector('[data-folio-select-listbox]')) return;
         e.preventDefault();
         e.stopPropagation();

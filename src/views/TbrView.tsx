@@ -19,6 +19,7 @@ export interface TbrViewProps {
   directories?: DirectorySource[];
   onOpenDirectories?: () => void;
   modalSuspended?: boolean;
+  offline?: boolean;
 }
 
 /** Books to be read: saved from a search, fetched whenever their turn comes. */
@@ -29,9 +30,15 @@ export const TbrView: React.FC<TbrViewProps> = ({
   onRemove,
   directories,
   onOpenDirectories,
-  modalSuspended = false
+  modalSuspended = false,
+  offline
 }) => {
   const { tbr: items, queue } = desk;
+  const isOffline = Boolean(offline || desk.offline);
+  const effectiveDesk = useMemo<Desk>(
+    () => (desk.offline === isOffline ? desk : { ...desk, offline: isOffline }),
+    [desk, isOffline]
+  );
   const [query, setQuery] = useState('');
   /** The book that was picked up to look inside. */
   const [held, setHeld] = useState<{ item: TbrItem; origin: HTMLElement | null } | null>(null);
@@ -41,7 +48,7 @@ export const TbrView: React.FC<TbrViewProps> = ({
   const [removingIds, setRemovingIds] = useState<ReadonlySet<string>>(() => new Set());
 
   const handleRemove = async (item: TbrItem) => {
-    if (removingRef.current.has(item.id)) return;
+    if (isOffline || removingRef.current.has(item.id)) return;
     removingRef.current.add(item.id);
     setRemovingIds((prev) => {
       const next = new Set(prev);
@@ -142,6 +149,15 @@ export const TbrView: React.FC<TbrViewProps> = ({
         )}
       </div>
 
+      {isOffline && (
+        <div
+          role="status"
+          className="mb-4 px-3.5 py-2 rounded-lg bg-[#1e1d1b] border border-[#f4f1ea]/10 font-mono-editorial text-[11px] text-[#968f84]"
+        >
+          Offline · saved view — fetching files and editing your TBR require your Folio server.
+        </div>
+      )}
+
       {items.length > 0 && (
         <div className="relative mb-5">
           <MagnifyingGlass
@@ -151,6 +167,7 @@ export const TbrView: React.FC<TbrViewProps> = ({
           <input
             type="text"
             role="searchbox"
+            data-folio-search="true"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
@@ -160,14 +177,14 @@ export const TbrView: React.FC<TbrViewProps> = ({
             aria-label="Filter your to be read list"
             maxLength={200}
             autoComplete="off"
-            className="touch-target touch-pr-11 w-full min-h-11 md:min-h-0 md:h-10 bg-[#12110f] border border-[#f4f1ea]/15 rounded-[10px] pl-9 pr-11 md:pr-9 text-[13px] text-[#f4f1ea] placeholder:text-[#8f887d] focus:outline-none focus:border-[#e2729b]"
+            className="touch-target touch-pr-11 w-full min-h-11 md:min-h-0 md:h-10 bg-[#12110f] border border-[#f4f1ea]/15 rounded-[10px] pl-9 pr-11 md:pr-9 text-[13px] text-[#f4f1ea] placeholder:text-[#968f84] focus:outline-none focus:border-[#e2729b]"
           />
           {query && (
             <button
               type="button"
               onClick={() => setQuery('')}
               aria-label="Clear filter"
-              className="touch-target-sq absolute right-0 top-0 w-11 h-11 md:w-10 md:h-10 grid place-items-center bg-transparent border-0 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer"
+              className="touch-target-sq absolute right-0 top-0 w-11 h-11 md:w-10 md:h-10 grid place-items-center bg-transparent border-0 text-[#968f84] hover:text-[#f4f1ea] cursor-pointer"
             >
               <X size={13} />
             </button>
@@ -176,11 +193,11 @@ export const TbrView: React.FC<TbrViewProps> = ({
       )}
 
       {items.length === 0 ? (
-        <div className="py-12 text-center font-serif-editorial italic text-[#8f887d]">
+        <div className="py-12 text-center font-serif-editorial italic text-[#968f84]">
           Nothing on your TBR yet. Search for a book and tap “+ TBR” to save it here without downloading it.
         </div>
       ) : visibleItems.length === 0 ? (
-        <div className="py-12 text-center font-serif-editorial italic text-[#8f887d]">
+        <div className="py-12 text-center font-serif-editorial italic text-[#968f84]">
           Nothing on your TBR matches that search.
           <div className="mt-3 not-italic font-sans">
             <button
@@ -193,10 +210,11 @@ export const TbrView: React.FC<TbrViewProps> = ({
           </div>
         </div>
       ) : (
-        <div className="md:max-h-[min(68dvh,680px)] md:overflow-y-auto md:overscroll-contain rounded-[10px] border border-[#f4f1ea]/10 bg-[#12110f]/45 px-4 sm:px-5 py-5 mb-8">
+        <div className="md:max-h-[min(68dvh,680px)] lg:max-h-[min(72dvh,820px)] md:overflow-y-auto md:overscroll-contain rounded-[10px] border border-[#f4f1ea]/10 bg-[#12110f]/45 px-4 sm:px-5 py-5 mb-8">
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-x-5 gap-y-7">
             {visibleItems.map((item) => {
               const job = item.downloadUrl ? queue.find((j) => j.download_url === item.downloadUrl) : undefined;
+              const previewable = canLookInside(item);
               return (
                 <div key={item.id} className="flex flex-col items-center text-center gap-1.5">
                   <div
@@ -214,15 +232,17 @@ export const TbrView: React.FC<TbrViewProps> = ({
                       pages={item.pages}
                       size="sm"
                       pose="angled"
+                      decorative
+                      ariaLabel={previewable ? `Look inside ${item.title}` : undefined}
                       onClick={
-                        canLookInside(item) ? () => setHeld({ item, origin: places.current.get(item.id) ?? null }) : undefined
+                        previewable ? () => setHeld({ item, origin: places.current.get(item.id) ?? null }) : undefined
                       }
                     />
                   </div>
                   <div className="font-serif-editorial italic text-[14.5px] leading-tight text-[#f4f1ea] line-clamp-2 mt-0.5">
                     {item.title}
                   </div>
-                  <div className="text-[11px] text-[#8f887d] truncate w-full">{item.author}</div>
+                  <div className="text-[11px] text-[#968f84] truncate w-full">{item.author}</div>
                   {job && isActiveJob(job) ? (
                     <DownloadBar job={job} className="mt-1" />
                   ) : (
@@ -235,8 +255,14 @@ export const TbrView: React.FC<TbrViewProps> = ({
                       <div className="flex items-center gap-3 mt-0.5">
                         <button
                           type="button"
-                          onClick={() => (isFetchable(item) ? desk.onAcquire(item) : onFind(item))}
-                          className="touch-target min-h-11 md:min-h-0 inline-flex items-center bg-transparent border-0 p-0 font-mono-editorial text-[11px] text-[#f4f1ea] hover:text-[#e2729b] cursor-pointer transition-colors"
+                          disabled={isOffline}
+                          title={isOffline ? 'Available when connected to your Folio server' : undefined}
+                          onClick={() => {
+                            if (isOffline) return;
+                            if (isFetchable(item)) void desk.onAcquire(item);
+                            else onFind(item);
+                          }}
+                          className="touch-target min-h-11 md:min-h-0 inline-flex items-center bg-transparent border-0 p-0 font-mono-editorial text-[11px] text-[#f4f1ea] hover:text-[#e2729b] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
                         >
                           <span className="border-b border-[#e2729b] pb-0.5">
                             {!isFetchable(item) ? 'Find a copy →' : job?.status === 'failed' ? 'Try again →' : 'Get it →'}
@@ -244,11 +270,11 @@ export const TbrView: React.FC<TbrViewProps> = ({
                         </button>
                         <button
                           type="button"
-                          disabled={removingIds.has(item.id)}
+                          disabled={isOffline || removingIds.has(item.id)}
                           onClick={() => void handleRemove(item)}
                           aria-label={`Take “${item.title}” off your TBR`}
-                          title="Take it off the list"
-                          className="touch-target-sq grid place-items-center w-11 h-11 md:w-8 md:h-8 rounded-md bg-transparent border border-[#f4f1ea]/10 hover:border-[#f87171] text-[#8f887d] hover:text-[#f87171] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                          title={isOffline ? 'Available when connected to your Folio server' : 'Take it off the list'}
+                          className="touch-target-sq grid place-items-center w-11 h-11 md:w-8 md:h-8 rounded-md bg-transparent border border-[#f4f1ea]/10 hover:border-[#f87171] text-[#968f84] hover:text-[#f87171] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                         >
                           <X size={13} className="md:w-3 md:h-3" />
                         </button>
@@ -267,7 +293,7 @@ export const TbrView: React.FC<TbrViewProps> = ({
           key={held.item.id}
           versions={[held.item]}
           origin={held.origin}
-          desk={desk}
+          desk={effectiveDesk}
           onClose={putBack}
           suspended={modalSuspended}
         />

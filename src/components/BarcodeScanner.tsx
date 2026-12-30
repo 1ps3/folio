@@ -215,7 +215,7 @@ export const BarcodeScanner: React.FC<BarcodeScannerProps> = ({ onDetected, onCl
 
   const takesPhotos = window.matchMedia('(pointer: coarse)').matches;
   const quietButton =
-    'min-h-10 bg-transparent border-0 p-0 font-mono-editorial text-[11px] uppercase tracking-[0.08em] text-[#8f887d] hover:text-[#f4f1ea] disabled:opacity-50 cursor-pointer';
+    'min-h-10 bg-transparent border-0 p-0 font-mono-editorial text-[11px] uppercase tracking-[0.08em] text-[#968f84] hover:text-[#f4f1ea] disabled:opacity-50 cursor-pointer';
   const corner = 'absolute w-5 h-5 border-[#e2729b]';
 
   return (
@@ -246,7 +246,7 @@ export const BarcodeScanner: React.FC<BarcodeScannerProps> = ({ onDetected, onCl
           </>
         ) : (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-3">
-            <Camera size={28} weight="light" className="text-[#6f6a62]" />
+            <Camera size={28} weight="light" className="text-[#8c8579]" />
             <button
               type="button"
               onClick={() => photoInputRef.current?.click()}
@@ -292,7 +292,6 @@ export const BarcodeScanner: React.FC<BarcodeScannerProps> = ({ onDetected, onCl
         ref={photoInputRef}
         type="file"
         accept="image/*"
-        capture="environment"
         aria-label="Photo of the barcode"
         onChange={(e) => {
           const photo = e.target.files?.[0];

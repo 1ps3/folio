@@ -153,7 +153,8 @@ self.addEventListener('activate', (event) => {
       }
       const assets = await caches.open(ASSET_CACHE);
       for (const request of await assets.keys()) {
-        if (!BUILD.assets.includes(new URL(request.url).pathname)) await assets.delete(request);
+        const pathname = new URL(request.url).pathname;
+        if (!pathname.startsWith('/sounds/') && !BUILD.assets.includes(pathname)) await assets.delete(request);
       }
       // Otherwise the page of the very first visit would stay without a worker.
       await self.clients.claim();
@@ -203,8 +204,8 @@ self.addEventListener('fetch', (event) => {
   }
 
   if (request.mode === 'navigate') {
-    // Downloads, feeds, favicon, and pictures opened on their own are files, not pages of the app.
-    const isPage = !/^\/(?:(?:api|data|covers|assets)\/|opds(?:\/|$)|favicon\.ico$)/.test(url.pathname);
+    // Downloads, feeds, favicon, sounds, and pictures opened on their own are files, not pages of the app.
+    const isPage = !/^\/(?:(?:api|data|covers|assets|sounds)\/|opds(?:\/|$)|favicon\.ico$)/.test(url.pathname);
     if (isPage && !url.searchParams.has(SIGN_IN_MARK)) event.respondWith(openPage(event, url));
     return;
   }
@@ -267,7 +268,7 @@ async function observedApi(request) {
 function cacheFor(url) {
   if (LIBRARY_PATHS.includes(url.pathname) && !url.search) return LIBRARY_CACHE;
   if (/^\/(data\/)?covers\//.test(url.pathname)) return COVER_CACHE;
-  if (url.pathname.startsWith('/assets/')) return ASSET_CACHE;
+  if (url.pathname.startsWith('/assets/') || url.pathname.startsWith('/sounds/')) return ASSET_CACHE;
   return null;
 }
 
@@ -379,6 +380,9 @@ function isAssetType(pathOrUrl, ct) {
   if (/\.(?:png|jpe?g|webp|gif|ico)$/.test(pathname)) return ct.startsWith('image/') && ct !== 'image/svg+xml';
   if (/\.(?:woff2?|ttf|otf)$/.test(pathname)) {
     return ct.startsWith('font/') || ct.startsWith('application/font') || ct === 'application/octet-stream';
+  }
+  if (/\.(?:wav|mp3|ogg|m4a)$/.test(pathname)) {
+    return ct.startsWith('audio/');
   }
   return ct !== 'image/svg+xml';
 }
