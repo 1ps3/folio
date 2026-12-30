@@ -927,7 +927,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
                   type="button"
                   aria-pressed={stripFilter === 'all'}
                   onClick={() => setStripFilter('all')}
-                  className={`touch-target min-h-11 md:min-h-0 inline-flex items-center bg-transparent border-0 px-2 md:px-1.5 py-1 md:py-0.5 cursor-pointer transition-colors ${
+                  className={`touch-target-sq min-h-11 min-w-11 md:min-h-0 md:min-w-0 inline-flex items-center justify-center bg-transparent border-0 px-2 md:px-1.5 py-1 md:py-0.5 cursor-pointer transition-colors ${
                     stripFilter === 'all'
                       ? 'text-[#f4f1ea] border-b border-[#e2729b]'
                       : 'text-[#8c8579] hover:text-[#c9c4ba]'

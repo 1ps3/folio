@@ -2108,7 +2108,7 @@ export const App: React.FC = () => {
             <button
               type="button"
               onClick={toast.action.onClick}
-              className="shrink-0 bg-transparent border-0 p-0 font-mono-editorial text-[11px] font-semibold uppercase tracking-[0.06em] text-[#a8385f] hover:text-[#171614] underline underline-offset-2 cursor-pointer transition-colors"
+              className="touch-target-sq min-h-11 min-w-11 md:min-h-0 md:min-w-0 inline-flex items-center justify-center -my-2.5 -mr-2 px-2.5 md:m-0 md:p-0 shrink-0 bg-transparent border-0 font-mono-editorial text-[11px] font-semibold uppercase tracking-[0.06em] text-[#a8385f] hover:text-[#171614] underline underline-offset-2 cursor-pointer transition-colors"
             >
               {toast.action.label}
             </button>

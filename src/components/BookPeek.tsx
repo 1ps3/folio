@@ -56,10 +56,8 @@ function measure() {
   const vh = window.innerHeight;
   const phone = vw < 768;
   const safe = readSafeAreaInsets();
-  const insetTop = safe.top;
-  const insetBottom = safe.bottom;
-  const top = Math.max(58, Math.round(insetTop + 54));
-  const bottom = Math.max(phone ? 104 : 108, Math.round(insetBottom + 80));
+  const top = Math.round((phone ? 68 : 76) + safe.top);
+  const bottom = Math.round((phone ? 104 : 108) + safe.bottom);
   const room = Math.max(200, vh - top - bottom);
   const widest = phone ? Math.min(vw - 32, 460) : Math.min(430, (vw - 112) / 2);
   const h = Math.round(Math.min(room, widest * 1.5));
