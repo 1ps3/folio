@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { MagnifyingGlass, X } from '@phosphor-icons/react';
+import { Globe, MagnifyingGlass, X } from '@phosphor-icons/react';
 import { Book3D } from '../components/Book3D';
 import { BookPeek } from '../components/BookPeek';
 import { DigTabs } from '../components/DigTabs';
@@ -7,14 +7,17 @@ import { DownloadBar, isActiveJob } from '../components/DownloadBar';
 import type { Desk } from '../components/ResultActions';
 import { canLookInside, isFetchable } from '../editions';
 import { cleanIsbn, parseSearchQuery, scoreQueryAgainstFields } from '../fuzzy';
-import type { TbrItem } from '../types';
+import type { DirectorySource, TbrItem } from '../types';
 
-interface TbrViewProps {
+export interface TbrViewProps {
   desk: Desk;
   onOpenTab: (view: 'dig' | 'tbr') => void;
   /** Looks for a copy in the directories; for an entry that came without a download link. */
   onFind: (item: TbrItem) => void;
-  onRemove: (item: TbrItem) => void;
+  onRemove: (item: TbrItem) => void | Promise<void>;
+  /** Optional directory list so Row 2 mirrors DigView's Directories button identically. */
+  directories?: DirectorySource[];
+  onOpenDirectories?: () => void;
   modalSuspended?: boolean;
 }
 
@@ -24,6 +27,8 @@ export const TbrView: React.FC<TbrViewProps> = ({
   onOpenTab,
   onFind,
   onRemove,
+  directories,
+  onOpenDirectories,
   modalSuspended = false
 }) => {
   const { tbr: items, queue } = desk;
@@ -32,6 +37,34 @@ export const TbrView: React.FC<TbrViewProps> = ({
   const [held, setHeld] = useState<{ item: TbrItem; origin: HTMLElement | null } | null>(null);
   const putBack = useCallback(() => setHeld(null), []);
   const places = useRef(new Map<string, HTMLElement>());
+  const removingRef = useRef<Set<string>>(new Set());
+  const [removingIds, setRemovingIds] = useState<ReadonlySet<string>>(() => new Set());
+
+  const handleRemove = async (item: TbrItem) => {
+    if (removingRef.current.has(item.id)) return;
+    removingRef.current.add(item.id);
+    setRemovingIds((prev) => {
+      const next = new Set(prev);
+      next.add(item.id);
+      return next;
+    });
+    try {
+      await Promise.resolve(onRemove(item));
+    } finally {
+      removingRef.current.delete(item.id);
+      setRemovingIds((prev) => {
+        if (!prev.has(item.id)) return prev;
+        const next = new Set(prev);
+        next.delete(item.id);
+        return next;
+      });
+    }
+  };
+
+  const enabledCount = useMemo(
+    () => (directories ? directories.filter((d) => d.enabled).length : 0),
+    [directories]
+  );
 
   const visibleItems = useMemo(() => {
     const { filters, freeText } = parseSearchQuery(query);
@@ -76,24 +109,44 @@ export const TbrView: React.FC<TbrViewProps> = ({
   }, [items, query]);
 
   return (
-    <section>
-      <div className="flex items-end justify-between gap-3 pb-4 border-b border-[#f4f1ea]/10 mb-5 flex-wrap">
+    <section className="folio-page">
+      {/* Row 1: Unified Folio Page Header (matches Dig Next & Shelves pixel-for-pixel) */}
+      <header className="folio-page-header">
         <div>
-          <div className="font-mono-editorial text-[10px] tracking-[0.14em] text-[#e2729b] uppercase mb-0.5">
-            SAVED FOR LATER
-          </div>
-          <h2 className="text-[28px] sm:text-[34px] font-bold tracking-[-0.04em] leading-none m-0">
+          <div className="folio-eyebrow">SAVED FOR LATER</div>
+          <h1 className="folio-page-title">
             To be <em className="font-serif-editorial italic font-normal text-[#e2729b]">read.</em>
-          </h2>
+          </h1>
         </div>
+      </header>
+
+      {/* Row 2: [Search | TBR (N)] leading · Directories trailing */}
+      <div className="flex items-center justify-between gap-2 min-h-11 md:min-h-9 mb-3.5">
         <DigTabs current="tbr" tbrCount={items.length} onOpen={onOpenTab} />
+        {onOpenDirectories && (
+          <button
+            type="button"
+            onClick={onOpenDirectories}
+            className="touch-target h-11 md:h-9 inline-flex items-center gap-2 bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/14 rounded-lg px-3 font-mono-editorial text-[11px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer transition-colors whitespace-nowrap shrink-0"
+          >
+            <Globe size={14} className="text-[#c9c4ba] shrink-0" />
+            <span>Directories</span>
+            {enabledCount > 0 && (
+              <span
+                className="w-1.5 h-1.5 rounded-full bg-[#7fa886] shrink-0"
+                title={`${enabledCount} connected`}
+                aria-hidden="true"
+              />
+            )}
+          </button>
+        )}
       </div>
 
       {items.length > 0 && (
-        <div className="relative mb-4">
+        <div className="relative mb-5">
           <MagnifyingGlass
-            size={14}
-            className="absolute left-3 top-1/2 -translate-y-1/2 text-[#8f887d] pointer-events-none"
+            size={15}
+            className="absolute left-3 top-1/2 -translate-y-1/2 text-[#e2729b] pointer-events-none"
           />
           <input
             type="text"
@@ -107,14 +160,14 @@ export const TbrView: React.FC<TbrViewProps> = ({
             aria-label="Filter your to be read list"
             maxLength={200}
             autoComplete="off"
-            className="w-full h-10 bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg pl-9 pr-9 text-[13px] text-[#f4f1ea] placeholder:text-[#8f887d] focus:outline-none focus:border-[#e2729b]"
+            className="touch-target touch-pr-11 w-full min-h-11 md:min-h-0 md:h-10 bg-[#12110f] border border-[#f4f1ea]/15 rounded-[10px] pl-9 pr-11 md:pr-9 text-[13px] text-[#f4f1ea] placeholder:text-[#8f887d] focus:outline-none focus:border-[#e2729b]"
           />
           {query && (
             <button
               type="button"
               onClick={() => setQuery('')}
               aria-label="Clear filter"
-              className="absolute right-0 top-0 w-10 h-10 grid place-items-center bg-transparent border-0 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer"
+              className="touch-target-sq absolute right-0 top-0 w-11 h-11 md:w-10 md:h-10 grid place-items-center bg-transparent border-0 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer"
             >
               <X size={13} />
             </button>
@@ -133,15 +186,15 @@ export const TbrView: React.FC<TbrViewProps> = ({
             <button
               type="button"
               onClick={() => setQuery('')}
-              className="bg-transparent border border-[#f4f1ea]/15 rounded-lg px-3.5 py-1.5 text-[12.5px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer"
+              className="touch-target min-h-11 md:min-h-0 bg-transparent border border-[#f4f1ea]/15 rounded-lg px-3.5 py-2 md:py-1.5 text-[12.5px] text-[#c9c4ba] hover:text-[#f4f1ea] cursor-pointer"
             >
               Clear filter
             </button>
           </div>
         </div>
       ) : (
-        <div className="max-h-[min(68dvh,680px)] overflow-y-auto overscroll-contain rounded-[10px] border border-[#f4f1ea]/10 bg-[#12110f]/45 px-4 sm:px-5 py-5 mb-8">
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-x-5 gap-y-7">
+        <div className="md:max-h-[min(68dvh,680px)] md:overflow-y-auto md:overscroll-contain rounded-[10px] border border-[#f4f1ea]/10 bg-[#12110f]/45 px-4 sm:px-5 py-5 mb-8">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-x-5 gap-y-7">
             {visibleItems.map((item) => {
               const job = item.downloadUrl ? queue.find((j) => j.download_url === item.downloadUrl) : undefined;
               return (
@@ -154,6 +207,7 @@ export const TbrView: React.FC<TbrViewProps> = ({
                   >
                     <Book3D
                       title={item.title}
+                      author={item.author}
                       coverUrl={item.coverUrl}
                       spineColor={item.spineColor || undefined}
                       spineDark={item.spineDark || undefined}
@@ -182,18 +236,21 @@ export const TbrView: React.FC<TbrViewProps> = ({
                         <button
                           type="button"
                           onClick={() => (isFetchable(item) ? desk.onAcquire(item) : onFind(item))}
-                          className="bg-transparent border-0 border-b border-[#e2729b] pb-0.5 font-mono-editorial text-[11px] text-[#f4f1ea] hover:text-[#e2729b] cursor-pointer transition-colors"
+                          className="touch-target min-h-11 md:min-h-0 inline-flex items-center bg-transparent border-0 p-0 font-mono-editorial text-[11px] text-[#f4f1ea] hover:text-[#e2729b] cursor-pointer transition-colors"
                         >
-                          {!isFetchable(item) ? 'Find a copy →' : job?.status === 'failed' ? 'Try again →' : 'Get it →'}
+                          <span className="border-b border-[#e2729b] pb-0.5">
+                            {!isFetchable(item) ? 'Find a copy →' : job?.status === 'failed' ? 'Try again →' : 'Get it →'}
+                          </span>
                         </button>
                         <button
                           type="button"
-                          onClick={() => onRemove(item)}
+                          disabled={removingIds.has(item.id)}
+                          onClick={() => void handleRemove(item)}
                           aria-label={`Take “${item.title}” off your TBR`}
                           title="Take it off the list"
-                          className="grid place-items-center w-8 h-8 rounded-md bg-transparent border border-[#f4f1ea]/10 hover:border-[#f87171] text-[#8f887d] hover:text-[#f87171] cursor-pointer"
+                          className="touch-target-sq grid place-items-center w-11 h-11 md:w-8 md:h-8 rounded-md bg-transparent border border-[#f4f1ea]/10 hover:border-[#f87171] text-[#8f887d] hover:text-[#f87171] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                         >
-                          <X size={12} />
+                          <X size={13} className="md:w-3 md:h-3" />
                         </button>
                       </div>
                     </>

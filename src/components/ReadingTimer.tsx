@@ -576,7 +576,7 @@ export const ReadingTimerPanel: React.FC<ReadingTimerPanelProps> = ({
             <button
               type="button"
               onClick={switchBook}
-              className={`mt-1 bg-transparent border-0 p-0 font-mono-editorial text-[9.5px] tracking-[0.04em] ${textMuted} ${hoverTextAccent} cursor-pointer text-left truncate max-w-full transition-colors`}
+              className={`touch-target min-h-11 md:min-h-0 inline-flex items-center mt-0.5 md:mt-1 bg-transparent border-0 p-0 font-mono-editorial text-[10px] md:text-[9.5px] tracking-[0.04em] ${textMuted} ${hoverTextAccent} cursor-pointer text-left truncate max-w-full transition-colors`}
             >
               Link to “{switchBookTitle}”
             </button>
@@ -587,9 +587,9 @@ export const ReadingTimerPanel: React.FC<ReadingTimerPanelProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close reading desk timer"
-            className={`shrink-0 w-7 h-7 grid place-items-center rounded-md bg-transparent ${chipHover} border-0 ${textMuted} cursor-pointer transition-colors`}
+            className={`touch-target-sq shrink-0 w-11 h-11 md:w-7 md:h-7 grid place-items-center rounded-md bg-transparent ${chipHover} border-0 ${textMuted} cursor-pointer transition-colors`}
           >
-            <X size={14} />
+            <X size={16} className="md:w-3.5 md:h-3.5" />
           </button>
         )}
       </div>
@@ -650,7 +650,7 @@ export const ReadingTimerPanel: React.FC<ReadingTimerPanelProps> = ({
                 type="button"
                 onClick={() => setSelectedPreset(preset.id)}
                 aria-pressed={chosen}
-                className={`h-8 rounded-md font-mono-editorial text-[11px] border-0 cursor-pointer transition-colors ${
+                className={`touch-target h-11 md:h-8 rounded-md font-mono-editorial text-[11px] border-0 cursor-pointer transition-colors ${
                   chosen
                     ? `${activeTabBg} ${textInk} font-medium shadow-xs`
                     : `bg-transparent ${textMuted} ${hoverTextInk}`
@@ -670,7 +670,7 @@ export const ReadingTimerPanel: React.FC<ReadingTimerPanelProps> = ({
             ref={primaryBtnRef}
             type="button"
             onClick={() => runActionAndKeepFocus(() => start())}
-            className="flex-1 h-9 inline-flex items-center justify-center gap-2 rounded-lg bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12.5px] font-medium border-0 cursor-pointer transition-colors"
+            className="touch-target flex-1 h-11 md:h-9 inline-flex items-center justify-center gap-2 rounded-lg bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12.5px] font-medium border-0 cursor-pointer transition-colors"
           >
             <Play size={13} weight="fill" />
             Begin session
@@ -682,7 +682,7 @@ export const ReadingTimerPanel: React.FC<ReadingTimerPanelProps> = ({
                 ref={primaryBtnRef}
                 type="button"
                 onClick={() => runActionAndKeepFocus(pause)}
-                className={`flex-1 h-9 inline-flex items-center justify-center gap-1.5 rounded-lg ${chipBg} ${chipHover} border ${borderRule} ${textInk} text-[12.5px] font-medium cursor-pointer transition-colors`}
+                className={`touch-target flex-1 h-11 md:h-9 inline-flex items-center justify-center gap-1.5 rounded-lg ${chipBg} ${chipHover} border ${borderRule} ${textInk} text-[12.5px] font-medium cursor-pointer transition-colors`}
               >
                 <Pause size={13} weight="fill" />
                 Pause
@@ -692,7 +692,7 @@ export const ReadingTimerPanel: React.FC<ReadingTimerPanelProps> = ({
                 ref={primaryBtnRef}
                 type="button"
                 onClick={() => runActionAndKeepFocus(resume)}
-                className="flex-1 h-9 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12.5px] font-medium border-0 cursor-pointer transition-colors"
+                className="touch-target flex-1 h-11 md:h-9 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12.5px] font-medium border-0 cursor-pointer transition-colors"
               >
                 <Play size={13} weight="fill" />
                 Resume
@@ -702,7 +702,7 @@ export const ReadingTimerPanel: React.FC<ReadingTimerPanelProps> = ({
               type="button"
               onClick={() => runActionAndKeepFocus(finish)}
               title={canLogOnFinish ? 'Finish and log session' : 'Stop session'}
-              className={`h-9 px-3 inline-flex items-center justify-center gap-1.5 rounded-lg ${chipBg} ${chipHover} border ${borderRule} ${
+              className={`touch-target min-w-11 md:min-w-0 h-11 md:h-9 px-3.5 md:px-3 inline-flex items-center justify-center gap-1.5 rounded-lg ${chipBg} ${chipHover} border ${borderRule} ${
                 canLogOnFinish ? logAccent : textMuted
               } text-[12px] font-mono-editorial cursor-pointer transition-colors`}
             >
@@ -715,9 +715,9 @@ export const ReadingTimerPanel: React.FC<ReadingTimerPanelProps> = ({
                 onClick={() => runActionAndKeepFocus(discard)}
                 aria-label="Discard session"
                 title="Discard without logging"
-                className={`w-9 h-9 grid place-items-center rounded-lg ${chipBg} ${chipHover} border ${borderRule} ${textMuted} cursor-pointer transition-colors`}
+                className={`touch-target-sq w-11 h-11 md:w-9 md:h-9 grid place-items-center rounded-lg ${chipBg} ${chipHover} border ${borderRule} ${textMuted} cursor-pointer transition-colors`}
               >
-                <ArrowCounterClockwise size={14} />
+                <ArrowCounterClockwise size={15} className="md:w-3.5 md:h-3.5" />
               </button>
             )}
           </>
@@ -847,6 +847,7 @@ export const ReadingTimerDialog: React.FC<ReadingTimerDialogProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape') {
+        if (document.querySelector('[data-folio-select-listbox]')) return;
         e.preventDefault();
         e.stopPropagation();
         onCloseRef.current();
@@ -885,7 +886,7 @@ export const ReadingTimerDialog: React.FC<ReadingTimerDialogProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[55] bg-black/65 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-[55] bg-black/65 backdrop-blur-sm flex items-end sm:items-center justify-center pt-[env(safe-area-inset-top,0px)] sm:p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) {
           e.preventDefault();
@@ -899,7 +900,7 @@ export const ReadingTimerDialog: React.FC<ReadingTimerDialogProps> = ({
         aria-modal="true"
         aria-label="Reading desk timer"
         tabIndex={-1}
-        className="w-full sm:max-w-[348px] max-h-[88dvh] overflow-y-auto overscroll-contain bg-[#171614] border border-[#f4f1ea]/15 rounded-t-2xl sm:rounded-2xl p-4 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] sm:pb-4 shadow-2xl focus:outline-none"
+        className="w-full sm:max-w-[348px] max-h-[min(88dvh,calc(100dvh-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px)))] overflow-y-auto overscroll-contain bg-[#171614] border border-[#f4f1ea]/15 rounded-t-2xl sm:rounded-2xl pt-4 pl-[max(1rem,env(safe-area-inset-left,0px))] pr-[max(1rem,env(safe-area-inset-right,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))] shadow-2xl focus:outline-none"
       >
         <ReadingTimerPanel timer={timer} variant="desk" onClose={onClose} />
       </div>
@@ -942,11 +943,11 @@ export const ReadingTimerChip: React.FC<ReadingTimerChipProps> = ({
           ? `Reading desk timer (${isRunning ? 'running' : 'paused'}, ${displayClock})`
           : `Open reading desk timer (${cadence.todayMinutes} minutes today)`
       }
-      className={`shrink-0 inline-flex items-center gap-1.5 rounded-full border font-mono-editorial text-[10.5px] tracking-[0.06em] cursor-pointer transition-colors ${
+      className={`touch-target shrink-0 min-h-11 min-w-11 md:min-h-0 md:min-w-0 inline-flex items-center justify-center gap-1.5 rounded-full border font-mono-editorial text-[10.5px] tracking-[0.06em] cursor-pointer transition-colors ${
         active
           ? 'bg-[#1e1d1b] border-[#e2729b]/50 text-[#f4f1ea] hover:border-[#e2729b]'
           : 'bg-transparent hover:bg-[#1e1d1b] border-[#f4f1ea]/15 hover:border-[#e2729b]/60 text-[#c9c4ba] hover:text-[#f4f1ea]'
-      } ${compact ? 'px-2.5 py-1' : 'px-3 py-1'}`}
+      } ${compact ? 'px-3 md:px-2.5 py-1' : 'px-3.5 md:px-3 py-1'}`}
     >
       {active ? (
         <span
@@ -986,7 +987,7 @@ export const SidebarReadingStatus: React.FC<SidebarReadingStatusProps> = ({ time
       type="button"
       onClick={onClick}
       aria-label="Open reading desk timer"
-      className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-left cursor-pointer transition-colors ${
+      className={`touch-target w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-left cursor-pointer transition-colors ${
         active
           ? 'bg-[#1e1d1b] border-[#e2729b]/35 hover:border-[#e2729b]/65'
           : 'bg-[#f4f1ea]/[0.025] border-[#f4f1ea]/10 hover:bg-[#1e1d1b]'
@@ -1050,7 +1051,7 @@ export const ReaderTimerHudButton: React.FC<ReaderTimerHudButtonProps> = ({
       title="Reading desk timer"
       className={
         active
-          ? `shrink-0 h-8 px-2.5 inline-flex items-center gap-1.5 rounded-lg border font-mono-editorial text-[11px] tabular-nums cursor-pointer transition-colors ${
+          ? `touch-target shrink-0 h-11 min-w-11 md:h-9 md:min-w-0 px-3 md:px-2.5 inline-flex items-center justify-center gap-1.5 rounded-xl border font-mono-editorial text-[11px] tabular-nums cursor-pointer transition-colors ${
               timerOpen
                 ? 'bg-[var(--r-chip)] border-[var(--r-accent)] text-[var(--r-ink)]'
                 : 'bg-[var(--r-chip)] hover:bg-[var(--r-chip-hover)] border-[var(--r-rule)] text-[var(--r-ink)]'

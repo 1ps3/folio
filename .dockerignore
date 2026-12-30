@@ -7,4 +7,9 @@ test
 .git
 .github
 .env
+.env.*
 *.log
+Caddyfile.clubs
+docker-compose*.yml
+README.md
+HANDOFF.md

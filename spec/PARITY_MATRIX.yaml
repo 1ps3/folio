@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "platforms": ["web", "macos", "ios", "android", "hub"],
+  "rules": {
+    "reading.primary-action": {
+      "check": "Run fixtures/reading-states.json on every reading entry point. Assert label and destination.",
+      "web": "Pill and detail agree", "macos": "Toolbar and detail agree",
+      "ios": "Shelf and detail agree", "android": "Shelf and detail agree", "hub": null
+    },
+    "clubs.poll.unvote": {
+      "check": "Select the current vote. Clear it once, retain other votes, then reject changes after close.",
+      "web": "Click or Enter", "macos": "Click or Return",
+      "ios": "Tap", "android": "Tap", "hub": "Replay api/clubs-poll-contract.json including DELETE twice and closed 409"
+    },
+    "page.header-rhythm": {
+      "check": "Switch across Journal, Library, Dig Next, Add Book, Ledger and Clubs at fixed width. Leading edge and title baseline stay put, with a single mobile navigation bar.",
+      "web": "FolioPageHeader, single mobile bottom nav", "macos": "FolioPageHeader below toolbar",
+      "ios": "FolioPageHeader below safe area", "android": "FolioPageHeader below app bar", "hub": null
+    },
+    "controls.dropdowns": {
+      "check": "Open the last field in a sheet, select a value, reopen and dismiss without losing the sheet.",
+      "web": "Portaled FolioSelect, Escape", "macos": "Picker, Escape",
+      "ios": "Menu or Picker, tap outside", "android": "M3 dropdown, Back", "hub": null
+    },
+    "sheets.actions": {
+      "check": "Cancel leaves data untouched. Confirm once with the keyboard visible and check a single save.",
+      "web": "ARIA dialog, Escape", "macos": "36pt FolioSheetActions, ⌘↩ and Esc",
+      "ios": "Native confirmation and cancellation", "android": "ModalBottomSheet, predictive back", "hub": null
+    },
+    "auth.provider-parity": {
+      "check": "Compare enabled sign-in providers for equal width, prominence and accessible names.",
+      "web": "Keyboard reachable", "macos": "Full-width Sign in with Apple",
+      "ios": "Full-width Sign in with Apple", "android": "Native provider buttons", "hub": "Only advertise configured providers"
+    },
+    "books.3d-and-covers": {
+      "check": "Verify all 12 manifest hashes. Inspect Dracula face-on and spine-out with reduced motion.",
+      "web": "CSS depth", "macos": "Native depth and shadow",
+      "ios": "Native depth and shadow", "android": "Compose depth and shadow", "hub": null
+    },
+    "library.creator": {
+      "check": "Open room/example-study-alcove.folio-room.json locked. Inspect every pose, edit, detach one bay, undo and confirm three continuous pilasters. Pour the Midnight Conservatory blueprint twice with the same demo books and compare placements.",
+      "web": "Keyboard, glass dock, side inspector and visible snap guides",
+      "macos": "Liquid Glass, keyboard and native inspector",
+      "ios": "Haptics, iPhone Tap-to-Place slots and half-sheet",
+      "android": "Material 3, haptics, Tap-to-Place or split rail on foldables",
+      "hub": null
+    },
+    "room.sync": {
+      "check": "Replay api/room-contract.json with both room fixtures. After a good save, reject a dangling pin and an oversized body without changing GET. Clear twice and verify the catalogue survives.",
+      "web": "Round-trip snake_case and retain overrides",
+      "macos": "Round-trip the room file with private notes off",
+      "ios": "Preserve wall and shelf anchors through sync",
+      "android": "Preserve order, pins and nulls through sync",
+      "hub": "GET, PUT and DELETE /api/room with 200, 400 and 413 at the 5 MiB boundary"
+    },
+    "mobile.safe-areas-and-ime": {
+      "check": "Inspect notched portrait, landscape cutouts, Paper/Sepia Reader bars and keyboard-open sheets (Edit Book, Add Book, Club Chat, Shelf Inspector). Confirm single safe-area application, readable bar icons and reachable Confirm/Cancel actions.",
+      "web": "env(safe-area-inset-*), 100dvh, visualViewport portals and sticky sheet actions",
+      "macos": "Native window chrome and 36pt FolioSheetActions footer",
+      "ios": "Single safeAreaInset, interactive keyboard dismiss and live keyboard framing",
+      "android": "Edge-to-edge WindowInsets, imePadding on all sheets and light bars on Paper/Sepia",
+      "hub": null
+    },
+    "mobile.touch-targets": {
+      "check": "Measure navigation, Space Switcher, Reader HUD, Book Inspector, Room dock/slots and Club Poll Vote controls at compact widths. Confirm >= 44pt/48dp hit targets and >= 16px mobile Web inputs.",
+      "web": ">= 44x44px coarse targets; >= 16px inputs, textareas and FolioSelect triggers",
+      "macos": "36pt/32pt pointer metrics preserved with keyboard focus",
+      "ios": ">= 44x44pt iOS hit envelopes with contentShape and Dynamic Type scaling",
+      "android": ">= 48x48dp touch targets with minimumInteractiveComponentSize and Compose ripples",
+      "hub": null
+    },
+    "mobile.creator-ergonomics": {
+      "check": "Enter Edit Room Mode on a narrow phone, trigger Tap-to-Place, select a shelf and focus its fascia/badge input with IME open. Confirm non-overlapping slots with Cancel, single dock and selected shelf visible above sheet and keyboard.",
+      "web": "Flex h-dvh canvas, de-overlapped slots, live panel framing without IME overview reset",
+      "macos": "Floating glass dock and right side inspector clearing toolbar pill",
+      "ios": "Explicit Tap-to-Place mode, counter-scaled slots, live sheet+IME camera framing and Reduce Transparency fallback",
+      "android": "Capped edit sheet preserving >= 136dp canvas under IME, on-canvas Free slot and predictive back",
+      "hub": null
+    },
+    "mobile.foldable-postures": {
+      "check": "Fold and unfold across compact phone, Book/Duo portrait and Tabletop postures on Library, Journal, Reader, Book Inspector, Dig, Ledger and Clubs. Confirm preserved state, zero hinge overlap and zero false creases under IME.",
+      "web": "Clean 360px/393px to 768px/1024px transitions without scaled-down toolbar buttons",
+      "macos": "Resizable NavigationSplitView and wide two-pane spreads",
+      "ios": "Unconditional sidebarAdaptable TabView and Duo vertical-crease-safe panes and HUDs",
+      "android": "Jetpack WindowManager Book and Tabletop splits clear of separating hinge with 0 draw allocations",
+      "hub": null
+    }
+  }
+}

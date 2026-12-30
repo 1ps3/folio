@@ -1,0 +1,23 @@
+# Caddy v2 reverse proxy for the Folio Book Clubs Hub.
+#
+# Set FOLIO_CLUBS_DOMAIN in .env (for example: FOLIO_CLUBS_DOMAIN=clubs.yourdomain.com)
+# and point its DNS A/AAAA record at this server before enabling Caddy with:
+#   docker compose --profile clubs-tls up -d --build
+#   # or standalone:
+#   docker compose -f docker-compose.clubs.yml --profile tls up -d --build
+#
+# Caddy automatically provisions and renews TLS certificates and forwards
+# Host, X-Forwarded-For, X-Forwarded-Proto, and X-Forwarded-Host cleanly.
+
+{$FOLIO_CLUBS_DOMAIN:localhost} {
+	# Folio already emits Content-Security-Policy, X-Frame-Options,
+	# X-Content-Type-Options, and Referrer-Policy; only add HSTS on real domains
+	# (never on localhost/loopback, and without includeSubDomains by default).
+	@not_localhost not host localhost 127.0.0.1 ::1
+	header @not_localhost Strict-Transport-Security "max-age=31536000"
+
+	reverse_proxy folio-clubs:3000 {
+		# Flush SSE streams (/api/clubs/:id/events) immediately with no buffering.
+		flush_interval -1
+	}
+}

@@ -14,7 +14,9 @@ import zlib from 'node:zlib';
 export function useTempDataDir(env = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'folio-test-'));
   for (const key of ['WATCH_DIR', 'CWA_INGEST_DIR', 'KINDLE_EMAIL', 'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM',
-    'SHELFMARK_URL', 'READARR_URL', 'FOLIO_PASSWORD', 'FOLIO_USER', 'FOLIO_ALLOWED_ORIGINS', 'FOLIO_SEED_DEMO']) {
+    'SHELFMARK_URL', 'READARR_URL', 'FOLIO_PASSWORD', 'FOLIO_USER', 'FOLIO_ALLOWED_ORIGINS', 'FOLIO_SEED_DEMO',
+    'FOLIO_MODE', 'FOLIO_CLUBS_ENABLED', 'FOLIO_CLUBS_LOCAL_AUTH', 'FOLIO_CLUB_SECRET', 'FOLIO_APPLE_CLIENT_ID',
+    'APPLE_CLIENT_ID', 'FOLIO_GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_ID', 'FOLIO_TRUST_PROXY']) {
     delete process.env[key];
   }
   process.env.DATA_DIR = dir;

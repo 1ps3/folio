@@ -216,6 +216,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape') {
+        if (document.querySelector('[data-folio-select-listbox]')) return;
         e.preventDefault();
         e.stopPropagation();
         onCloseRef.current();
@@ -296,7 +297,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[65] bg-black/70 backdrop-blur-sm flex items-start justify-center pt-[8vh] sm:pt-[12vh] px-3 sm:px-4"
+      className="fixed inset-0 z-[70] bg-black/70 backdrop-blur-sm flex items-start justify-center pt-[max(8vh,calc(0.75rem+env(safe-area-inset-top,0px)))] sm:pt-[max(12vh,calc(1rem+env(safe-area-inset-top,0px)))] pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] pl-[max(0.75rem,env(safe-area-inset-left,0px))] pr-[max(0.75rem,env(safe-area-inset-right,0px))] sm:pl-[max(1rem,env(safe-area-inset-left,0px))] sm:pr-[max(1rem,env(safe-area-inset-right,0px))]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) {
           e.preventDefault();
@@ -310,7 +311,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         aria-modal="true"
         aria-labelledby="command-palette-title"
         tabIndex={-1}
-        className="w-full max-w-[580px] bg-[#171614] border border-[#f4f1ea]/15 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[min(76dvh,560px)] focus:outline-none"
+        className="w-full max-w-[580px] bg-[#171614] border border-[#f4f1ea]/15 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[min(76dvh,100%,560px)] focus:outline-none"
       >
         <h2 id="command-palette-title" className="sr-only">
           Bookshop command palette
@@ -320,7 +321,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         </div>
 
         {/* Search Input Header */}
-        <div className="shrink-0 flex items-center gap-2.5 px-4 py-3 border-b border-[#f4f1ea]/10 bg-[#12110f]/70">
+        <div className="shrink-0 flex items-center gap-2 md:gap-2.5 px-3.5 md:px-4 py-1.5 md:py-3 border-b border-[#f4f1ea]/10 bg-[#12110f]/70">
           <MagnifyingGlass size={16} className="shrink-0 text-[#e2729b]" aria-hidden="true" />
           <input
             ref={inputRef}
@@ -338,7 +339,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             autoComplete="off"
             spellCheck={false}
             maxLength={200}
-            className="flex-1 min-w-0 bg-transparent border-0 text-[15px] text-[#f4f1ea] placeholder:text-[#968f84] focus:outline-none"
+            className="touch-target flex-1 min-w-0 min-h-11 md:min-h-0 bg-transparent border-0 text-[16px] md:text-[15px] text-[#f4f1ea] placeholder:text-[#968f84] focus:outline-none"
           />
           {query && (
             <button
@@ -348,16 +349,16 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 inputRef.current?.focus({ preventScroll: true });
               }}
               aria-label="Clear query"
-              className="shrink-0 w-7 h-7 grid place-items-center rounded-md bg-transparent hover:bg-[#1e1d1b] border-0 text-[#968f84] hover:text-[#f4f1ea] cursor-pointer"
+              className="touch-target-sq shrink-0 w-11 h-11 md:w-7 md:h-7 grid place-items-center rounded-md bg-transparent hover:bg-[#1e1d1b] border-0 text-[#968f84] hover:text-[#f4f1ea] cursor-pointer"
             >
-              <X size={13} />
+              <X size={14} className="md:w-[13px] md:h-[13px]" />
             </button>
           )}
           <button
             type="button"
             onClick={() => onCloseRef.current()}
             aria-label="Close command palette"
-            className="shrink-0 font-mono-editorial text-[10px] uppercase tracking-[0.08em] px-1.5 py-0.5 rounded bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/12 text-[#968f84] hover:text-[#f4f1ea] cursor-pointer"
+            className="touch-target-sq shrink-0 min-w-11 min-h-11 md:min-w-0 md:min-h-0 inline-flex items-center justify-center font-mono-editorial text-[10px] uppercase tracking-[0.08em] px-2.5 md:px-1.5 py-1 md:py-0.5 rounded bg-[#1e1d1b] hover:bg-[#262421] border border-[#f4f1ea]/12 text-[#968f84] hover:text-[#f4f1ea] cursor-pointer"
           >
             Esc
           </button>
@@ -376,7 +377,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                   onCloseRef.current();
                   onDigQuery(trimmed);
                 }}
-                className="mt-3.5 inline-flex items-center gap-1.5 bg-[#1e1d1b] hover:bg-[#262421] border border-[#e2729b]/45 rounded-lg px-3.5 py-2 font-mono-editorial text-[11px] tracking-[0.05em] text-[#f4f1ea] cursor-pointer transition-colors"
+                className="touch-target mt-3.5 min-h-11 md:min-h-0 inline-flex items-center justify-center gap-1.5 bg-[#1e1d1b] hover:bg-[#262421] border border-[#e2729b]/45 rounded-lg px-3.5 py-2 font-mono-editorial text-[11px] tracking-[0.05em] text-[#f4f1ea] cursor-pointer transition-colors"
               >
                 Search Dig Next for “{trimmed}” →
               </button>
@@ -419,7 +420,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                     }}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => execute(item)}
-                    className={`flex items-center gap-3 px-4 py-2 cursor-pointer transition-colors border-l-2 ${
+                    className={`touch-target min-h-11 md:min-h-0 flex items-center gap-3 px-4 py-2 cursor-pointer transition-colors border-l-2 ${
                       selected
                         ? 'bg-[#1e1d1b] border-[#e2729b]'
                         : 'bg-transparent border-transparent hover:bg-[#1e1d1b]/60'

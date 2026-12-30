@@ -1,12 +1,18 @@
-import React, { useMemo, useState } from 'react';
-import { DownloadSimple, HandArrowDown } from '@phosphor-icons/react';
+import React, { useMemo, useRef, useState } from 'react';
+import { ArrowUpRight, BookOpen, DownloadSimple } from '@phosphor-icons/react';
+import { FolioSelect } from '../components/FolioSelect';
+import type { FolioSelectOption } from '../components/FolioSelect';
 import { isOnKindle } from '../format';
 import type { Book } from '../types';
 
-interface LedgerViewProps {
+export interface LedgerViewProps {
   books: Book[];
   onOpenBook: (book: Book) => void;
   onNotify: (msg: string) => void;
+  /** Quick update callback used to mark lent books returned. */
+  onQuickUpdateBook?: (book: Book, patch: Partial<Book>) => Promise<void>;
+  /** Optional dedicated callback for marking a lent book returned. */
+  onReturnBook?: (book: Book) => Promise<void>;
 }
 
 function yearOfFinished(book: Book): string {
@@ -99,7 +105,13 @@ function wrapText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number,
   return lines;
 }
 
-export const LedgerView: React.FC<LedgerViewProps> = ({ books, onOpenBook, onNotify }) => {
+export const LedgerView: React.FC<LedgerViewProps> = ({
+  books,
+  onOpenBook,
+  onNotify,
+  onQuickUpdateBook,
+  onReturnBook
+}) => {
   const currentYear = String(new Date().getFullYear());
   const finishedAll = useMemo(() => books.filter((b) => b.reading_status === 'finished'), [books]);
 
@@ -111,6 +123,13 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ books, onOpenBook, onNot
 
   const [selectedYear, setSelectedYear] = useState<string>(years[0] || currentYear);
   const effectiveYear = years.includes(selectedYear) ? selectedYear : years[0] || currentYear;
+  const yearOptions = useMemo<FolioSelectOption[]>(
+    () => years.map((yr) => ({ value: yr, label: `Edition ${yr}` })),
+    [years]
+  );
+
+  const [returningIds, setReturningIds] = useState<ReadonlySet<string>>(() => new Set());
+  const returningGuardRef = useRef<Set<string>>(new Set());
 
   const finishedYear = useMemo(
     () =>
@@ -121,7 +140,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ books, onOpenBook, onNot
   );
 
   const readingNow = useMemo(() => books.filter((b) => b.reading_status === 'reading'), [books]);
-  const lentOut = useMemo(() => books.filter((b) => Boolean(b.lent_to)), [books]);
+  const lentOut = useMemo(() => books.filter((b) => Boolean(b.lent_to.trim())), [books]);
 
   const totalPages = useMemo(
     () => finishedYear.reduce((sum, b) => sum + (Number(b.pages) || 0), 0),
@@ -133,6 +152,34 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ books, onOpenBook, onNot
     () => finishedYear.filter((b) => Boolean(b.marginalia.trim())).slice(0, 4),
     [finishedYear]
   );
+
+  const canMarkReturned = Boolean(onReturnBook || onQuickUpdateBook);
+
+  const handleReturnBook = async (book: Book) => {
+    if (!canMarkReturned) return;
+    if (returningGuardRef.current.has(book.id)) return;
+    returningGuardRef.current.add(book.id);
+    setReturningIds((prev) => {
+      const next = new Set(prev);
+      next.add(book.id);
+      return next;
+    });
+    try {
+      if (onReturnBook) {
+        await onReturnBook(book);
+      } else if (onQuickUpdateBook) {
+        await onQuickUpdateBook(book, { lent_to: '', lent_at: '' });
+      }
+    } finally {
+      returningGuardRef.current.delete(book.id);
+      setReturningIds((prev) => {
+        if (!prev.has(book.id)) return prev;
+        const next = new Set(prev);
+        next.delete(book.id);
+        return next;
+      });
+    }
+  };
 
   const exportBroadsheetPng = () => {
     try {
@@ -226,7 +273,15 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ books, onOpenBook, onNot
         y += 14;
         const barH = 44;
         const gap =
-          finishedYear.length > 300 ? 0 : finishedYear.length > 150 ? 0.5 : finishedYear.length > 60 ? 1 : finishedYear.length > 35 ? 2 : 3;
+          finishedYear.length > 300
+            ? 0
+            : finishedYear.length > 150
+              ? 0.5
+              : finishedYear.length > 60
+                ? 1
+                : finishedYear.length > 35
+                  ? 2
+                  : 3;
         const totalGap = Math.max(0, finishedYear.length - 1) * gap;
         const availW = Math.max(0, contentW - totalGap);
         const minSegW = Math.min(12, availW / finishedYear.length);
@@ -339,40 +394,172 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ books, onOpenBook, onNot
   };
 
   return (
-    <section>
-      <div className="flex items-end justify-between gap-3 pb-4 border-b border-[#f4f1ea]/10 mb-6 flex-wrap">
+    <section className="folio-page">
+      <header className="folio-page-header">
         <div>
-          <div className="font-mono-editorial text-[10px] tracking-[0.14em] text-[#e2729b] uppercase mb-0.5">
-            YEAR IN BOOKS
-          </div>
-          <h2 className="text-[28px] sm:text-[34px] font-bold tracking-[-0.04em] leading-none m-0">
+          <div className="folio-eyebrow">YEAR IN BOOKS</div>
+          <h1 className="folio-page-title">
             The reading{' '}
             <em className="font-serif-editorial italic font-normal text-[#e2729b]">ledger.</em>
-          </h2>
+          </h1>
+        </div>
+      </header>
+
+      <div className="flex items-center justify-between sm:justify-end gap-2 flex-wrap mb-5">
+        <FolioSelect
+          variant="compact"
+          align="right"
+          menuMinWidth={150}
+          value={effectiveYear}
+          onChange={setSelectedYear}
+          options={yearOptions}
+          ariaLabel="Choose broadsheet year"
+          triggerClassName="font-mono-editorial"
+        />
+
+        <button
+          type="button"
+          onClick={exportBroadsheetPng}
+          className="touch-target inline-flex items-center gap-1.5 h-11 md:h-9 bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12px] font-medium px-3.5 rounded-lg border-0 cursor-pointer transition-colors"
+        >
+          <DownloadSimple size={14} weight="bold" />
+          Save broadsheet PNG
+        </button>
+      </div>
+
+      {/* Active Desk Cards (ABOVE the archival paper broadsheet on both desktop and mobile) */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch mb-6">
+        {/* Card 1: On the Reading Desk */}
+        <div className="h-full flex flex-col bg-[#1e1d1b] border border-[#f4f1ea]/10 rounded-xl p-4 sm:p-5">
+          <div className="flex items-center justify-between gap-2 pb-2.5 mb-3 border-b border-[#f4f1ea]/10">
+            <span className="font-mono-editorial text-[10px] tracking-[0.14em] uppercase text-[#e2729b] flex items-center gap-1.5">
+              <BookOpen size={12} /> On the Reading Desk
+            </span>
+            <span className="font-mono-editorial text-[10.5px] text-[#8f887d] tabular-nums">
+              {readingNow.length}
+            </span>
+          </div>
+
+          {readingNow.length === 0 ? (
+            <div className="flex-1 flex flex-col justify-center py-4">
+              <p className="font-serif-editorial italic text-[14.5px] text-[#c9c4ba] m-0">
+                Your reading desk is clear.
+              </p>
+              <p className="font-mono-editorial text-[10px] tracking-[0.06em] text-[#6f6a62] mt-1.5 mb-0">
+                Mark a volume Reading in the Journal or Shelves to keep it open here.
+              </p>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-1.5 flex-1">
+              {readingNow.map((b) => {
+                const pct = Math.max(0, Math.min(100, Math.round(b.reading_progress || 0)));
+                return (
+                  <button
+                    key={b.id}
+                    type="button"
+                    onClick={() => onOpenBook(b)}
+                    className="touch-target w-full min-h-11 md:min-h-0 bg-transparent hover:bg-[#262421] border-0 rounded-lg px-2.5 py-2 text-left flex items-center gap-3 cursor-pointer transition-colors group"
+                  >
+                    <span
+                      className="w-2 h-7 rounded-[2px] shrink-0"
+                      style={{ background: b.spine_color || '#7d1d1c' }}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="font-serif-editorial italic text-[15px] leading-snug text-[#f4f1ea] group-hover:text-[#e2729b] truncate transition-colors">
+                        {b.title}
+                      </div>
+                      <div className="text-[11.5px] text-[#8f887d] truncate">{b.author}</div>
+                    </div>
+                    {pct > 0 && (
+                      <div className="flex items-center gap-2 shrink-0">
+                        <div className="hidden sm:block w-12 h-1 rounded-full bg-[#f4f1ea]/10 overflow-hidden">
+                          <div className="h-full rounded-full bg-[#e2729b]" style={{ width: `${pct}%` }} />
+                        </div>
+                        <span className="font-mono-editorial text-[10.5px] text-[#e2729b] tabular-nums">
+                          {pct}%
+                        </span>
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
-          <select
-            value={effectiveYear}
-            onChange={(e) => setSelectedYear(e.target.value)}
-            aria-label="Choose broadsheet year"
-            className="h-9 bg-[#12110f] border border-[#f4f1ea]/15 rounded-lg px-3 font-mono-editorial text-[12px] text-[#f4f1ea] focus:outline-none focus:border-[#e2729b]"
-          >
-            {years.map((yr) => (
-              <option key={yr} value={yr}>
-                Edition {yr}
-              </option>
-            ))}
-          </select>
+        {/* Card 2: Lent Out */}
+        <div className="h-full flex flex-col bg-[#1e1d1b] border border-[#f4f1ea]/10 rounded-xl p-4 sm:p-5">
+          <div className="flex items-center justify-between gap-2 pb-2.5 mb-3 border-b border-[#f4f1ea]/10">
+            <span className="font-mono-editorial text-[10px] tracking-[0.14em] uppercase text-[#e4cfa5] flex items-center gap-1.5">
+              <ArrowUpRight size={12} /> Lent Out
+            </span>
+            <span className="font-mono-editorial text-[10.5px] text-[#8f887d] tabular-nums">
+              {lentOut.length}
+            </span>
+          </div>
 
-          <button
-            type="button"
-            onClick={exportBroadsheetPng}
-            className="inline-flex items-center gap-1.5 h-9 bg-[#a8385f] hover:bg-[#be436e] text-[#f4f1ea] text-[12px] font-medium px-3.5 rounded-lg border-0 cursor-pointer transition-colors"
-          >
-            <DownloadSimple size={14} weight="bold" />
-            Save broadsheet PNG
-          </button>
+          {lentOut.length === 0 ? (
+            <div className="flex-1 flex flex-col justify-center py-4">
+              <p className="font-serif-editorial italic text-[14.5px] text-[#c9c4ba] m-0">
+                Every physical copy is on its shelf.
+              </p>
+              <p className="font-mono-editorial text-[10px] tracking-[0.06em] text-[#6f6a62] mt-1.5 mb-0">
+                Books you lend out appear here with borrower and due-slip dates.
+              </p>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-1.5 flex-1">
+              {lentOut.map((b) => {
+                const isReturning = returningIds.has(b.id);
+                const lentDate = shortDate(b.lent_at);
+                return (
+                  <div
+                    key={b.id}
+                    className="flex items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 hover:bg-[#262421]/70 transition-colors"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onOpenBook(b)}
+                      className="touch-target flex-1 min-w-0 bg-transparent border-0 p-0 text-left flex items-center gap-3 cursor-pointer group"
+                    >
+                      <span
+                        className="w-2 h-7 rounded-[2px] shrink-0"
+                        style={{ background: b.spine_color || '#7d1d1c' }}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="font-serif-editorial italic text-[15px] leading-snug text-[#f4f1ea] group-hover:text-[#e2729b] truncate transition-colors">
+                          {b.title}
+                        </div>
+                        <div className="flex items-center gap-1.5 text-[11.5px] text-[#8f887d] min-w-0">
+                          <span className="truncate">{b.lent_to}</span>
+                          {lentDate && (
+                            <span className="font-mono-editorial text-[10px] text-[#6f6a62] shrink-0">
+                              · {lentDate}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+
+                    {canMarkReturned ? (
+                      <button
+                        type="button"
+                        disabled={isReturning}
+                        onClick={() => handleReturnBook(b)}
+                        className="touch-target shrink-0 h-11 md:h-7 min-w-11 px-3 md:px-2.5 rounded-md bg-[#f3efe8] hover:bg-white border-0 text-[#171614] font-mono-editorial text-[10px] font-semibold uppercase tracking-[0.06em] cursor-pointer disabled:opacity-55 disabled:cursor-default transition-colors"
+                      >
+                        {isReturning ? 'Saving…' : 'Returned'}
+                      </button>
+                    ) : (
+                      <span className="font-mono-editorial text-[10.5px] px-2 py-0.5 rounded bg-[#f3efe8]/10 text-[#f3efe8] shrink-0">
+                        {b.lent_to}
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
 
@@ -386,9 +573,9 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ books, onOpenBook, onNot
           </div>
 
           <header className="text-center py-5 border-b border-[#171614]/20">
-            <h3 className="font-serif-editorial italic font-bold text-[32px] sm:text-[42px] leading-none tracking-[-0.02em] m-0">
+            <h2 className="font-serif-editorial italic font-bold text-[32px] sm:text-[42px] leading-none tracking-[-0.02em] m-0">
               The Folio Ledger
-            </h3>
+            </h2>
             <p className="font-serif-editorial italic text-[14px] text-[#5c564e] mt-1.5 mb-0">
               Volumes finished, pages turned, and notes kept in {effectiveYear}.
             </p>
@@ -472,7 +659,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ books, onOpenBook, onNot
                     <button
                       type="button"
                       onClick={() => onOpenBook(b)}
-                      className="w-full bg-transparent border-0 p-0 text-left flex items-center justify-between gap-3 cursor-pointer group"
+                      className="touch-target w-full min-h-11 md:min-h-0 bg-transparent border-0 p-0 text-left flex items-center justify-between gap-3 cursor-pointer group"
                     >
                       <div className="flex items-center gap-3 min-w-0">
                         <span
@@ -511,8 +698,17 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ books, onOpenBook, onNot
                 {quotes.map((b) => (
                   <blockquote
                     key={b.id}
-                    className="m-0 pl-3 border-l-2 border-[#a8385f]/50 cursor-pointer"
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`Open ${b.title}`}
                     onClick={() => onOpenBook(b)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onOpenBook(b);
+                      }
+                    }}
+                    className="m-0 pl-3 py-1 pr-2 rounded-r-md border-l-2 border-[#a8385f]/50 hover:border-[#a8385f] hover:bg-[#171614]/[0.04] cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#a8385f] focus-visible:ring-offset-2 focus-visible:ring-offset-[#f3efe8]"
                   >
                     <p className="font-serif-editorial italic text-[14px] leading-snug text-[#171614] m-0">
                       “{b.marginalia}”
@@ -527,65 +723,6 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ books, onOpenBook, onNot
           )}
         </div>
       </article>
-
-      {/* Secondary Desk Strip: Currently Reading & Out on Loan */}
-      {(readingNow.length > 0 || lentOut.length > 0) && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-5">
-          {readingNow.length > 0 && (
-            <div className="bg-[#12110f] border border-[#f4f1ea]/10 rounded-xl p-4">
-              <div className="font-mono-editorial text-[10px] tracking-[0.14em] uppercase text-[#e2729b] mb-2.5">
-                On the Reading Desk ({readingNow.length})
-              </div>
-              <div className="flex flex-col gap-2">
-                {readingNow.map((b) => (
-                  <button
-                    key={b.id}
-                    type="button"
-                    onClick={() => onOpenBook(b)}
-                    className="w-full bg-transparent hover:bg-[#1e1d1b] border-0 rounded-lg px-2 py-1.5 text-left flex items-center gap-2.5 cursor-pointer transition-colors"
-                  >
-                    <span
-                      className="w-2 h-6 rounded-[2px] shrink-0"
-                      style={{ background: b.spine_color || '#7d1d1c' }}
-                    />
-                    <div className="min-w-0">
-                      <div className="font-serif-editorial italic text-[14.5px] text-[#f4f1ea] truncate">{b.title}</div>
-                      <div className="text-[11.5px] text-[#8f887d] truncate">{b.author}</div>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {lentOut.length > 0 && (
-            <div className="bg-[#12110f] border border-[#f4f1ea]/10 rounded-xl p-4">
-              <div className="font-mono-editorial text-[10px] tracking-[0.14em] uppercase text-[#e4cfa5] mb-2.5 flex items-center gap-1.5">
-                <HandArrowDown size={12} /> Lent Out ({lentOut.length})
-              </div>
-              <div className="flex flex-col gap-2">
-                {lentOut.map((b) => (
-                  <button
-                    key={b.id}
-                    type="button"
-                    onClick={() => onOpenBook(b)}
-                    className="w-full bg-transparent hover:bg-[#1e1d1b] border-0 rounded-lg px-2 py-1.5 text-left flex items-center justify-between gap-2.5 cursor-pointer transition-colors"
-                  >
-                    <div className="min-w-0">
-                      <div className="font-serif-editorial italic text-[14.5px] text-[#f4f1ea] truncate">{b.title}</div>
-                      <div className="text-[11.5px] text-[#8f887d] truncate">{b.author}</div>
-                    </div>
-                    <span className="font-mono-editorial text-[10.5px] px-2 py-0.5 rounded bg-[#f3efe8]/10 text-[#f3efe8] shrink-0">
-                      {b.lent_to}
-                      {shortDate(b.lent_at) ? ` · ${shortDate(b.lent_at)}` : ''}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
     </section>
   );
 };

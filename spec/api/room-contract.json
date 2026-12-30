@@ -1,0 +1,57 @@
+{
+  "schema": "folio.room.v2",
+  "schema_path": "room/folio-room-v2.schema.json",
+  "content_type": "application/json",
+  "max_payload_bytes": 5242880,
+  "validation": [
+    "Scope the single room to the authenticated library. Never accept an owner, account or library ID in the body.",
+    "Limit the PUT body to 5 MiB of UTF-8 before JSON parsing. Return 413 above the limit, including streamed requests.",
+    "Validate the entire snake_case document against the schema without coercion. Reject malformed UTF-8, invalid JSON, unknown fields, out-of-range values and nonempty blueprint books with 400.",
+    "Require unique IDs within each of shelves, objects and strings. Every non-null shelf_id on an object, either pin or a book override must name a shelf in this document.",
+    "Apply the folio.shelf.v1 cover policy. Accept empty artwork, exact bundled manifest paths or public HTTPS only. Reject credentials, local hosts, IPs, secret parameters and traversal. Never fetch during sync.",
+    "Keep text inert. Exclude private paths, credentials and book files. Omit marginalia or use an empty string unless explicitly shared.",
+    "Replace atomically only after validation. Errors leave the previous room intact. Neither saving nor clearing a room changes catalogue books or reading progress."
+  ],
+  "room": {
+    "path": "/api/room",
+    "GET": {
+      "body": null,
+      "responses": {
+        "200": {
+          "room": {
+            "schema": "folio.room.v2",
+            "mode": "full_room",
+            "name": "Blank Studio",
+            "preset_id": "blank_studio",
+            "wall": { "finish": "espresso_plaster", "tint": "#2b211e" },
+            "grid_unit": 24, "tier_pitch": 288, "bay_width": 456,
+            "shelves": [], "objects": [], "strings": [], "book_overrides": [], "books": []
+          }
+        }
+      },
+      "when_absent": { "200": { "room": null } }
+    },
+    "PUT": {
+      "idempotent": true,
+      "body": {
+        "schema": "folio.room.v2",
+        "mode": "full_room",
+        "name": "Blank Studio",
+        "preset_id": "blank_studio",
+        "wall": { "finish": "espresso_plaster", "tint": "#2b211e" },
+        "grid_unit": 24, "tier_pitch": 288, "bay_width": 456,
+        "shelves": [], "objects": [], "strings": [], "book_overrides": [], "books": []
+      },
+      "responses": {
+        "200": { "ok": true },
+        "400": { "error": "Invalid folio.room.v2 document" },
+        "413": { "error": "Room exceeds 5 MiB" }
+      }
+    },
+    "DELETE": {
+      "idempotent": true,
+      "body": null,
+      "responses": { "200": { "ok": true } }
+    }
+  }
+}
