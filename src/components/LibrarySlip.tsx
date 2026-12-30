@@ -135,6 +135,8 @@ export const LibrarySlip: React.FC<LibrarySlipProps> = ({ rows, open, onOpen, on
   const [sending, setSending] = useState('');
   const [tearing, setTearing] = useState(false);
   const [pile, setPile] = useState<PileRun | null>(null);
+  const sendingRef = useRef(false);
+  const tearingRef = useRef(false);
   const list = useRef<HTMLUListElement>(null);
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
@@ -149,6 +151,8 @@ export const LibrarySlip: React.FC<LibrarySlipProps> = ({ rows, open, onOpen, on
     () => () => {
       timers.current.forEach((id) => window.clearTimeout(id));
       timers.current = [];
+      sendingRef.current = false;
+      tearingRef.current = false;
     },
     []
   );
@@ -170,50 +174,77 @@ export const LibrarySlip: React.FC<LibrarySlipProps> = ({ rows, open, onOpen, on
   const bytes = files.reduce((sum, book) => sum + (book.file_size_bytes || 0), 0);
 
   const tearOff = (reason: 'done' | 'kindle' = 'done', targetRows: ReceiptRow[] = rowsRef.current) => {
-    if (tearing || targetRows.length === 0) return;
+    if (tearingRef.current || tearing || targetRows.length === 0 || (reason === 'done' && sendingRef.current)) return;
+    tearingRef.current = true;
     const torn = targetRows;
     const acquired = torn.filter((row) => Boolean(row.book));
     const reduced = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     if (reduced) {
-      onDone(torn);
+      try {
+        onDone(torn);
+      } finally {
+        // Clear on the next tick so same-frame double-clicks stay blocked while future receipts still tear cleanly.
+        schedule(() => {
+          tearingRef.current = false;
+        }, 0);
+      }
       return;
     }
 
     setTearing(true);
-    playReceiptTear();
-    if (acquired.length > 0) {
-      timers.current.forEach((id) => window.clearTimeout(id));
-      timers.current = [];
-      const seq = ++pileSeq.current;
-      const allKindle = reason === 'kindle' || acquired.every((r) => Boolean(r.book && isOnKindle(r.book)));
-      const { run, lastLandMs } = buildPile(acquired, seq, allKindle ? 'Sent to Kindle ✓' : 'Shelved ✓');
-      setPile(run);
-      run.books.forEach((b, i) => {
-        schedule(() => playBookDrop(i), b.puffDelayMs);
-      });
-      schedule(() => {
-        setPile((cur) => (cur && cur.id === seq ? { ...cur, clearing: true } : cur));
-      }, lastLandMs + 1350);
-      schedule(() => {
-        setPile((cur) => (cur && cur.id === seq ? null : cur));
-      }, lastLandMs + 1950);
-    }
+    try {
+      playReceiptTear();
+      if (acquired.length > 0) {
+        timers.current.forEach((id) => window.clearTimeout(id));
+        timers.current = [];
+        const seq = ++pileSeq.current;
+        const allKindle = reason === 'kindle' || acquired.every((r) => Boolean(r.book && isOnKindle(r.book)));
+        const { run, lastLandMs } = buildPile(acquired, seq, allKindle ? 'Sent to Kindle ✓' : 'Shelved ✓');
+        setPile(run);
+        run.books.forEach((b, i) => {
+          schedule(() => playBookDrop(i), b.puffDelayMs);
+        });
+        schedule(() => {
+          setPile((cur) => (cur && cur.id === seq ? { ...cur, clearing: true } : cur));
+        }, lastLandMs + 1350);
+        schedule(() => {
+          setPile((cur) => (cur && cur.id === seq ? null : cur));
+        }, lastLandMs + 1950);
+      }
 
-    schedule(() => {
-      onDone(torn);
+      schedule(() => {
+        try {
+          onDone(torn);
+        } finally {
+          tearingRef.current = false;
+          setTearing(false);
+        }
+      }, TEAR_MS);
+    } catch (err) {
+      tearingRef.current = false;
       setTearing(false);
-    }, TEAR_MS);
+      throw err;
+    }
   };
 
   const send = async () => {
+    if (sendingRef.current || sending !== '' || tearingRef.current || tearing || unsent.length === 0) return;
+    sendingRef.current = true;
+    const batch = unsent;
     setSending('Sending…');
-    const failed = await onSend(unsent, (at) =>
-      setSending(unsent.length > 1 ? `Sending ${at} of ${unsent.length}…` : 'Sending…')
-    );
-    setSending('');
+    let failed: string[] | null = null;
+    try {
+      failed = await onSend(batch, (at) =>
+        setSending(batch.length > 1 ? `Sending ${at} of ${batch.length}…` : 'Sending…')
+      );
+    } finally {
+      sendingRef.current = false;
+      setSending('');
+    }
+    if (failed === null) return;
     const latestRows = rowsRef.current;
-    const sentIds = new Set(unsent.map((b) => b.id).filter((id) => !failed.includes(id)));
+    const sentIds = new Set(batch.map((b) => b.id).filter((id) => !failed.includes(id)));
     const hasRunning = latestRows.some((r) => r.job && isActiveJob(r.job));
     const hasFailures = latestRows.some((r) => !r.book && r.job?.status === 'failed');
     const hasMoreUnsent = latestRows.some((r) => r.book?.epub_path && !isOnKindle(r.book) && !sentIds.has(r.book.id));
@@ -223,12 +254,12 @@ export const LibrarySlip: React.FC<LibrarySlipProps> = ({ rows, open, onOpen, on
   };
 
   const place =
-    'receipt fixed z-[38] right-3 md:right-6 bottom-[calc(70px+env(safe-area-inset-bottom,0px))] md:bottom-6';
+    'receipt fixed z-[38] right-3.5 md:right-6 bottom-[calc(74px+env(safe-area-inset-bottom,0px))] md:bottom-6';
 
   const pileOverlay = pile && (
     <div
       aria-hidden="true"
-      className="pointer-events-none fixed z-[39] right-3 md:right-6 bottom-[calc(70px+env(safe-area-inset-bottom,0px))] md:bottom-6 w-[230px] max-w-[calc(100vw-24px)]"
+      className="pointer-events-none fixed z-[39] right-3.5 md:right-6 bottom-[calc(74px+env(safe-area-inset-bottom,0px))] md:bottom-6 w-[230px] max-w-[calc(100vw-28px)]"
       style={{ height: Math.max(120, pile.topY + 64) }}
     >
       <div className={`spine-pile-group relative w-full h-full ${pile.clearing ? 'clearing' : ''}`}>
@@ -302,11 +333,15 @@ export const LibrarySlip: React.FC<LibrarySlipProps> = ({ rows, open, onOpen, on
           onClick={() => onOpen(true)}
           aria-expanded={false}
           style={shadow}
-          className={`${place} inline-flex items-center gap-2 h-11 px-3.5 bg-[#f3efe8] text-[#171614] border-0 rounded-[3px] font-mono-editorial text-[11px] whitespace-nowrap cursor-pointer`}
+          className={`${place} inline-flex items-center gap-2.5 h-11 p-1.5 pr-3.5 bg-[#f3efe8] hover:bg-[#f7f4ee] text-[#171614] border border-[#171614]/10 rounded-[14px] font-mono-editorial text-[11px] whitespace-nowrap cursor-pointer transition-colors`}
         >
-          <Receipt size={16} className="text-[#a8385f]" />
-          {count}
-          {running > 0 && <span className="text-[#6f6a62]">· {running} downloading</span>}
+          <span className="shrink-0 w-8 h-8 rounded-lg bg-[#a8385f]/10 grid place-items-center text-[#a8385f]">
+            <Receipt size={16} />
+          </span>
+          <span>
+            {count}
+            {running > 0 && <span className="text-[#6f6a62]"> · {running} downloading</span>}
+          </span>
         </button>
       </>
     );
@@ -318,13 +353,13 @@ export const LibrarySlip: React.FC<LibrarySlipProps> = ({ rows, open, onOpen, on
       <section
         aria-label="Your receipt"
         style={shadow}
-        className={`${place} receipt-paper ${tearing ? 'receipt-tearing' : ''} w-[236px] md:w-[264px]`}
+        className={`${place} receipt-paper ${tearing ? 'receipt-tearing' : ''} w-[244px] md:w-[272px]`}
       >
-      <div className="bg-[#f3efe8] text-[#171614] px-3 md:px-4 pt-1 md:pt-2 pb-2 md:pb-3 rounded-t-[2px] font-mono-editorial text-[11px]">
-        <div className="flex justify-between items-center text-[#6f6a62] border-b border-dashed border-[#171614]/20">
+      <div className="bg-[#f3efe8] text-[#171614] rounded-t-[12px] md:rounded-t-[14px] font-mono-editorial text-[11px]">
+        <div className="flex justify-between items-center gap-2 pl-3.5 pr-1.5 py-1.5 md:pl-4 md:pr-2 md:py-2 text-[#6f6a62] border-b border-dashed border-[#171614]/20">
           <span>folio</span>
           {/* A phone has no room for the total's own row. */}
-          <span className="md:hidden ml-auto mr-1 font-semibold text-[#171614]">
+          <span className="md:hidden ml-auto font-semibold text-[#171614]">
             {count}
             {bytes > 0 && ` · ${sizeLabel(bytes)}`}
           </span>
@@ -333,18 +368,19 @@ export const LibrarySlip: React.FC<LibrarySlipProps> = ({ rows, open, onOpen, on
             onClick={() => onOpen(false)}
             aria-label="Fold the receipt away"
             aria-expanded={true}
-            className="grid place-items-center w-10 h-9 -mr-3 bg-transparent border-0 text-[#6f6a62] hover:text-[#171614] cursor-pointer"
+            className="shrink-0 grid place-items-center w-8 h-8 rounded-[6px] bg-transparent hover:bg-[#171614]/[0.07] border-0 text-[#6f6a62] hover:text-[#171614] cursor-pointer transition-colors"
           >
             <CaretDown size={14} />
           </button>
         </div>
 
+        <div className="px-3.5 md:px-4 pb-2.5 md:pb-3.5">
         <ul
           ref={list}
           // A line has no height yet when it is added, so look again once it has unrolled.
           onAnimationEnd={showNewest}
           aria-live="polite"
-          className="list-none m-0 p-0 max-h-[92px] md:max-h-[min(36vh,320px)] overflow-y-auto overscroll-contain no-scrollbar"
+          className="list-none m-0 p-0 max-h-[96px] md:max-h-[min(34dvh,280px)] overflow-y-auto overscroll-contain no-scrollbar"
         >
           {rows.map((row) => {
             const { entry, job, book } = row;
@@ -395,15 +431,15 @@ export const LibrarySlip: React.FC<LibrarySlipProps> = ({ rows, open, onOpen, on
           {bytes > 0 && <span>{sizeLabel(bytes)}</span>}
         </div>
 
-        <div className="flex items-center gap-2 mt-2 pt-2 border-t border-dashed border-[#171614]/20 md:mt-3 md:pt-0 md:border-t-0">
+        <div className="flex items-center gap-2 mt-2.5 pt-2.5 border-t border-dashed border-[#171614]/20 md:mt-3 md:pt-0 md:border-t-0">
           {files.length > 0 && unsent.length === 0 ? (
             <span className="flex-1 whitespace-nowrap font-sans text-[12.5px] text-[#6f6a62]">Sent to your Kindle</span>
           ) : (
             <button
               type="button"
               onClick={send}
-              disabled={unsent.length === 0 || sending !== ''}
-              className="flex-1 h-9 md:h-10 whitespace-nowrap bg-[#a8385f] hover:bg-[#be436e] disabled:opacity-45 disabled:cursor-default text-[#f4f1ea] font-sans text-[12.5px] font-medium rounded-full border-0 cursor-pointer transition-colors"
+              disabled={unsent.length === 0 || sending !== '' || tearing}
+              className="flex-1 h-9 md:h-10 px-3.5 whitespace-nowrap bg-[#a8385f] hover:bg-[#be436e] disabled:opacity-45 disabled:cursor-default text-[#f4f1ea] font-sans text-[12.5px] font-medium rounded-full border-0 cursor-pointer transition-colors"
             >
               {sending || (unsent.length > 1 ? `Send ${unsent.length} to Kindle` : 'Send to Kindle')}
             </button>
@@ -413,7 +449,7 @@ export const LibrarySlip: React.FC<LibrarySlipProps> = ({ rows, open, onOpen, on
             onClick={() => tearOff('done')}
             disabled={sending !== '' || tearing}
             title={running > 0 ? 'Puts the receipt away. The downloads carry on.' : 'Puts the receipt away. The books stay on your shelf.'}
-            className="h-9 md:h-10 px-4 bg-transparent border border-[#171614]/25 hover:border-[#171614] disabled:opacity-45 text-[#171614] font-sans text-[12.5px] rounded-full cursor-pointer transition-colors"
+            className="h-9 md:h-10 px-3.5 bg-transparent border border-[#171614]/25 hover:border-[#171614] disabled:opacity-45 text-[#171614] font-sans text-[12.5px] rounded-full cursor-pointer transition-colors"
           >
             Done
           </button>
@@ -427,6 +463,7 @@ export const LibrarySlip: React.FC<LibrarySlipProps> = ({ rows, open, onOpen, on
             strokeLinecap="round"
           />
         </svg>
+        </div>
       </div>
 
       {/* Crisp Vector Perforated Tear Edge */}

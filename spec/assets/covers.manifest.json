@@ -1,0 +1,88 @@
+{
+  "covers": [
+    {
+      "id": "dalloway",
+      "filename": "dalloway.jpg",
+      "path": "public/covers/dalloway.jpg",
+      "sha256": "b0426cbe8c88b418556deba2de1b458d25647b7fd5315f1d513c33c905a09711",
+      "bytes": 27035
+    },
+    {
+      "id": "doriangray",
+      "filename": "doriangray.jpg",
+      "path": "public/covers/doriangray.jpg",
+      "sha256": "e4398687b59dee3b5fc98a22c9959404c4c975b7b9059058e567c6a8635938d9",
+      "bytes": 29222
+    },
+    {
+      "id": "dracula",
+      "filename": "dracula.jpg",
+      "path": "public/covers/dracula.jpg",
+      "sha256": "6ac3f02a5547c1bd2a43547c19202ae3b4bc0a5a413ed6d43fdf25d7d429efc2",
+      "bytes": 18515
+    },
+    {
+      "id": "frankenstein",
+      "filename": "frankenstein.jpg",
+      "path": "public/covers/frankenstein.jpg",
+      "sha256": "cae405e8bd010dc15a5e73ae0c0616b0385ccb8d6286bc564ee009a859f49d56",
+      "bytes": 36896
+    },
+    {
+      "id": "gatsby",
+      "filename": "gatsby.jpg",
+      "path": "public/covers/gatsby.jpg",
+      "sha256": "7a6720192d44516ab115b1e959b7c784f21f989acf6bf21d8dcd798a4512d52f",
+      "bytes": 15612
+    },
+    {
+      "id": "janeeyre",
+      "filename": "janeeyre.jpg",
+      "path": "public/covers/janeeyre.jpg",
+      "sha256": "65de5b3ed5a4f712d03738fa4a906db11541b2423951aca49b0756e736921432",
+      "bytes": 20850
+    },
+    {
+      "id": "mobydick",
+      "filename": "mobydick.jpg",
+      "path": "public/covers/mobydick.jpg",
+      "sha256": "956376f1c6f1744947c8fd814101ed027e6e841fd4e86f56a87924a9cee25fb3",
+      "bytes": 41343
+    },
+    {
+      "id": "montecristo",
+      "filename": "montecristo.jpg",
+      "path": "public/covers/montecristo.jpg",
+      "sha256": "0b2b81d8bdec0e19288d256224edf4a9847c994db41c6b026f1df1e2d9c3f714",
+      "bytes": 22659
+    },
+    {
+      "id": "pride",
+      "filename": "pride.jpg",
+      "path": "public/covers/pride.jpg",
+      "sha256": "75dec3ab2abe347dbd875b6a7d3d8e19f762eff0d123ba577ac309beb2ceaf2c",
+      "bytes": 43891
+    },
+    {
+      "id": "treasure",
+      "filename": "treasure.jpg",
+      "path": "public/covers/treasure.jpg",
+      "sha256": "ecaf1eb86cdd93d7ac34844c0fbe6c20e28380c517af3aacea92a496422ce45e",
+      "bytes": 39454
+    },
+    {
+      "id": "warworlds",
+      "filename": "warworlds.jpg",
+      "path": "public/covers/warworlds.jpg",
+      "sha256": "337576d97f00869911e3489b1ddf8fc5c3c5fa9edd20bbc62b57cebd78e23d62",
+      "bytes": 43132
+    },
+    {
+      "id": "wuthering",
+      "filename": "wuthering.jpg",
+      "path": "public/covers/wuthering.jpg",
+      "sha256": "7ccee8a4ddba6faa35a9fa07f09cf908d01a06424e76ec8cfcd22ef92ea1880d",
+      "bytes": 29551
+    }
+  ]
+}

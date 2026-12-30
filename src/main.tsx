@@ -11,6 +11,7 @@ import '@fontsource/source-serif-4/400.css';
 import '@fontsource/source-serif-4/400-italic.css';
 import '@fontsource/source-serif-4/500.css';
 import '@fontsource/source-serif-4/500-italic.css';
+import '@fontsource/source-serif-4/600.css';
 import './index.css';
 import { App } from './App';
 

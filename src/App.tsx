@@ -1,72 +1,181 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
-  BookOpen,
+  ArrowLeft,
+  Barcode,
   Books,
+  ChatCircleText,
+  House,
+  ListChecks,
   MagnifyingGlass,
   Newspaper,
   NotePencil,
   PlugsConnected,
-  Barcode,
   SpeakerHigh,
   SpeakerSlash
 } from '@phosphor-icons/react';
 import { api } from './api';
 import { AddBookModal } from './components/AddBookModal';
-import { LibrarySlip } from './components/LibrarySlip';
-import { EditBookSheet } from './components/EditBookSheet';
+import {
+  ClubProfileModal,
+  CreateClubModal,
+  JoinClubModal
+} from './components/ClubModals';
 import { isActiveJob } from './components/DownloadBar';
+import { EditBookSheet } from './components/EditBookSheet';
+import { LibrarySlip } from './components/LibrarySlip';
+import { NowReadingPill } from './components/NowReadingPill';
+import { ReaderSheet } from './components/ReaderSheet';
 import { requestKey } from './components/ResultActions';
 import type { Desk } from './components/ResultActions';
-import { ReaderSheet } from './components/ReaderSheet';
-import { JournalView } from './views/JournalView';
-import { LibraryView } from './views/LibraryView';
-import { LedgerView } from './views/LedgerView';
-import { DigView } from './views/DigView';
-import { TbrView } from './views/TbrView';
-import { AddView } from './views/AddView';
-import type { AddFocusMode } from './views/AddView';
-import { DirectoriesView } from './views/DirectoriesView';
+import { ShareToClubModal } from './components/ShareToClubModal';
+import { SpaceSwitcher } from './components/SpaceSwitcher';
 import { isSameBook } from './duplicates';
 import { useFoley } from './foley';
-import { errorText, isOnKindle } from './format';
+import { errorText, isKindleConfigured, isOnKindle, todayIso } from './format';
+import { startOffline, useOffline } from './offline';
 import { receiptRows, storeReceipt, storedReceipt } from './receipt';
 import type { ReceiptEntry } from './receipt';
-import { startOffline, useOffline } from './offline';
 import { placeBeside } from './shelfOrder';
 import type { DropTarget } from './shelfOrder';
 import { VIEW_IDS } from './types';
 import type {
   AppSettings,
   Book,
+  ClubAuthConfig,
+  ClubPick,
+  ClubProfile,
+  ClubSummary,
+  ClubTab,
   DirectorySource,
+  HealthInfo,
   QueueJob,
+  ReadingStatus,
   Shelf,
   TbrItem,
   ViewId,
   WantedBook
 } from './types';
+import { AddView } from './views/AddView';
+import type { AddFocusMode } from './views/AddView';
+import { ClubView } from './views/ClubView';
+import { DigView } from './views/DigView';
+import { DirectoriesView } from './views/DirectoriesView';
+import { JournalView } from './views/JournalView';
+import { LedgerView } from './views/LedgerView';
+import { TbrView } from './views/TbrView';
 
-/** The view named in the address bar (#/library), so a reload or the back button keeps your place. */
-function viewFromHash(): ViewId {
-  const name = window.location.hash.replace(/^#\/?/, '');
+type ParsedHash =
+  | { kind: 'personal'; view: ViewId }
+  | { kind: 'club'; clubId: string; tab: ClubTab }
+  | { kind: 'join'; code: string };
+
+type ClubIntent = { type: 'create' } | { type: 'join'; code?: string };
+
+const LibraryCreator = lazy(() => import('./views/LibraryCreator'));
+
+type ClubModalState =
+  | null
+  | { kind: 'profile'; afterSave?: ClubIntent }
+  | { kind: 'create' }
+  | { kind: 'join'; initialCode?: string };
+
+const CLUB_TABS: readonly ClubTab[] = ['club', 'chat', 'polls', 'shelf'];
+
+/** Parses the URL hash into a personal view, a Book Club tab, or an invite join code. */
+function parseHash(hash = window.location.hash): ParsedHash {
+  const raw = hash.replace(/^#\/?/, '').trim();
+  if (!raw) return { kind: 'personal', view: 'journal' };
+  const parts = raw.split('/').filter(Boolean);
+  const head = (parts[0] || '').toLowerCase();
+
+  if (head === 'join' && parts[1]) {
+    let code = parts[1];
+    try {
+      code = decodeURIComponent(parts[1]);
+    } catch {
+      // Keep raw code if malformed URI sequence.
+    }
+    return { kind: 'join', code: code.trim().toUpperCase() };
+  }
+
+  if (head === 'club' && parts[1]) {
+    let clubId = parts[1];
+    try {
+      clubId = decodeURIComponent(parts[1]);
+    } catch {
+      // Keep raw id if malformed URI sequence.
+    }
+    const maybeTab = (parts[2] || 'club').toLowerCase() as ClubTab;
+    const tab: ClubTab = CLUB_TABS.includes(maybeTab) ? maybeTab : 'club';
+    return { kind: 'club', clubId, tab };
+  }
+
   // The Add page took the place of the slip page; old bookmarks still lead somewhere.
-  if (name === 'slip') return 'add';
-  return (VIEW_IDS as readonly string[]).includes(name) ? (name as ViewId) : 'journal';
+  if (head === 'slip') return { kind: 'personal', view: 'add' };
+  if ((VIEW_IDS as readonly string[]).includes(head)) {
+    return { kind: 'personal', view: head as ViewId };
+  }
+  return { kind: 'personal', view: 'journal' };
+}
+
+function clubHash(clubId: string, tab: ClubTab): string {
+  const base = `/club/${encodeURIComponent(clubId)}`;
+  return tab === 'club' ? base : `${base}/${tab}`;
+}
+
+function setHashIfDifferent(path: string) {
+  const target = `#${path.startsWith('/') ? path : `/${path}`}`;
+  if (window.location.hash !== target) {
+    window.location.hash = target;
+  }
+}
+
+/** Only allows local stock or cached cover paths (/covers/... or /data/covers/...). */
+function safeLocalCoverUrl(coverUrl: string): string {
+  const raw = (coverUrl || '').trim();
+  return /^\/(?:data\/)?covers\/[a-zA-Z0-9._-]+$/.test(raw) && !raw.includes('..') ? raw : '';
 }
 
 startOffline();
 
 export const App: React.FC = () => {
-  const [view, setView] = useState<ViewId>(viewFromHash);
+  const [initialHash] = useState<ParsedHash>(() => parseHash());
+
+  const [view, setView] = useState<ViewId>(
+    initialHash.kind === 'personal' ? initialHash.view : 'journal'
+  );
+  const [activeClubId, setActiveClubId] = useState<string | null>(
+    initialHash.kind === 'club' ? initialHash.clubId : null
+  );
+  const [clubTab, setClubTab] = useState<ClubTab>(
+    initialHash.kind === 'club' ? initialHash.tab : 'club'
+  );
+  const [pendingClubIntent, setPendingClubIntent] = useState<ClubIntent | null>(
+    initialHash.kind === 'join' ? { type: 'join', code: initialHash.code } : null
+  );
+  const [clubModal, setClubModal] = useState<ClubModalState>(null);
+  const [shareToClubPayload, setShareToClubPayload] = useState<{
+    quote: string;
+    chapter?: string;
+    bookTitle?: string;
+  } | null>(null);
+
   /** The title "Find this book" is looking for in Dig. */
   const [digQuery, setDigQuery] = useState('');
-  /** Optional focus mode when jumping to Add a book (ISBN / Upload / CSV import). */
+  /** Optional focus mode when jumping to Add a book (ISBN / Upload / Manual / CSV import). */
   const [addMode, setAddMode] = useState<{ mode: AddFocusMode; nonce: number }>({ mode: 'isbn', nonce: 0 });
   const [books, setBooks] = useState<Book[]>([]);
   const [shelves, setShelves] = useState<Shelf[]>([]);
   const [directories, setDirectories] = useState<DirectorySource[]>([]);
   const [queue, setQueue] = useState<QueueJob[]>([]);
   const [tbr, setTbr] = useState<TbrItem[]>([]);
+  const [health, setHealth] = useState<HealthInfo | null>(null);
+  const [clubProfile, setClubProfile] = useState<ClubProfile | null>(null);
+  const [clubAuthConfig, setClubAuthConfig] = useState<ClubAuthConfig | null>(null);
+  const [clubProfileLoaded, setClubProfileLoaded] = useState(false);
+  const [clubs, setClubs] = useState<ClubSummary[]>([]);
+  const [clubProgressSyncVersion, setClubProgressSyncVersion] = useState(0);
+
   /** The last search in Dig, repeated when someone comes back to it from the TBR list. */
   const lastSearch = useRef('');
   const [settings, setSettings] = useState<AppSettings>({
@@ -82,7 +191,12 @@ export const App: React.FC = () => {
 
   const [activeBookId, setActiveBookId] = useState<string | null>(null);
   const [selectedShelfId, setSelectedShelfId] = useState<string>('all');
-  const [sendingId, setSendingId] = useState<string | null>(null);
+  const [sendingIds, setSendingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const sendingIdsRef = useRef<Set<string>>(new Set());
+  const togglingTbrRef = useRef<Set<string>>(new Set());
+  const readerProgressSeqRef = useRef<Map<string, number>>(new Map());
+  const clubProfileLoadedRef = useRef(false);
+  const profileFetchPromiseRef = useRef<Promise<boolean> | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [previewId, setPreviewId] = useState<string | null>(null);
@@ -92,6 +206,13 @@ export const App: React.FC = () => {
   useEffect(() => storeReceipt(receipt), [receipt]);
   const { offline, returns } = useOffline();
   const { enabled: soundOn, toggle: toggleSound } = useFoley();
+
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const booksRef = useRef(books);
+  booksRef.current = books;
+  const clubsRef = useRef(clubs);
+  clubsRef.current = clubs;
 
   const toastTimer = useRef<number | undefined>(undefined);
   const notify = useCallback((msg: string) => {
@@ -112,15 +233,54 @@ export const App: React.FC = () => {
     setBooks(next);
   }, []);
 
+  const refreshClubs = useCallback(async (): Promise<boolean> => {
+    const [profileRes, clubsRes] = await Promise.allSettled([
+      api.getClubProfile(),
+      api.getClubs()
+    ]);
+    let loaded = false;
+    if (profileRes.status === 'fulfilled') {
+      setClubProfile(profileRes.value.profile);
+      setClubAuthConfig(profileRes.value.authConfig);
+      loaded = true;
+    }
+    if (clubsRes.status === 'fulfilled') {
+      setClubs(clubsRes.value.clubs);
+      if (profileRes.status !== 'fulfilled') {
+        setClubProfile(clubsRes.value.profile);
+      }
+      loaded = true;
+    }
+    if (loaded) {
+      clubProfileLoadedRef.current = true;
+      setClubProfileLoaded(true);
+    }
+    return loaded;
+  }, []);
+
   const refreshAll = useCallback(async () => {
     // Offline only the books and shelves are answered. The rest keeps the values it
     // has, and does not hold up the shelves while it waits for a silent server.
     const rest = Promise.allSettled([
+      api.getHealth().then(setHealth),
       api.getDirectories().then(setDirectories),
       api.getQueue().then(setQueue),
       api.getTbr().then(setTbr),
-      api.getSettings().then(setSettings)
+      api.getSettings().then(setSettings),
+      api.getClubProfile().then((res) => {
+        setClubProfile(res.profile);
+        setClubAuthConfig(res.authConfig);
+        clubProfileLoadedRef.current = true;
+        setClubProfileLoaded(true);
+      }),
+      api.getClubs().then((res) => {
+        setClubs(res.clubs);
+        setClubProfile((cur) => cur ?? res.profile);
+        clubProfileLoadedRef.current = true;
+        setClubProfileLoaded(true);
+      })
     ]);
+
     const seen = local.current.changes;
     const [b, s] = await Promise.all([api.getBooks(), api.getShelves()]);
     // A change made here while the list was on its way is newer than the list.
@@ -169,11 +329,61 @@ export const App: React.FC = () => {
     return () => document.removeEventListener('visibilitychange', onReturn);
   }, [refreshAll, offline]);
 
+  const triggerClubIntent = useCallback(
+    (intent: ClubIntent) => {
+      setPendingClubIntent(intent);
+      if (clubProfileLoadedRef.current) return;
+      if (offline) {
+        setPendingClubIntent(null);
+        notify('Book Clubs require a live connection to your Folio server.');
+        return;
+      }
+      if (!profileFetchPromiseRef.current) {
+        profileFetchPromiseRef.current = refreshClubs().finally(() => {
+          profileFetchPromiseRef.current = null;
+        });
+      }
+      profileFetchPromiseRef.current.then((loaded) => {
+        if (!loaded) {
+          setPendingClubIntent(null);
+          notify('Could not reach the Folio server to load your Book Club profile.');
+        }
+      });
+    },
+    [offline, refreshClubs, notify]
+  );
+
   useEffect(() => {
-    const onHashChange = () => setView(viewFromHash());
+    const onHashChange = () => {
+      const parsed = parseHash();
+      if (parsed.kind === 'club') {
+        setActiveClubId(parsed.clubId);
+        setClubTab(parsed.tab);
+      } else if (parsed.kind === 'join') {
+        triggerClubIntent({ type: 'join', code: parsed.code });
+      } else {
+        setActiveClubId(null);
+        setView(parsed.view);
+      }
+    };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
-  }, []);
+  }, [triggerClubIntent]);
+
+  // Resolve pending create/join club intents once profile status is loaded so existing
+  // members jump straight into Create/Join and newcomers seamlessly set up their profile first.
+  useEffect(() => {
+    if (!pendingClubIntent || !clubProfileLoaded) return;
+    const intent = pendingClubIntent;
+    setPendingClubIntent(null);
+    if (!clubProfile) {
+      setClubModal({ kind: 'profile', afterSave: intent });
+    } else if (intent.type === 'create') {
+      setClubModal({ kind: 'create' });
+    } else {
+      setClubModal({ kind: 'join', initialCode: intent.code || '' });
+    }
+  }, [pendingClubIntent, clubProfileLoaded, clubProfile]);
 
   // While a download is running, refresh the ledger and the shelves. One request
   // at a time: the next is scheduled only after the previous has answered.
@@ -226,8 +436,24 @@ export const App: React.FC = () => {
   }, [shelves, selectedShelfId]);
 
   const offlineLabel = books.length > 0 ? 'Offline · saved copy' : 'Offline';
+  const kindleConfigured = isKindleConfigured(settings, health);
 
   const activeBook = books.find((b) => b.id === activeBookId) || books[0] || null;
+  const bestReadingBook = books.reduce<Book | null>((best, candidate) => {
+    if (candidate.reading_status !== 'reading') return best;
+    if (!best) return candidate;
+    const bestHasFile = Boolean(best.epub_path);
+    const candHasFile = Boolean(candidate.epub_path);
+    if (candHasFile !== bestHasFile) return candHasFile ? candidate : best;
+    return (candidate.reading_progress ?? 0) > (best.reading_progress ?? 0) ? candidate : best;
+  }, null);
+  const nowReadingBook =
+    (activeBook && activeBook.reading_status === 'reading' ? activeBook : null) ||
+    bestReadingBook ||
+    activeBook ||
+    null;
+  const isLibraryCanvas = !activeClubId && view === 'library';
+  const activeClub = activeClubId ? clubs.find((c) => c.id === activeClubId) ?? null : null;
   const editingBook = (editingId && books.find((b) => b.id === editingId)) || null;
   const previewBook = (previewId && books.find((b) => b.id === previewId)) || null;
   const closeEdit = useCallback(() => setEditingId(null), []);
@@ -264,7 +490,9 @@ export const App: React.FC = () => {
   };
 
   const handleSendKindle = async (book: Book) => {
-    setSendingId(book.id);
+    if (sendingIdsRef.current.has(book.id)) return;
+    sendingIdsRef.current.add(book.id);
+    setSendingIds((prev) => new Set(prev).add(book.id));
     try {
       const res = await api.sendToKindle(book.id);
       commitBooks((prev) => prev.map((b) => (b.id === book.id ? { ...b, kindle_status: 'sent' } : b)));
@@ -272,7 +500,12 @@ export const App: React.FC = () => {
     } catch (err) {
       notify(errorText(err, 'Kindle delivery failed'));
     } finally {
-      setSendingId(null);
+      sendingIdsRef.current.delete(book.id);
+      setSendingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(book.id);
+        return next;
+      });
     }
   };
 
@@ -362,7 +595,7 @@ export const App: React.FC = () => {
     }
   };
 
-  /** Quick inline updates (reading status, lending) directly from Journal or Library. */
+  /** Quick inline updates (reading status, lending) directly from Journal, Library, Ledger, or Now Reading pill. */
   const handleQuickUpdateBook = async (book: Book, patch: Partial<Book>) => {
     try {
       const updated = await api.updateBook(book.id, patch);
@@ -382,6 +615,95 @@ export const App: React.FC = () => {
       notify(errorText(err, 'Could not update that book'));
     }
   };
+
+  /** Updates the book's reading progress and auto-syncs to any joined club currently reading it. */
+  const handleReaderProgressChange = useCallback(
+    (bookId: string, pct: number) => {
+      const clamped = Math.min(100, Math.max(0, Math.round(pct)));
+      const targetBook = booksRef.current.find((b) => b.id === bookId);
+      if (!targetBook) return;
+
+      const seq = (readerProgressSeqRef.current.get(bookId) ?? 0) + 1;
+      readerProgressSeqRef.current.set(bookId, seq);
+
+      // Never downgrade a book that is already marked finished when reopened.
+      const alreadyFinished = targetBook.reading_status === 'finished';
+      const nextStatus: ReadingStatus = alreadyFinished
+        ? 'finished'
+        : clamped >= 99
+          ? 'finished'
+          : 'reading';
+      const nextProgress = alreadyFinished
+        ? Math.max(clamped, targetBook.reading_progress || 100)
+        : clamped;
+
+      const patch: Partial<Book> = {
+        reading_progress: nextProgress,
+        reading_status: nextStatus
+      };
+      if (nextStatus === 'finished' && !targetBook.finished_at) {
+        patch.finished_at = todayIso();
+      }
+
+      if (
+        targetBook.reading_progress !== nextProgress ||
+        targetBook.reading_status !== nextStatus ||
+        (patch.finished_at && patch.finished_at !== targetBook.finished_at)
+      ) {
+        commitBooks((prev) => prev.map((b) => (b.id === bookId ? { ...b, ...patch } : b)));
+        api
+          .updateBook(bookId, patch)
+          .then((updated) => {
+            if (readerProgressSeqRef.current.get(bookId) !== seq) return;
+            commitBooks((prev) => prev.map((b) => (b.id === bookId ? updated : b)));
+          })
+          .catch(() => {});
+      }
+
+      const matchingClubs = clubsRef.current.filter((club) => {
+        const pick = club.current_pick;
+        if (!pick) return false;
+        if (pick.book_id && pick.book_id === bookId) return true;
+        return isSameBook(targetBook, {
+          title: pick.title,
+          author: pick.author || '',
+          isbn: pick.isbn
+        });
+      });
+
+      for (const club of matchingClubs) {
+        const clubAlreadyFinished = club.my_status === 'finished';
+        const nextClubStatus: ReadingStatus = clubAlreadyFinished ? 'finished' : nextStatus;
+        const nextClubProgress = clubAlreadyFinished
+          ? Math.max(club.my_progress, nextProgress)
+          : nextProgress;
+        if (club.my_progress === nextClubProgress && club.my_status === nextClubStatus) continue;
+
+        api
+          .updateClubProgress(club.id, {
+            reading_progress: nextClubProgress,
+            reading_status: nextClubStatus
+          })
+          .then((member) => {
+            if (readerProgressSeqRef.current.get(bookId) !== seq) return;
+            setClubs((prev) =>
+              prev.map((c) =>
+                c.id === club.id
+                  ? {
+                      ...c,
+                      my_progress: member.reading_progress ?? nextClubProgress,
+                      my_status: member.reading_status ?? nextClubStatus
+                    }
+                  : c
+              )
+            );
+            setClubProgressSyncVersion((v) => v + 1);
+          })
+          .catch(() => {});
+      }
+    },
+    [commitBooks]
+  );
 
   const handleMoveBookShelf = async (book: Book, shelfId: string) => {
     if (!shelfId || shelfId === book.shelf_id) return;
@@ -578,7 +900,68 @@ export const App: React.FC = () => {
     }
   };
 
+  /** Adds a Book Club pick to the user's personal library (confirming external http(s) download host, else shelving catalog entry). */
+  const handleShelveClubPick = async (pick: ClubPick) => {
+    const safeCover = safeLocalCoverUrl(pick.cover_url || '');
+    const rawDownloadUrl = (pick.download_url || '').trim();
+    if (/^https?:\/\//i.test(rawDownloadUrl)) {
+      let sourceHost = pick.source_name || rawDownloadUrl;
+      try {
+        const parsed = new URL(rawDownloadUrl);
+        sourceHost = parsed.host || `${parsed.protocol}//`;
+      } catch {
+        // Keep fallback label if malformed URL.
+      }
+      const allowExternalFetch = window.confirm(
+        `Fetch “${pick.title}” from ${sourceHost}?\n\nSelect OK to download from ${sourceHost}, or Cancel to shelve the catalog entry without downloading.`
+      );
+      if (allowExternalFetch) {
+        const wanted: WantedBook = {
+          id: `club-pick-${rawDownloadUrl}`,
+          title: pick.title,
+          author: pick.author || '',
+          year: pick.year || '',
+          isbn: pick.isbn || '',
+          pages: pick.pages || 320,
+          coverUrl: safeCover,
+          downloadUrl: rawDownloadUrl,
+          format: /\.pdf(\?|$)/i.test(rawDownloadUrl) ? 'PDF' : 'EPUB',
+          sourceId: 'club',
+          sourceName: pick.source_name || 'Book Club',
+          spineColor: pick.spine_color || '#7d1d1c',
+          spineDark: pick.spine_dark || '#430d0c'
+        };
+        const ok = await handleAcquire(wanted);
+        if (ok) {
+          api.getBooks().then(commitBooks, () => {});
+        }
+        return;
+      }
+    }
+
+    try {
+      const created = await api.createBook({
+        title: pick.title,
+        author: pick.author || '',
+        year: pick.year || '',
+        isbn: pick.isbn || '',
+        pages: pick.pages || 320,
+        cover_url: safeCover,
+        spine_color: pick.spine_color || '#7d1d1c',
+        spine_dark: pick.spine_dark || '#430d0c',
+        source_name: pick.source_name || 'Book Club',
+        shelf_id: shelves[0]?.id ?? null
+      });
+      await handleCreated(created);
+    } catch (err) {
+      notify(errorText(err, 'Could not shelve that club pick'));
+    }
+  };
+
   const handleToggleTbr = async (item: WantedBook, saved: TbrItem | undefined) => {
+    const key = saved?.id || requestKey(item);
+    if (togglingTbrRef.current.has(key)) return;
+    togglingTbrRef.current.add(key);
     try {
       if (saved) {
         await api.removeFromTbr(saved.id);
@@ -592,8 +975,72 @@ export const App: React.FC = () => {
     } catch (err) {
       notify(errorText(err, 'Could not change your TBR'));
       refreshTbr();
+    } finally {
+      togglingTbrRef.current.delete(key);
     }
   };
+
+  const upsertClubSummary = useCallback((updated: ClubSummary) => {
+    setClubs((prev) =>
+      prev.some((c) => c.id === updated.id)
+        ? prev.map((c) => (c.id === updated.id ? updated : c))
+        : [...prev, updated]
+    );
+  }, []);
+
+  const goToView = (v: ViewId, search = '') => {
+    setActiveClubId(null);
+    if (v === 'dig') setDigQuery(search);
+    if (v === 'add') setAddMode((prev) => ({ mode: 'isbn', nonce: prev.nonce }));
+    setHashIfDifferent(`/${v}`);
+    setView(v);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const goPersonal = useCallback(() => {
+    setActiveClubId(null);
+    setClubTab('club');
+    setHashIfDifferent(`/${viewRef.current}`);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const openClub = useCallback((clubId: string, nextTab: ClubTab = 'club') => {
+    setActiveClubId(clubId);
+    setClubTab(nextTab);
+    setHashIfDifferent(clubHash(clubId, nextTab));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const handleClubLeftOrDeleted = useCallback((clubId: string) => {
+    setClubs((prev) => prev.filter((c) => c.id !== clubId));
+    setActiveClubId((cur) => (cur === clubId ? null : cur));
+    setClubTab('club');
+    setHashIfDifferent(`/${viewRef.current}`);
+  }, []);
+
+  const requestCreateClub = useCallback(() => {
+    triggerClubIntent({ type: 'create' });
+  }, [triggerClubIntent]);
+
+  const requestJoinClub = useCallback(
+    (code?: string) => {
+      triggerClubIntent({ type: 'join', code });
+    },
+    [triggerClubIntent]
+  );
+
+  const activeSendingId =
+    activeBook && sendingIds.has(activeBook.id)
+      ? activeBook.id
+      : (sendingIds.values().next().value ?? null);
+
+  const closeClubModal = useCallback(() => {
+    setClubModal(null);
+    if (parseHash().kind === 'join') {
+      const fallback = activeClubId ? clubHash(activeClubId, clubTab) : `/${viewRef.current}`;
+      window.history.replaceState(null, '', `#${fallback}`);
+    }
+  }, [activeClubId, clubTab]);
 
   const jobFor = (book: Book) =>
     book.epub_path ? undefined : queue.find((job) => isActiveJob(job) && isSameBook(book, job));
@@ -602,17 +1049,10 @@ export const App: React.FC = () => {
 
   const rows = receiptRows(receipt, queue, books);
 
-  const goToView = (v: ViewId, search = '') => {
-    if (v === 'dig') setDigQuery(search);
-    if (v === 'add') setAddMode((prev) => ({ mode: 'isbn', nonce: prev.nonce }));
-    if (viewFromHash() !== v) window.location.hash = `/${v}`;
-    setView(v);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
   const openAddMode = (mode: AddFocusMode) => {
+    setActiveClubId(null);
     setAddMode((prev) => ({ mode, nonce: prev.nonce + 1 }));
-    if (viewFromHash() !== 'add') window.location.hash = '/add';
+    setHashIfDifferent('/add');
     setView('add');
     if (mode !== 'csv') window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -650,46 +1090,72 @@ export const App: React.FC = () => {
     }
   ];
 
-  return (
-    <div className="min-h-screen bg-[#171614] text-[#f4f1ea]">
-      {/* Mobile Sticky Header (below 768px) */}
-      <header className="md:hidden sticky top-0 z-40 flex items-center justify-between px-4 py-3 bg-[#171614]/90 backdrop-blur-md border-b border-[#f4f1ea]/10">
-        <div className="flex items-center gap-2 font-semibold text-[15px] tracking-[-0.025em]">
-          <span className="w-5 h-5 rounded-[4px] bg-[#f4f1ea] text-[#12110f] grid place-items-center">
-            <BookOpen size={12} weight="bold" />
-          </span>
-          folio
-        </div>
+  const clubNavItems: Array<{
+    id: ClubTab;
+    label: string;
+    icon: React.ReactNode;
+    badge?: number;
+  }> = [
+    { id: 'club', label: 'Club', icon: <House size={16} /> },
+    {
+      id: 'chat',
+      label: 'Chat',
+      icon: <ChatCircleText size={16} />,
+      badge: activeClub?.unread_count || undefined
+    },
+    { id: 'polls', label: 'Polls', icon: <ListChecks size={16} /> },
+    { id: 'shelf', label: 'Shelf', icon: <Books size={16} /> }
+  ];
 
-        <div className="flex items-center gap-2">
-          {offline && (
-            <span className="font-mono-editorial text-[10px] uppercase tracking-[0.08em] text-[#8f887d] whitespace-nowrap">
-              {offlineLabel}
-            </span>
-          )}
-          <button
-            type="button"
-            onClick={toggleSound}
-            aria-pressed={soundOn}
-            aria-label={soundOn ? 'Mute bookshop sounds' : 'Unmute bookshop sounds'}
-            title={soundOn ? 'Sound on' : 'Sound muted'}
-            className="w-8 h-8 grid place-items-center rounded-md bg-transparent border-0 text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer"
-          >
-            {soundOn ? <SpeakerHigh size={15} /> : <SpeakerSlash size={15} />}
-          </button>
-        </div>
+  return (
+    <div className={`${isLibraryCanvas ? 'h-dvh flex flex-col overflow-hidden' : 'min-h-dvh'} bg-[#171614] text-[#f4f1ea]`}>
+      {/* Mobile Sticky Header (below 768px): clean SpaceSwitcher + offline pill only when offline */}
+      <header
+        className={`md:hidden ${isLibraryCanvas ? 'shrink-0' : 'sticky top-0'} z-40 flex items-center justify-between gap-2 pt-[calc(0.5rem+env(safe-area-inset-top,0px))] pb-2 pl-[max(1rem,env(safe-area-inset-left,0px))] pr-[max(1rem,env(safe-area-inset-right,0px))] bg-[#171614]/90 backdrop-blur-md border-b border-[#f4f1ea]/10`}
+      >
+        <SpaceSwitcher
+          activeClubId={activeClubId}
+          clubs={clubs}
+          bookCount={books.length}
+          onSelectPersonal={goPersonal}
+          onOpenLedger={() => goToView('ledger')}
+          isLedgerActive={!activeClubId && view === 'ledger'}
+          onSelectClub={(id) => openClub(id, 'club')}
+          onCreateClub={requestCreateClub}
+          onJoinClub={() => requestJoinClub()}
+          compact
+        />
+
+        {offline && (
+          <span className="font-mono-editorial text-[10px] uppercase tracking-[0.08em] text-[#8f887d] px-2.5 py-1 rounded-full bg-[#f4f1ea]/[0.05] border border-[#f4f1ea]/10 whitespace-nowrap shrink-0">
+            {offlineLabel}
+          </span>
+        )}
       </header>
 
-      <div className="grid grid-cols-1 md:grid-cols-[204px_minmax(0,1fr)] min-h-screen">
+      <div
+        className={
+          isLibraryCanvas
+            ? 'flex-1 min-h-0 flex flex-col md:grid md:grid-cols-[204px_minmax(0,1fr)]'
+            : 'grid grid-cols-1 md:grid-cols-[204px_minmax(0,1fr)] min-h-dvh'
+        }
+      >
         {/* Tablet / Desktop Quiet Left Rail */}
         <aside className="hidden md:flex flex-col justify-between bg-[#12110f] border-r border-[#f4f1ea]/10 px-3.5 pt-5 pb-4 sticky top-0 self-start h-dvh overflow-y-auto">
           <div>
-            <div className="flex items-center justify-between px-2 pb-5">
-              <div className="flex items-center gap-2 font-semibold text-[15px] tracking-[-0.025em]">
-                <span className="w-5 h-5 rounded-[4px] bg-[#f4f1ea] text-[#12110f] grid place-items-center">
-                  <BookOpen size={12} weight="bold" />
-                </span>
-                folio
+            <div className="flex items-center justify-between gap-1.5 px-1 pb-5">
+              <div className="min-w-0 flex-1">
+                <SpaceSwitcher
+                  activeClubId={activeClubId}
+                  clubs={clubs}
+                  bookCount={books.length}
+                  onSelectPersonal={goPersonal}
+                  onOpenLedger={() => goToView('ledger')}
+                  isLedgerActive={!activeClubId && view === 'ledger'}
+                  onSelectClub={(id) => openClub(id, 'club')}
+                  onCreateClub={requestCreateClub}
+                  onJoinClub={() => requestJoinClub()}
+                />
               </div>
               <button
                 type="button"
@@ -697,7 +1163,7 @@ export const App: React.FC = () => {
                 aria-pressed={soundOn}
                 aria-label={soundOn ? 'Mute bookshop sounds' : 'Unmute bookshop sounds'}
                 title={soundOn ? 'Bookshop sounds on' : 'Bookshop sounds muted'}
-                className={`w-7 h-7 grid place-items-center rounded-md bg-transparent hover:bg-[#1e1d1b] border-0 cursor-pointer transition-colors ${
+                className={`touch-target-sq w-7 h-7 shrink-0 grid place-items-center rounded-md bg-transparent hover:bg-[#1e1d1b] border-0 cursor-pointer transition-colors ${
                   soundOn ? 'text-[#8f887d] hover:text-[#f4f1ea]' : 'text-[#6f6a62] hover:text-[#c9c4ba]'
                 }`}
               >
@@ -705,117 +1171,164 @@ export const App: React.FC = () => {
               </button>
             </div>
 
-            <nav aria-label="Primary navigation" className="flex flex-col gap-0.5">
-              {navItems.map((item) => {
-                const active = view === item.id || (view === 'tbr' && item.id === 'dig');
-                return (
+            {activeClubId ? (
+              <>
+                <div className="font-mono-editorial text-[10px] tracking-[0.12em] text-[#6f6a62] uppercase px-2.5 pb-1.5">
+                  Book Club
+                </div>
+                <nav aria-label="Book club navigation" className="flex flex-col gap-0.5">
+                  {clubNavItems.map((item) => {
+                    const active = clubTab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => openClub(activeClubId, item.id)}
+                        aria-current={active ? 'page' : undefined}
+                        className={`touch-target flex items-center gap-2.5 px-2.5 py-2 rounded-[7px] text-[13px] border-0 cursor-pointer text-left transition-colors ${
+                          active
+                            ? 'bg-[#1e1d1b] text-[#f4f1ea] font-medium'
+                            : 'bg-transparent text-[#8f887d] hover:text-[#f4f1ea] hover:bg-[#f4f1ea]/[0.04]'
+                        }`}
+                      >
+                        <span className={active ? 'text-[#e2729b]' : 'opacity-75'}>{item.icon}</span>
+                        <span>{item.label}</span>
+                        {item.badge !== undefined && (
+                          <span className="ml-auto font-mono-editorial text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-[#e2729b]/20 text-[#e2729b]">
+                            {item.badge > 99 ? '99+' : item.badge}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </nav>
+
+                <div className="h-px bg-[#f4f1ea]/10 my-4 mx-1.5" />
+
+                <button
+                  type="button"
+                  onClick={goPersonal}
+                  className="touch-target w-full flex items-center gap-2 px-2.5 py-2 rounded-[7px] bg-transparent hover:bg-[#1e1d1b] border-0 text-[12px] text-[#8f887d] hover:text-[#f4f1ea] cursor-pointer text-left transition-colors"
+                >
+                  <ArrowLeft size={13} className="shrink-0" />
+                  <span className="truncate">Back to my folio</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <nav aria-label="Primary navigation" className="flex flex-col gap-0.5">
+                  {navItems.map((item) => {
+                    const active = view === item.id || (view === 'tbr' && item.id === 'dig');
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => goToView(item.id)}
+                        aria-current={active ? 'page' : undefined}
+                        className={`touch-target flex items-center gap-2.5 px-2.5 py-2 rounded-[7px] text-[13px] border-0 cursor-pointer text-left transition-colors ${
+                          active
+                            ? 'bg-[#1e1d1b] text-[#f4f1ea] font-medium'
+                            : 'bg-transparent text-[#8f887d] hover:text-[#f4f1ea] hover:bg-[#f4f1ea]/[0.04]'
+                        }`}
+                      >
+                        <span className={active ? 'text-[#e2729b]' : 'opacity-75'}>{item.icon}</span>
+                        <span>{item.label}</span>
+                        {item.badge !== undefined && (
+                          <span className="ml-auto font-mono-editorial text-[11px] text-[#6f6a62]">
+                            {item.badge}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </nav>
+
+                <div className="h-px bg-[#f4f1ea]/10 my-4 mx-1.5" />
+                <div className="font-mono-editorial text-[10.5px] tracking-[0.12em] text-[#6f6a62] uppercase px-2.5 pb-1.5">
+                  Home Shelves
+                </div>
+
+                <div className="flex flex-col gap-0.5">
                   <button
-                    key={item.id}
                     type="button"
-                    onClick={() => goToView(item.id)}
-                    aria-current={active ? 'page' : undefined}
-                    className={`flex items-center gap-2.5 px-2.5 py-2 rounded-[7px] text-[13px] border-0 cursor-pointer text-left transition-colors ${
-                      active
-                        ? 'bg-[#1e1d1b] text-[#f4f1ea] font-medium'
-                        : 'bg-transparent text-[#8f887d] hover:text-[#f4f1ea] hover:bg-[#f4f1ea]/[0.04]'
+                    onClick={() => {
+                      setSelectedShelfId('all');
+                      goToView('library');
+                    }}
+                    className={`touch-target flex items-center justify-between px-2.5 py-1.5 rounded-md text-[12px] border-0 cursor-pointer transition-colors ${
+                      view === 'library' && selectedShelfId === 'all'
+                        ? 'bg-[#1e1d1b] text-[#f4f1ea]'
+                        : 'bg-transparent text-[#c9c4ba] hover:bg-[#1e1d1b]'
                     }`}
                   >
-                    <span className={active ? 'text-[#e2729b]' : 'opacity-75'}>{item.icon}</span>
-                    <span>{item.label}</span>
-                    {item.badge !== undefined && (
-                      <span className="ml-auto font-mono-editorial text-[11px] text-[#6f6a62]">
-                        {item.badge}
-                      </span>
-                    )}
+                    <span className="inline-flex items-center gap-2 truncate">
+                      <span className="w-1.5 h-1.5 rounded-full bg-[#8f887d]" />
+                      All books
+                    </span>
+                    <span className="font-mono-editorial text-[11px] text-[#6f6a62]">{books.length}</span>
                   </button>
-                );
-              })}
-            </nav>
 
-            <div className="h-px bg-[#f4f1ea]/10 my-4 mx-1.5" />
-            <div className="font-mono-editorial text-[10.5px] tracking-[0.12em] text-[#6f6a62] uppercase px-2.5 pb-1.5">
-              Home Shelves
-            </div>
+                  {shelves.map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedShelfId(s.id);
+                        goToView('library');
+                      }}
+                      className={`touch-target flex items-center justify-between px-2.5 py-1.5 rounded-md text-[12px] border-0 cursor-pointer transition-colors ${
+                        view === 'library' && selectedShelfId === s.id
+                          ? 'bg-[#1e1d1b] text-[#f4f1ea]'
+                          : 'bg-transparent text-[#c9c4ba] hover:bg-[#1e1d1b]'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-2 truncate">
+                        <span className="w-1.5 h-1.5 rounded-full" style={{ background: s.color }} />
+                        <span className="truncate">{s.name}</span>
+                      </span>
+                      <span className="font-mono-editorial text-[11px] text-[#6f6a62]">
+                        {books.filter((b) => b.shelf_id === s.id).length}
+                      </span>
+                    </button>
+                  ))}
 
-            <div className="flex flex-col gap-0.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedShelfId('all');
-                  goToView('library');
-                }}
-                className={`flex items-center justify-between px-2.5 py-1.5 rounded-md text-[12px] border-0 cursor-pointer transition-colors ${
-                  view === 'library' && selectedShelfId === 'all'
-                    ? 'bg-[#1e1d1b] text-[#f4f1ea]'
-                    : 'bg-transparent text-[#c9c4ba] hover:bg-[#1e1d1b]'
-                }`}
-              >
-                <span className="inline-flex items-center gap-2 truncate">
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#8f887d]" />
-                  All books
-                </span>
-                <span className="font-mono-editorial text-[11px] text-[#6f6a62]">{books.length}</span>
-              </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedShelfId('kindle');
+                      goToView('library');
+                    }}
+                    className={`touch-target flex items-center justify-between px-2.5 py-1.5 rounded-md text-[12px] border-0 cursor-pointer transition-colors ${
+                      view === 'library' && selectedShelfId === 'kindle'
+                        ? 'bg-[#1e1d1b] text-[#f4f1ea]'
+                        : 'bg-transparent text-[#c9c4ba] hover:bg-[#1e1d1b]'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <span className="w-1.5 h-1.5 rounded-full bg-[#86efac]" />
+                      On Kindle
+                    </span>
+                    <span className="font-mono-editorial text-[11px] text-[#6f6a62]">
+                      {books.filter(isOnKindle).length}
+                    </span>
+                  </button>
 
-              {shelves.map((s) => (
-                <button
-                  key={s.id}
-                  type="button"
-                  onClick={() => {
-                    setSelectedShelfId(s.id);
-                    goToView('library');
-                  }}
-                  className={`flex items-center justify-between px-2.5 py-1.5 rounded-md text-[12px] border-0 cursor-pointer transition-colors ${
-                    view === 'library' && selectedShelfId === s.id
-                      ? 'bg-[#1e1d1b] text-[#f4f1ea]'
-                      : 'bg-transparent text-[#c9c4ba] hover:bg-[#1e1d1b]'
-                  }`}
-                >
-                  <span className="inline-flex items-center gap-2 truncate">
-                    <span className="w-1.5 h-1.5 rounded-full" style={{ background: s.color }} />
-                    <span className="truncate">{s.name}</span>
-                  </span>
-                  <span className="font-mono-editorial text-[11px] text-[#6f6a62]">
-                    {books.filter((b) => b.shelf_id === s.id).length}
-                  </span>
-                </button>
-              ))}
-
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedShelfId('kindle');
-                  goToView('library');
-                }}
-                className={`flex items-center justify-between px-2.5 py-1.5 rounded-md text-[12px] border-0 cursor-pointer transition-colors ${
-                  view === 'library' && selectedShelfId === 'kindle'
-                    ? 'bg-[#1e1d1b] text-[#f4f1ea]'
-                    : 'bg-transparent text-[#c9c4ba] hover:bg-[#1e1d1b]'
-                }`}
-              >
-                <span className="inline-flex items-center gap-2">
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#86efac]" />
-                  On Kindle
-                </span>
-                <span className="font-mono-editorial text-[11px] text-[#6f6a62]">
-                  {books.filter(isOnKindle).length}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => goToView('tbr')}
-                className={`flex items-center justify-between px-2.5 py-1.5 rounded-md text-[12px] border-0 cursor-pointer transition-colors ${
-                  view === 'tbr' ? 'bg-[#1e1d1b] text-[#f4f1ea]' : 'bg-transparent text-[#c9c4ba] hover:bg-[#1e1d1b]'
-                }`}
-              >
-                <span className="inline-flex items-center gap-2">
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#c9c4ba]" />
-                  TBR
-                </span>
-                <span className="font-mono-editorial text-[11px] text-[#6f6a62]">{tbr.length}</span>
-              </button>
-            </div>
+                  <button
+                    type="button"
+                    onClick={() => goToView('tbr')}
+                    className={`touch-target flex items-center justify-between px-2.5 py-1.5 rounded-md text-[12px] border-0 cursor-pointer transition-colors ${
+                      view === 'tbr' ? 'bg-[#1e1d1b] text-[#f4f1ea]' : 'bg-transparent text-[#c9c4ba] hover:bg-[#1e1d1b]'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <span className="w-1.5 h-1.5 rounded-full bg-[#c9c4ba]" />
+                      TBR
+                    </span>
+                    <span className="font-mono-editorial text-[11px] text-[#6f6a62]">{tbr.length}</span>
+                  </button>
+                </div>
+              </>
+            )}
           </div>
 
           <div className="flex items-center gap-2.5 p-2.5 rounded-lg bg-[#f4f1ea]/[0.03] border border-[#f4f1ea]/10">
@@ -826,155 +1339,276 @@ export const App: React.FC = () => {
               <div className="text-[12px] font-medium truncate">Home Server</div>
               <div className="font-mono-editorial text-[10px] text-[#6f6a62] flex items-center gap-1.5">
                 <span className={`w-1.5 h-1.5 rounded-full ${offline ? 'bg-[#6f6a62]' : 'bg-[#86efac]'}`} />
-                {offline ? <span className="whitespace-nowrap tracking-[-0.02em]">{offlineLabel}</span> : `${directories.filter((d) => d.enabled).length} sources live`}
+                {offline ? (
+                  <span className="whitespace-nowrap tracking-[-0.02em]">{offlineLabel}</span>
+                ) : (
+                  `${directories.filter((d) => d.enabled).length} sources live`
+                )}
               </div>
             </div>
           </div>
         </aside>
 
-        {/* Main Content Canvas */}
-        <main className={`min-w-0 w-full max-w-[960px] mx-auto px-4 sm:px-8 pt-4 sm:pt-6 ${rows.length > 0 ? 'pb-40 md:pb-28' : 'pb-24 md:pb-12'}`}>
-          {view === 'journal' && (
-            <JournalView
+        {/* Main Content Canvas — every view owns its own flush-left .folio-page container */}
+        <main
+          className={`min-w-0 w-full ${
+            isLibraryCanvas
+              ? 'flex-1 min-h-0 md:h-dvh overflow-hidden'
+              : rows.length > 0
+                ? 'pb-[calc(8.5rem+env(safe-area-inset-bottom,0px))] md:pb-24'
+                : 'pb-[calc(6rem+env(safe-area-inset-bottom,0px))] md:pb-8'
+          }`}
+        >
+          {activeClubId ? (
+            <ClubView
+              key={activeClubId}
+              clubId={activeClubId}
+              tab={clubTab}
+              onSelectTab={(nextTab) => openClub(activeClubId, nextTab)}
+              profile={clubProfile}
+              profileLoaded={clubProfileLoaded}
+              progressSyncVersion={clubProgressSyncVersion}
               books={books}
-              activeBook={activeBook}
-              onSelectBook={(b) => setActiveBookId(b.id)}
-              onSendKindle={handleSendKindle}
-              onFindBook={handleFindBook}
-              onUpdateMarginalia={handleUpdateMarginalia}
-              onQuickUpdateBook={handleQuickUpdateBook}
-              onOpenLedger={() => goToView('ledger')}
-              onOpenAdd={() => goToView('add')}
-              jobFor={jobFor}
-              onEditBook={(b) => setEditingId(b.id)}
-              onPreviewBook={(b) => setPreviewId(b.id)}
-              sendingId={sendingId}
-            />
-          )}
-
-          {view === 'library' && (
-            <LibraryView
-              books={books}
-              shelves={shelves}
-              activeBook={activeBook}
-              selectedShelfId={selectedShelfId}
-              onSelectShelf={setSelectedShelfId}
-              onSelectBook={(b) => setActiveBookId(b.id)}
-              onOpenJournalWith={(b) => {
-                setActiveBookId(b.id);
-                goToView('journal');
-              }}
-              onSendKindle={handleSendKindle}
-              onFindBook={handleFindBook}
-              onMoveBookShelf={handleMoveBookShelf}
-              onReorderBook={handleReorderBook}
-              onPlaceBook={handlePlaceBook}
-              onDeleteBook={handleDeleteBook}
-              onEditBook={(b) => setEditingId(b.id)}
-              onQuickUpdateBook={handleQuickUpdateBook}
-              onPreviewBook={(b) => setPreviewId(b.id)}
-              jobFor={jobFor}
-              onSendMany={handleSendMany}
-              onMoveMany={handleMoveMany}
-              onRemoveMany={handleRemoveMany}
-              onCreateShelf={handleCreateShelf}
-              onDeleteShelf={handleDeleteShelf}
-              onOpenDig={() => goToView('dig')}
-              onOpenAddUpload={() => openAddMode('upload')}
-              onOpenAddCsv={() => openAddMode('csv')}
-              sendingId={sendingId}
-            />
-          )}
-
-          {view === 'ledger' && (
-            <LedgerView
-              books={books}
-              onOpenBook={(b) => {
-                setActiveBookId(b.id);
-                goToView('journal');
-              }}
+              onOpenProfileModal={() => setClubModal({ kind: 'profile' })}
+              onOpenReader={(b) => setPreviewId(b.id)}
+              onShelvePick={handleShelveClubPick}
+              onClubUpdated={upsertClubSummary}
+              onClubLeftOrDeleted={handleClubLeftOrDeleted}
               onNotify={notify}
-            />
-          )}
-
-          {view === 'dig' && (
-            <DigView
-              // Looking for another title starts over, also from inside this view.
-              key={digQuery}
-              initialQuery={digQuery}
-              onSearched={(q) => {
-                lastSearch.current = q;
+              onRefreshClubs={async () => {
+                await refreshClubs();
               }}
-              onOpenTab={openDigTab}
-              desk={desk}
-              directories={directories}
-              onOpenDirectories={() => goToView('directories')}
-              onOpenScanner={() => setAddOpen(true)}
             />
-          )}
+          ) : (
+            <>
+              {view === 'journal' && (
+                <JournalView
+                  books={books}
+                  activeBook={activeBook}
+                  onSelectBook={(b) => setActiveBookId(b.id)}
+                  onSendKindle={handleSendKindle}
+                  onFindBook={handleFindBook}
+                  onUpdateMarginalia={handleUpdateMarginalia}
+                  onQuickUpdateBook={handleQuickUpdateBook}
+                  onOpenLedger={() => goToView('ledger')}
+                  onOpenAdd={() => goToView('add')}
+                  jobFor={jobFor}
+                  onEditBook={(b) => setEditingId(b.id)}
+                  onPreviewBook={(b) => setPreviewId(b.id)}
+                  sendingId={activeSendingId}
+                  sendingIds={sendingIds}
+                  kindleConfigured={kindleConfigured}
+                  canShareToClub={clubs.length > 0}
+                  onShareMarginaliaToClub={(payload) => setShareToClubPayload(payload)}
+                />
+              )}
 
-          {view === 'tbr' && (
-            <TbrView
-              desk={desk}
-              onOpenTab={openDigTab}
-              onFind={(item) => goToView('dig', item.title)}
-              onRemove={(item) => handleToggleTbr(item, item)}
-            />
-          )}
+              {view === 'library' && (
+                <Suspense fallback={<p className="p-8">Opening library…</p>}>
+                  <LibraryCreator
+                    onUpdateMarginalia={handleUpdateMarginalia}
+                    kindleConfigured={kindleConfigured}
+                    onAdded={added => commitBooks(prev => [...prev, ...added.filter(b => !prev.some(t => t.id === b.id))])}
+                    books={books}
+                    shelves={shelves}
+                    activeBook={nowReadingBook}
+                    selectedShelfId={selectedShelfId}
+                    onSelectShelf={setSelectedShelfId}
+                    onSelectBook={(b) => setActiveBookId(b.id)}
+                    onOpenJournalWith={(b) => {
+                      setActiveBookId(b.id);
+                      goToView('journal');
+                    }}
+                    onSendKindle={handleSendKindle}
+                    onFindBook={handleFindBook}
+                    onMoveBookShelf={handleMoveBookShelf}
+                    onReorderBook={handleReorderBook}
+                    onPlaceBook={handlePlaceBook}
+                    onDeleteBook={handleDeleteBook}
+                    onEditBook={(b) => setEditingId(b.id)}
+                    onQuickUpdateBook={handleQuickUpdateBook}
+                    onPreviewBook={(b) => setPreviewId(b.id)}
+                    jobFor={jobFor}
+                    onSendMany={handleSendMany}
+                    onMoveMany={handleMoveMany}
+                    onRemoveMany={handleRemoveMany}
+                    onCreateShelf={handleCreateShelf}
+                    onImported={(shelf, added) => {
+                      setShelves(prev => prev.some(s => s.id === shelf.id) ? prev : [...prev, shelf]);
+                      commitBooks(prev => {
+                        const ids = new Set(prev.map(b => b.id));
+                        return [...prev, ...added.filter(b => !ids.has(b.id))];
+                      });
+                      setSelectedShelfId(shelf.id);
+                    }}
+                    onDeleteShelf={handleDeleteShelf}
+                    onOpenDig={() => goToView('dig')}
+                    onOpenAddUpload={() => openAddMode('upload')}
+                    onOpenAddCsv={() => openAddMode('csv')}
+                    onOpenDirectories={() => goToView('directories')}
+                    sendingId={activeSendingId}
+                    sendingIds={sendingIds}
+                  />
+                </Suspense>
+              )}
 
-          {view === 'add' && (
-            <AddView
-              key={addMode.nonce}
-              books={books}
-              shelves={shelves}
-              initialMode={addMode.mode}
-              onCreated={handleCreated}
-              onImported={refreshAll}
-              onEditBook={(b) => setEditingId(b.id)}
-              onNotify={notify}
-            />
-          )}
+              {view === 'ledger' && (
+                <LedgerView
+                  books={books}
+                  onOpenBook={(b) => {
+                    setActiveBookId(b.id);
+                    goToView('journal');
+                  }}
+                  onQuickUpdateBook={handleQuickUpdateBook}
+                  onReturnBook={(b) => handleQuickUpdateBook(b, { lent_to: '', lent_at: '' })}
+                  onNotify={notify}
+                />
+              )}
 
-          {view === 'directories' && (
-            <DirectoriesView
-              directories={directories}
-              settings={settings}
-              onRefreshDirectories={async () => setDirectories(await api.getDirectories())}
-              onSaveSettings={async (patch) => setSettings(await api.saveSettings(patch))}
-              onNotify={notify}
-            />
+              {view === 'dig' && (
+                <DigView
+                  // Looking for another title starts over, also from inside this view.
+                  key={digQuery}
+                  initialQuery={digQuery}
+                  onSearched={(q) => {
+                    lastSearch.current = q;
+                  }}
+                  onOpenTab={openDigTab}
+                  desk={desk}
+                  directories={directories}
+                  onOpenDirectories={() => goToView('directories')}
+                  onOpenScanner={() => setAddOpen(true)}
+                  clubs={clubs}
+                  onNominatedToClub={(clubName, bookTitle) => {
+                    notify(`Nominated “${bookTitle}” in ${clubName}`);
+                    refreshClubs();
+                  }}
+                />
+              )}
+
+              {view === 'tbr' && (
+                <TbrView
+                  desk={desk}
+                  onOpenTab={openDigTab}
+                  onFind={(item) => goToView('dig', item.title)}
+                  onRemove={(item) => handleToggleTbr(item, item)}
+                  directories={directories}
+                  onOpenDirectories={() => goToView('directories')}
+                />
+              )}
+
+              {view === 'add' && (
+                <AddView
+                  key={addMode.nonce}
+                  books={books}
+                  shelves={shelves}
+                  initialMode={addMode.mode}
+                  onCreated={handleCreated}
+                  onImported={refreshAll}
+                  onEditBook={(b) => setEditingId(b.id)}
+                  onNotify={notify}
+                />
+              )}
+
+              {view === 'directories' && (
+                <DirectoriesView
+                  directories={directories}
+                  settings={settings}
+                  health={health}
+                  onRefreshDirectories={async () => setDirectories(await api.getDirectories())}
+                  onSaveSettings={async (patch) => {
+                    const saved = await api.saveSettings(patch);
+                    setSettings(saved);
+                    api.getHealth().then(setHealth, () => {});
+                  }}
+                  onNotify={notify}
+                  clubProfile={clubProfile}
+                  clubAuthConfig={clubAuthConfig}
+                  clubs={clubs}
+                  onClubProfileUpdated={(profile) => {
+                    setClubProfile(profile);
+                    refreshClubs();
+                  }}
+                  onOpenClub={(clubId) => openClub(clubId, 'club')}
+                />
+              )}
+            </>
           )}
         </main>
       </div>
 
-      {/* Mobile Fixed Bottom Navigation (below 768px) */}
-      <nav
-        aria-label="Primary navigation"
-        className="md:hidden fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 bg-[#12110f]/95 backdrop-blur-md border-t border-[#f4f1ea]/10 pt-2 pb-[calc(10px+env(safe-area-inset-bottom,0px))] px-1"
-      >
-        {navItems
-          .filter((item) => !item.desktopOnly)
-          .map((item) => {
-            const active =
-              view === item.id ||
-              (view === 'tbr' && item.id === 'dig') ||
-              (view === 'ledger' && item.id === 'journal');
+      {/* Desktop Top-Right Floating Now Reading Pill */}
+      <NowReadingPill
+        book={nowReadingBook}
+        hidden={Boolean(previewBook)}
+        onRead={(b) => setPreviewId(b.id)}
+        onFind={handleFindBook}
+        onEdit={(b) => setEditingId(b.id)}
+        onQuickUpdate={handleQuickUpdateBook}
+        onSaveMarginalia={handleUpdateMarginalia}
+      />
+
+      {/* Mobile Bottom Navigation (below 768px): flex bottom bar in Library canvas mode, fixed on scrolling routes */}
+      {activeClubId ? (
+        <nav
+          aria-label="Book club navigation"
+          className="md:hidden fixed inset-x-0 bottom-0 z-40 grid grid-cols-4 bg-[#12110f]/95 backdrop-blur-md border-t border-[#f4f1ea]/10 pt-1 pb-[calc(6px+env(safe-area-inset-bottom,0px))] pl-[max(0.25rem,env(safe-area-inset-left,0px))] pr-[max(0.25rem,env(safe-area-inset-right,0px))]"
+        >
+          {clubNavItems.map((item) => {
+            const active = clubTab === item.id;
             return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => goToView(item.id)}
-              aria-current={active ? 'page' : undefined}
-              className={`bg-transparent border-0 flex flex-col items-center gap-1 font-mono-editorial text-[10px] tracking-[0.03em] cursor-pointer ${
-                active ? 'text-[#f4f1ea]' : 'text-[#6f6a62]'
-              }`}
-            >
-              <span className={active ? 'text-[#e2729b]' : ''}>{item.icon}</span>
-              <span>{item.mobileLabel}</span>
-            </button>
-          );
-        })}
-      </nav>
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => openClub(activeClubId, item.id)}
+                aria-current={active ? 'page' : undefined}
+                className={`relative min-h-11 min-w-11 py-1 bg-transparent border-0 flex flex-col items-center justify-center gap-1 font-mono-editorial text-[10px] tracking-[0.03em] cursor-pointer ${
+                  active ? 'text-[#f4f1ea]' : 'text-[#6f6a62]'
+                }`}
+              >
+                <span className={`relative ${active ? 'text-[#e2729b]' : ''}`}>
+                  {item.icon}
+                  {item.badge !== undefined && (
+                    <span
+                      className="absolute -top-0.5 -right-1.5 w-2 h-2 rounded-full bg-[#e2729b]"
+                      aria-hidden="true"
+                    />
+                  )}
+                </span>
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      ) : (
+        <nav
+          aria-label="Primary navigation"
+          className={`md:hidden ${isLibraryCanvas ? 'shrink-0 relative' : 'fixed inset-x-0 bottom-0'} z-40 grid grid-cols-5 bg-[#12110f]/95 backdrop-blur-md border-t border-[#f4f1ea]/10 pt-1 pb-[calc(6px+env(safe-area-inset-bottom,0px))] pl-[max(0.25rem,env(safe-area-inset-left,0px))] pr-[max(0.25rem,env(safe-area-inset-right,0px))]`}
+        >
+          {navItems
+            .filter((item) => !item.desktopOnly)
+            .map((item) => {
+              const active =
+                view === item.id ||
+                (view === 'tbr' && item.id === 'dig') ||
+                (view === 'ledger' && item.id === 'journal');
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => goToView(item.id)}
+                  aria-current={active ? 'page' : undefined}
+                  className={`min-h-11 min-w-11 py-1 bg-transparent border-0 flex flex-col items-center justify-center gap-1 font-mono-editorial text-[10px] tracking-[0.03em] cursor-pointer ${
+                    active ? 'text-[#f4f1ea]' : 'text-[#6f6a62]'
+                  }`}
+                >
+                  <span className={active ? 'text-[#e2729b]' : ''}>{item.icon}</span>
+                  <span>{item.mobileLabel}</span>
+                </button>
+              );
+            })}
+        </nav>
+      )}
 
       {/* The add form over Dig */}
       <AddBookModal
@@ -1009,14 +1643,90 @@ export const App: React.FC = () => {
           onNotify={notify}
         />
       )}
-      {previewBook && <ReaderSheet key={previewBook.id} book={previewBook} onClose={closePreview} />}
+      {previewBook && (
+        <ReaderSheet
+          key={previewBook.id}
+          book={previewBook}
+          onClose={closePreview}
+          suspended={Boolean(shareToClubPayload && clubs.length > 0)}
+          canShareToClub={clubs.length > 0}
+          onShareToClub={(payload) => setShareToClubPayload(payload)}
+          onProgressChange={handleReaderProgressChange}
+        />
+      )}
 
-      {/* Quiet Editorial Toast. It never takes a tap: buttons underneath it stay usable. The bottom of the page belongs to the receipt and the selection bar. */}
+      {/* Book Club Modals */}
+      {shareToClubPayload && clubs.length > 0 && (
+        <ShareToClubModal
+          clubs={clubs}
+          defaultClubId={activeClubId}
+          initialQuote={shareToClubPayload.quote}
+          initialChapter={shareToClubPayload.chapter}
+          bookTitle={shareToClubPayload.bookTitle}
+          onShared={(clubName) => {
+            setShareToClubPayload(null);
+            notify(`Shared to ${clubName}`);
+            refreshClubs();
+          }}
+          onClose={() => setShareToClubPayload(null)}
+        />
+      )}
+
+      {clubModal?.kind === 'profile' && (
+        <ClubProfileModal
+          initialProfile={clubProfile}
+          authConfig={clubAuthConfig}
+          onSaved={(profile) => {
+            setClubProfile(profile);
+            clubProfileLoadedRef.current = true;
+            setClubProfileLoaded(true);
+            const next = clubModal.afterSave;
+            if (next?.type === 'create') {
+              setClubModal({ kind: 'create' });
+            } else if (next?.type === 'join') {
+              setClubModal({ kind: 'join', initialCode: next.code || '' });
+            } else {
+              setClubModal(null);
+              notify('Saved reader profile');
+            }
+            refreshClubs();
+          }}
+          onClose={closeClubModal}
+        />
+      )}
+
+      {clubModal?.kind === 'create' && (
+        <CreateClubModal
+          books={books}
+          onCreated={(detail) => {
+            upsertClubSummary(detail.club);
+            setClubModal(null);
+            openClub(detail.club.id, 'club');
+            notify(`Created “${detail.club.name}”`);
+          }}
+          onClose={closeClubModal}
+        />
+      )}
+
+      {clubModal?.kind === 'join' && (
+        <JoinClubModal
+          initialCode={clubModal.initialCode}
+          onJoined={(detail) => {
+            upsertClubSummary(detail.club);
+            setClubModal(null);
+            openClub(detail.club.id, 'club');
+            notify(`Joined “${detail.club.name}”`);
+          }}
+          onClose={closeClubModal}
+        />
+      )}
+
+      {/* Quiet Editorial Toast — clears mobile nav, top-right NowReadingPill, BatchBar & LibrarySlip */}
       {toast && (
         <div
           role="status"
           aria-live="polite"
-          className="pointer-events-none fixed top-[calc(60px+env(safe-area-inset-top,0px))] md:top-5 inset-x-4 mx-auto w-fit z-[70] max-w-[360px] bg-[#f3efe8] text-[#171614] px-3.5 py-2.5 rounded-lg shadow-2xl font-mono-editorial text-[11px] border border-[#171614]/15"
+          className="folio-toast pointer-events-none bg-[#f3efe8] text-[#171614] px-3.5 py-2.5 rounded-lg shadow-2xl font-mono-editorial text-[11px] border border-[#171614]/15"
         >
           {toast}
         </div>

@@ -26,6 +26,7 @@ COPY package*.json ./
 RUN npm ci --omit=dev
 COPY --from=builder /app/dist ./dist
 COPY server ./server
+COPY src/lib/roomValidator.mjs ./src/lib/
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh && mkdir -p /data /watch /cwa-ingest
 EXPOSE 3000

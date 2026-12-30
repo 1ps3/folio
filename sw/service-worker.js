@@ -23,8 +23,8 @@ const AUTH_META_CACHE = 'folio-auth';
 const AUTH_START_KEY = '/__folio-auth-start';
 const CURRENT_CACHES = [SHELL_CACHE, ASSET_CACHE, COVER_CACHE, LIBRARY_CACHE, AUTH_META_CACHE];
 
-// The only API answers that are ever kept. Settings and directories hold
-// addresses and user names, so they are not on this list.
+// The only API answers that are ever kept. Settings, directories, and Book Clubs
+// (/api/clubs/*) hold live/personal data and are never cached or served from cache.
 const LIBRARY_PATHS = ['/api/books', '/api/shelves'];
 
 const MAX_COVERS = 300;
@@ -222,6 +222,9 @@ function isObservedApi(request, url) {
   if (request.keepalive) return false;
   const p = url.pathname;
   if (!p.startsWith('/api/') || p === '/api/health' || p === '/api/search/cover') return false;
+  // Never intercept or buffer Book Club Server-Sent Events streams.
+  if (/^\/api\/clubs\/[^/]+\/events$/.test(p)) return false;
+  if ((request.headers.get('accept') || '').toLowerCase().includes('text/event-stream')) return false;
   if (/^\/api\/books\/(?:upload|import-csv|[^/]+\/(?:file|cover|download))$/.test(p)) return false;
   return (
     request.method === 'GET' ||

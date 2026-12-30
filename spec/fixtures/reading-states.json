@@ -1,0 +1,13 @@
+{
+  "scenarios": [
+    { "id": "reading.unavailable.inProgress", "readable": false, "reading_status": "reading", "reading_progress": 82, "expected": "find" },
+    { "id": "reading.unavailable.notStarted", "readable": false, "reading_status": "unread", "reading_progress": 0, "expected": "find" },
+    { "id": "reading.unavailable.finished", "readable": false, "reading_status": "finished", "reading_progress": 100, "expected": "find" },
+    { "id": "reading.readable.inProgress", "readable": true, "reading_status": "reading", "reading_progress": 82, "expected": "continue" },
+    { "id": "reading.readable.notStarted", "readable": true, "reading_status": "unread", "reading_progress": 0, "expected": "read" },
+    { "id": "reading.readable.zeroProgress", "readable": true, "reading_status": "reading", "reading_progress": 0, "expected": "read" },
+    { "id": "reading.readable.savedPosition", "readable": true, "reading_status": "unread", "reading_progress": 12, "expected": "continue" },
+    { "id": "reading.finished", "readable": true, "reading_status": "finished", "reading_progress": 100, "expected": "read" },
+    { "id": "reading.finished.early", "readable": true, "reading_status": "finished", "reading_progress": 64, "expected": "read" }
+  ]
+}

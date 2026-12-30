@@ -1,3 +1,4 @@
+import { roomRoutes } from './room.mjs';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -55,7 +56,7 @@ import { registerClubRoutes } from './clubs.mjs';
 import { readEpubChapter, readEpubInfo } from './epub.mjs';
 import { UserError, errorMessage } from './errors.mjs';
 import { extractDigScope, scoreSearchResult, suggestDigCorrection } from './fuzzy.mjs';
-import { deliverBookToKindle, safeFileBase, sendKindleTest } from './kindle.mjs';
+import { deliverBookToKindle, isKindleConfigured, safeFileBase, sendKindleTest } from './kindle.mjs';
 import { classifyAddress } from './net.mjs';
 import {
   DEFAULT_COVER,
@@ -298,6 +299,8 @@ export async function buildApp(options = {}) {
   // A JSON content type on a request that has no body (older builds of the
   // front end sent that on every DELETE) is a request without a body, not an error.
   app.addHook('onRequest', async (req) => {
+    // A room replacement always expects JSON, even on a lengthless stream.
+    if (req.method === 'PUT' && req.routeOptions.url === '/api/room') return;
     if (!String(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) return;
     const length = req.headers['content-length'];
     if (req.headers['transfer-encoding'] === undefined && (length === undefined || length === '0')) {
@@ -424,14 +427,15 @@ export async function buildApp(options = {}) {
       authProviders,
       books: db.prepare('SELECT COUNT(*) as c FROM books').get().c,
       activeDirectories: db.prepare('SELECT COUNT(*) as c FROM directories WHERE enabled = 1').get().c,
-      smtpConfigured: Boolean(settings.smtpHost && settings.kindleEmail)
+      smtpConfigured: Boolean(settings.smtpHost && settings.kindleEmail),
+      kindleConfigured: isKindleConfigured(settings)
     };
   });
 
   if (mode === 'clubs') {
     await registerFrontEndStatic();
-    resolvedClubsAuth.registerClubAuthRoutes(app);
-    registerClubRoutes(app, resolvedClubsAuth, { allowedOrigins, trustProxy: Boolean(trustProxy) });
+    resolvedClubsAuth.registerClubAuthRoutes(app, { includeProfileRoutes: false });
+    registerClubRoutes(app, resolvedClubsAuth, { allowedOrigins, trustProxy, mode });
     app.setNotFoundHandler(notFoundHandler);
     return app;
   }
@@ -467,12 +471,14 @@ export async function buildApp(options = {}) {
 
   // ── Book Clubs Hub ──
   if (clubsEnabled && resolvedClubsAuth) {
-    resolvedClubsAuth.registerClubAuthRoutes(app);
-    registerClubRoutes(app, resolvedClubsAuth, { allowedOrigins, trustProxy: Boolean(trustProxy) });
+    resolvedClubsAuth.registerClubAuthRoutes(app, { includeProfileRoutes: false });
+    registerClubRoutes(app, resolvedClubsAuth, { allowedOrigins, trustProxy, mode });
   }
 
   // ── OPDS 1.2 Catalog Server ──
   registerOpdsRoutes(app);
+
+  await app.register(roomRoutes);
 
   // ── Shelves ──
   app.get('/api/shelves', async () => {
@@ -542,7 +548,9 @@ export async function buildApp(options = {}) {
     const cover = coverReference(b.cover_url);
 
     const id = newId('bk');
-    const localCover = cover ? await cacheCover(cover, id) : '';
+    // A portable shelf must never inherit access to configured private catalog hosts.
+    const coverPolicy = b.shelf_import === true ? { allowPrivateHost: () => false, maxRedirects: 0 } : {};
+    const localCover = cover ? await cacheCover(cover, id, coverPolicy) : '';
     try {
       if (shelfId !== undefined) existingShelf(shelfId);
       insertBook({
@@ -1105,8 +1113,9 @@ export async function buildApp(options = {}) {
     const body = bodyOf(req);
     const patch = {};
 
+    // Internal keys (prefixed with `_` or `internal.`) are never writable via /api/settings.
     for (const key of SETTING_KEYS) {
-      if (!(key in body)) continue;
+      if (key.startsWith('_') || !(key in body)) continue;
       const value = body[key];
       if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') {
         throw new UserError(`${key} must be text.`, 400);

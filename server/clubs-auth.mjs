@@ -95,6 +95,14 @@ function readCookie(header, name) {
   return '';
 }
 
+function hasCookieName(header, name) {
+  for (const part of String(header || '').split(';')) {
+    const eq = part.indexOf('=');
+    if (eq > 0 && part.slice(0, eq).trim() === name) return true;
+  }
+  return false;
+}
+
 function lastValue(header) {
   const raw = Array.isArray(header) ? header[header.length - 1] : header;
   const parts = String(raw || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
@@ -792,6 +800,15 @@ export function createClubsAuth(options = {}) {
     return [...tokens];
   }
 
+  function hasExplicitHubAuth(req) {
+    const rawAuth = req?.headers?.authorization;
+    const authHeader = Array.isArray(rawAuth) ? rawAuth[0] : rawAuth;
+    if (typeof authHeader === 'string' && /^Bearer(?:\s|$)/i.test(authHeader.trim())) {
+      return true;
+    }
+    return hasCookieName(req?.headers?.cookie, CLUB_SESSION_COOKIE);
+  }
+
   function extractRequestToken(req) {
     const rawAuth = req?.headers?.authorization;
     const authHeader = Array.isArray(rawAuth) ? rawAuth[0] : rawAuth;
@@ -950,8 +967,8 @@ export function createClubsAuth(options = {}) {
       const avatarColor = requestedColor || pickAvatarColor(`${provider}:${sub}`);
       try {
         db.prepare(
-          'INSERT INTO club_profiles (id, provider, provider_sub, display_name, avatar_color, email) VALUES (?, ?, ?, ?, ?, ?)'
-        ).run(id, provider, sub, fallbackName, avatarColor, email);
+          'INSERT INTO club_profiles (id, provider, provider_sub, auth_provider, auth_subject, display_name, avatar_color, email) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+        ).run(id, provider, sub, provider, sub, fallbackName, avatarColor, email);
         return selectById.get(id);
       } catch (err) {
         if (!isUniqueConstraintError(err)) throw err;
@@ -971,7 +988,7 @@ export function createClubsAuth(options = {}) {
     return existing;
   }
 
-  function registerClubAuthRoutes(app) {
+  function registerClubAuthRoutes(app, { includeProfileRoutes = true } = {}) {
     app.get('/api/clubs/auth/providers', async () => providers());
 
     app.post('/api/clubs/auth/apple', async (req, reply) => {
@@ -1049,7 +1066,7 @@ export function createClubsAuth(options = {}) {
 
       const id = newId('prof', 6);
       db.prepare(
-        "INSERT INTO club_profiles (id, provider, provider_sub, display_name, avatar_color, email) VALUES (?, 'local', '', ?, ?, '')"
+        "INSERT INTO club_profiles (id, provider, provider_sub, auth_provider, auth_subject, display_name, avatar_color, email) VALUES (?, 'local', '', 'local', '', ?, ?, '')"
       ).run(id, displayName, avatarColor);
 
       const row = db
@@ -1075,57 +1092,61 @@ export function createClubsAuth(options = {}) {
       return { ok: true };
     });
 
-    app.get('/api/clubs/profile', async (req) => requireProfile(req));
+    if (includeProfileRoutes) {
+      app.get('/api/clubs/profile', async (req) => requireProfile(req));
 
-    app.put('/api/clubs/profile', async (req) => {
-      checkRateLimit(req, 'write');
-      const profile = requireProfile(req);
-      const body = bodyOf(req);
+      app.put('/api/clubs/profile', async (req) => {
+        checkRateLimit(req, 'write');
+        const profile = requireProfile(req);
+        const body = bodyOf(req);
 
-      const updates = [];
-      const values = [];
+        const updates = [];
+        const values = [];
 
-      if (Object.hasOwn(body, 'display_name') || Object.hasOwn(body, 'displayName')) {
-        const rawName = Object.hasOwn(body, 'display_name') ? body.display_name : body.displayName;
-        updates.push('display_name = ?');
-        values.push(validateDisplayName(rawName));
-      }
+        if (Object.hasOwn(body, 'display_name') || Object.hasOwn(body, 'displayName')) {
+          const rawName = Object.hasOwn(body, 'display_name') ? body.display_name : body.displayName;
+          updates.push('display_name = ?');
+          values.push(validateDisplayName(rawName));
+        }
 
-      if (Object.hasOwn(body, 'avatar_color') || Object.hasOwn(body, 'avatarColor')) {
-        const rawColor = Object.hasOwn(body, 'avatar_color') ? body.avatar_color : body.avatarColor;
-        updates.push('avatar_color = ?');
-        values.push(validateHexColor(rawColor));
-      }
+        if (Object.hasOwn(body, 'avatar_color') || Object.hasOwn(body, 'avatarColor')) {
+          const rawColor = Object.hasOwn(body, 'avatar_color') ? body.avatar_color : body.avatarColor;
+          updates.push('avatar_color = ?');
+          values.push(validateHexColor(rawColor));
+        }
 
-      if (updates.length > 0) {
-        updates.push("updated_at = datetime('now')");
-        values.push(profile.id);
-        const result = db.prepare(`UPDATE club_profiles SET ${updates.join(', ')} WHERE id = ?`).run(...values);
-        if (result.changes === 0) {
+        if (updates.length > 0) {
+          updates.push("updated_at = datetime('now')");
+          values.push(profile.id);
+          const result = db.prepare(`UPDATE club_profiles SET ${updates.join(', ')} WHERE id = ?`).run(...values);
+          if (result.changes === 0) {
+            throw new UserError('Sign in to access Book Clubs.', 401);
+          }
+        }
+
+        const row = db
+          .prepare(
+            'SELECT id, provider, display_name, avatar_color, email, created_at, updated_at FROM club_profiles WHERE id = ?'
+          )
+          .get(profile.id);
+        if (!row) {
           throw new UserError('Sign in to access Book Clubs.', 401);
         }
-      }
-
-      const row = db
-        .prepare(
-          'SELECT id, provider, display_name, avatar_color, email, created_at, updated_at FROM club_profiles WHERE id = ?'
-        )
-        .get(profile.id);
-      if (!row) {
-        throw new UserError('Sign in to access Book Clubs.', 401);
-      }
-      return publicProfile(row);
-    });
+        return publicProfile(row);
+      });
+    }
   }
 
   return {
     providers,
+    localAuthEnabled,
     verifyAppleIdToken,
     verifyGoogleIdToken,
     issueSessionToken,
     verifySessionToken,
     setSessionCookie,
     clearSessionCookie,
+    hasExplicitHubAuth,
     authenticateSession,
     authenticateRequest,
     requireSession,
@@ -1134,6 +1155,8 @@ export function createClubsAuth(options = {}) {
     revokeSession,
     onSessionRevoked,
     checkRateLimit,
+    validateDisplayName,
+    validateHexColor,
     publicProfile,
     registerClubAuthRoutes
   };

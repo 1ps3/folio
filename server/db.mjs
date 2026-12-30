@@ -90,6 +90,12 @@ db.exec(`
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 
+  CREATE TABLE IF NOT EXISTS library_rooms (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    payload TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -116,22 +122,20 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_books_shelf_slot ON books (shelf_id, slot_index);
   CREATE INDEX IF NOT EXISTS idx_queue_jobs_created ON queue_jobs (created_at);
 
-  -- ── Book Clubs Hub tables ──
+  -- ── Book Clubs tables (unified Hub + Web Clubs, additive and safe on pre-existing folio.db) ──
 
   CREATE TABLE IF NOT EXISTS club_profiles (
     id TEXT PRIMARY KEY,
     provider TEXT NOT NULL DEFAULT 'local',
     provider_sub TEXT NOT NULL DEFAULT '',
+    auth_provider TEXT NOT NULL DEFAULT 'local',
+    auth_subject TEXT NOT NULL DEFAULT '',
     display_name TEXT NOT NULL,
     avatar_color TEXT NOT NULL DEFAULT '#e2729b',
     email TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
-
-  CREATE UNIQUE INDEX IF NOT EXISTS idx_club_profiles_provider_sub
-    ON club_profiles (provider, provider_sub)
-    WHERE provider_sub <> '';
 
   CREATE TABLE IF NOT EXISTS club_sessions (
     id TEXT PRIMARY KEY,
@@ -155,12 +159,16 @@ db.exec(`
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
+    accent_color TEXT NOT NULL DEFAULT '#e2729b',
     invite_code TEXT NOT NULL UNIQUE,
     current_book_title TEXT NOT NULL DEFAULT '',
     current_book_author TEXT NOT NULL DEFAULT '',
     current_book_cover_url TEXT NOT NULL DEFAULT '',
     current_book_isbn TEXT NOT NULL DEFAULT '',
+    current_pick_json TEXT NOT NULL DEFAULT '',
     pace_label TEXT NOT NULL DEFAULT '',
+    meeting_at TEXT NOT NULL DEFAULT '',
+    checkpoint_label TEXT NOT NULL DEFAULT '',
     created_by TEXT NOT NULL REFERENCES club_profiles(id),
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -171,8 +179,12 @@ db.exec(`
     profile_id TEXT NOT NULL REFERENCES club_profiles(id) ON DELETE CASCADE,
     role TEXT NOT NULL DEFAULT 'member',
     progress_pct INTEGER NOT NULL DEFAULT 0,
+    reading_progress INTEGER NOT NULL DEFAULT 0,
     current_chapter TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'reading',
+    reading_status TEXT NOT NULL DEFAULT 'unread',
+    share_progress INTEGER NOT NULL DEFAULT 1,
+    last_seen_at TEXT NOT NULL DEFAULT (datetime('now')),
     joined_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
     PRIMARY KEY (club_id, profile_id)
@@ -184,6 +196,7 @@ db.exec(`
     title TEXT NOT NULL,
     kind TEXT NOT NULL DEFAULT 'discussion',
     min_progress_pct INTEGER NOT NULL DEFAULT 0,
+    is_general INTEGER NOT NULL DEFAULT 0,
     created_by TEXT NOT NULL REFERENCES club_profiles(id),
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -193,7 +206,8 @@ db.exec(`
     id TEXT PRIMARY KEY,
     club_id TEXT NOT NULL REFERENCES clubs(id) ON DELETE CASCADE,
     thread_id TEXT NOT NULL REFERENCES club_threads(id) ON DELETE CASCADE,
-    author_id TEXT NOT NULL REFERENCES club_profiles(id),
+    author_id TEXT NOT NULL REFERENCES club_profiles(id) ON DELETE CASCADE,
+    profile_id TEXT NOT NULL REFERENCES club_profiles(id) ON DELETE CASCADE,
     body TEXT NOT NULL,
     min_progress_pct INTEGER NOT NULL DEFAULT 0,
     quote_text TEXT NOT NULL DEFAULT '',
@@ -222,7 +236,11 @@ db.exec(`
     cover_url TEXT NOT NULL DEFAULT '',
     isbn TEXT NOT NULL DEFAULT '',
     pitch TEXT NOT NULL DEFAULT '',
-    proposed_by TEXT NOT NULL REFERENCES club_profiles(id),
+    source_name TEXT NOT NULL DEFAULT '',
+    download_url TEXT NOT NULL DEFAULT '',
+    spine_color TEXT NOT NULL DEFAULT '#7d1d1c',
+    proposed_by TEXT NOT NULL DEFAULT '',
+    nominated_by TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 
@@ -237,7 +255,9 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS club_copies (
     id TEXT PRIMARY KEY,
     club_id TEXT NOT NULL REFERENCES clubs(id) ON DELETE CASCADE,
-    owner_id TEXT NOT NULL REFERENCES club_profiles(id),
+    owner_id TEXT NOT NULL REFERENCES club_profiles(id) ON DELETE CASCADE,
+    profile_id TEXT NOT NULL REFERENCES club_profiles(id) ON DELETE CASCADE,
+    book_id TEXT,
     title TEXT NOT NULL,
     author TEXT NOT NULL DEFAULT '',
     isbn TEXT NOT NULL DEFAULT '',
@@ -245,19 +265,13 @@ db.exec(`
     condition_note TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'available',
     borrower_id TEXT NOT NULL DEFAULT '',
+    borrower_profile_id TEXT NOT NULL DEFAULT '',
+    borrower_name TEXT NOT NULL DEFAULT '',
     due_date TEXT NOT NULL DEFAULT '',
     notes TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
-
-  CREATE INDEX IF NOT EXISTS idx_club_members_profile ON club_members (profile_id);
-  CREATE INDEX IF NOT EXISTS idx_club_threads_club ON club_threads (club_id, updated_at DESC);
-  CREATE INDEX IF NOT EXISTS idx_club_messages_thread_created ON club_messages (thread_id, created_at ASC);
-  CREATE INDEX IF NOT EXISTS idx_club_polls_club ON club_polls (club_id, created_at DESC);
-  CREATE INDEX IF NOT EXISTS idx_club_poll_options_poll ON club_poll_options (poll_id);
-  CREATE INDEX IF NOT EXISTS idx_club_poll_votes_option ON club_poll_votes (option_id);
-  CREATE INDEX IF NOT EXISTS idx_club_copies_club ON club_copies (club_id, created_at DESC);
 `);
 
 // Columns that came after the first release, added to a library that lacks them.
@@ -277,12 +291,130 @@ const LATER_BOOK_COLUMNS = {
   lent_to: "TEXT NOT NULL DEFAULT ''",
   lent_at: "TEXT NOT NULL DEFAULT ''"
 };
-{
-  const present = new Set(db.prepare('PRAGMA table_info(books)').all().map(({ name }) => name));
-  for (const [name, type] of Object.entries(LATER_BOOK_COLUMNS)) {
-    if (!present.has(name)) db.exec(`ALTER TABLE books ADD COLUMN ${name} ${type}`);
+
+const LATER_CLUB_COLUMNS = {
+  club_profiles: {
+    provider: "TEXT NOT NULL DEFAULT 'local'",
+    provider_sub: "TEXT NOT NULL DEFAULT ''",
+    auth_provider: "TEXT NOT NULL DEFAULT 'local'",
+    auth_subject: "TEXT NOT NULL DEFAULT ''",
+    email: "TEXT NOT NULL DEFAULT ''",
+    updated_at: "TEXT NOT NULL DEFAULT ''"
+  },
+  clubs: {
+    description: "TEXT NOT NULL DEFAULT ''",
+    accent_color: "TEXT NOT NULL DEFAULT '#e2729b'",
+    current_book_title: "TEXT NOT NULL DEFAULT ''",
+    current_book_author: "TEXT NOT NULL DEFAULT ''",
+    current_book_cover_url: "TEXT NOT NULL DEFAULT ''",
+    current_book_isbn: "TEXT NOT NULL DEFAULT ''",
+    current_pick_json: "TEXT NOT NULL DEFAULT ''",
+    pace_label: "TEXT NOT NULL DEFAULT ''",
+    meeting_at: "TEXT NOT NULL DEFAULT ''",
+    checkpoint_label: "TEXT NOT NULL DEFAULT ''",
+    updated_at: "TEXT NOT NULL DEFAULT ''"
+  },
+  club_members: {
+    progress_pct: 'INTEGER NOT NULL DEFAULT 0',
+    reading_progress: 'INTEGER NOT NULL DEFAULT 0',
+    current_chapter: "TEXT NOT NULL DEFAULT ''",
+    status: "TEXT NOT NULL DEFAULT 'reading'",
+    reading_status: "TEXT NOT NULL DEFAULT 'unread'",
+    share_progress: 'INTEGER NOT NULL DEFAULT 1',
+    last_seen_at: "TEXT NOT NULL DEFAULT ''",
+    updated_at: "TEXT NOT NULL DEFAULT ''"
+  },
+  club_threads: {
+    kind: "TEXT NOT NULL DEFAULT 'discussion'",
+    is_general: 'INTEGER NOT NULL DEFAULT 0',
+    updated_at: "TEXT NOT NULL DEFAULT ''"
+  },
+  club_messages: {
+    author_id: "TEXT NOT NULL DEFAULT ''",
+    profile_id: "TEXT NOT NULL DEFAULT ''",
+    min_progress_pct: 'INTEGER NOT NULL DEFAULT 0'
+  },
+  club_polls: {
+    closes_at: "TEXT NOT NULL DEFAULT ''",
+    promoted_option_id: "TEXT NOT NULL DEFAULT ''",
+    updated_at: "TEXT NOT NULL DEFAULT ''"
+  },
+  club_poll_options: {
+    club_id: "TEXT NOT NULL DEFAULT ''",
+    isbn: "TEXT NOT NULL DEFAULT ''",
+    pitch: "TEXT NOT NULL DEFAULT ''",
+    source_name: "TEXT NOT NULL DEFAULT ''",
+    download_url: "TEXT NOT NULL DEFAULT ''",
+    spine_color: "TEXT NOT NULL DEFAULT '#7d1d1c'",
+    proposed_by: "TEXT NOT NULL DEFAULT ''",
+    nominated_by: "TEXT NOT NULL DEFAULT ''"
+  },
+  club_copies: {
+    owner_id: "TEXT NOT NULL DEFAULT ''",
+    profile_id: "TEXT NOT NULL DEFAULT ''",
+    book_id: 'TEXT',
+    isbn: "TEXT NOT NULL DEFAULT ''",
+    format: "TEXT NOT NULL DEFAULT 'hardcover'",
+    borrower_id: "TEXT NOT NULL DEFAULT ''",
+    borrower_profile_id: "TEXT NOT NULL DEFAULT ''",
+    borrower_name: "TEXT NOT NULL DEFAULT ''",
+    due_date: "TEXT NOT NULL DEFAULT ''",
+    notes: "TEXT NOT NULL DEFAULT ''",
+    updated_at: "TEXT NOT NULL DEFAULT ''"
+  }
+};
+
+function ensureColumns(table, columns) {
+  const present = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map(({ name }) => name));
+  for (const [name, type] of Object.entries(columns)) {
+    if (!present.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
   }
 }
+
+ensureColumns('books', LATER_BOOK_COLUMNS);
+for (const [table, columns] of Object.entries(LATER_CLUB_COLUMNS)) {
+  ensureColumns(table, columns);
+}
+
+// Keep mirrored legacy/hub columns in sync on upgraded databases before creating indexes.
+db.exec(`
+  UPDATE club_profiles SET provider = auth_provider, provider_sub = auth_subject
+    WHERE provider = 'local' AND provider_sub = '' AND auth_provider <> 'local';
+  UPDATE club_profiles SET auth_provider = provider, auth_subject = provider_sub
+    WHERE auth_provider = 'local' AND auth_subject = '' AND provider <> 'local';
+  UPDATE club_profiles SET updated_at = created_at WHERE updated_at = '';
+  UPDATE clubs SET updated_at = created_at WHERE updated_at = '';
+  UPDATE club_members SET progress_pct = reading_progress WHERE progress_pct = 0 AND reading_progress <> 0;
+  UPDATE club_members SET reading_progress = progress_pct WHERE reading_progress = 0 AND progress_pct <> 0;
+  UPDATE club_members SET last_seen_at = joined_at WHERE last_seen_at = '';
+  UPDATE club_members SET updated_at = joined_at WHERE updated_at = '';
+  UPDATE club_threads SET updated_at = created_at WHERE updated_at = '';
+  UPDATE club_messages SET author_id = profile_id WHERE author_id = '' AND profile_id <> '';
+  UPDATE club_messages SET profile_id = author_id WHERE profile_id = '' AND author_id <> '';
+  UPDATE club_polls SET updated_at = created_at WHERE updated_at = '';
+  UPDATE club_poll_options SET proposed_by = nominated_by WHERE proposed_by = '' AND nominated_by <> '';
+  UPDATE club_poll_options SET nominated_by = proposed_by WHERE nominated_by = '' AND proposed_by <> '';
+  UPDATE club_poll_options SET club_id = COALESCE((SELECT p.club_id FROM club_polls p WHERE p.id = club_poll_options.poll_id), '')
+    WHERE club_id = '';
+  UPDATE club_copies SET owner_id = profile_id WHERE owner_id = '' AND profile_id <> '';
+  UPDATE club_copies SET profile_id = owner_id WHERE profile_id = '' AND owner_id <> '';
+  UPDATE club_copies SET borrower_id = borrower_profile_id WHERE borrower_id = '' AND borrower_profile_id <> '';
+  UPDATE club_copies SET borrower_profile_id = borrower_id WHERE borrower_profile_id = '' AND borrower_id <> '';
+  UPDATE club_copies SET updated_at = created_at WHERE updated_at = '';
+
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_club_profiles_provider_sub
+    ON club_profiles (provider, provider_sub)
+    WHERE provider_sub <> '';
+  CREATE INDEX IF NOT EXISTS idx_club_profiles_auth ON club_profiles (auth_provider, auth_subject);
+  CREATE INDEX IF NOT EXISTS idx_club_members_profile ON club_members (profile_id, joined_at);
+  CREATE INDEX IF NOT EXISTS idx_club_threads_club ON club_threads (club_id, is_general DESC, min_progress_pct ASC, created_at ASC);
+  CREATE INDEX IF NOT EXISTS idx_club_messages_thread_created ON club_messages (thread_id, created_at ASC);
+  CREATE INDEX IF NOT EXISTS idx_club_messages_club_created ON club_messages (club_id, created_at);
+  CREATE INDEX IF NOT EXISTS idx_club_polls_club ON club_polls (club_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_club_poll_options_poll ON club_poll_options (poll_id, created_at ASC);
+  CREATE INDEX IF NOT EXISTS idx_club_poll_votes_option ON club_poll_votes (option_id);
+  CREATE INDEX IF NOT EXISTS idx_club_copies_club ON club_copies (club_id, created_at DESC);
+`);
 
 let txDepth = 0;
 
@@ -502,13 +634,16 @@ export const SETTING_KEYS = [
 
 export function getSettingsMap() {
   const rows = db.prepare('SELECT key, value FROM settings').all();
-  const all = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+  const all = Object.fromEntries(
+    rows.filter((r) => !String(r.key).startsWith('_')).map((r) => [r.key, r.value])
+  );
   return Object.fromEntries(SETTING_KEYS.map((k) => [k, all[k] ?? '']));
 }
 
 export function setSettingsMap(patch) {
   const stmt = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
   for (const key of SETTING_KEYS) {
+    if (key.startsWith('_')) continue;
     const v = patch[key];
     if (v !== undefined && v !== null) {
       stmt.run(key, String(v));
@@ -533,6 +668,20 @@ export function internalSecret(name) {
 }
 
 /**
+ * Persistent 32-byte hex HMAC secret for signing Book Club profile cookies.
+ * Stored under internal `_clubCookieSecret`, which is never exposed or writable via /api/settings.
+ */
+export function getOrCreateClubCookieSecret() {
+  const key = '_clubCookieSecret';
+  const existing = db.prepare('SELECT value FROM settings WHERE key = ?').get(key)?.value;
+  if (existing && /^[0-9a-f]{64}$/i.test(existing)) return existing;
+  const value = crypto.randomBytes(32).toString('hex');
+  db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+    .run(key, value);
+  return value;
+}
+
+/**
  * Where EPUBs are handed to Calibre-Web-Automated. A stored override wins only
  * while it is an absolute path on this machine, so a database created on
  * Windows keeps working when it is mounted into the Linux container.
@@ -545,15 +694,14 @@ export function effectiveCwaIngestDir(settings = getSettingsMap()) {
 // ── Books ──
 
 const SPINE_PALETTE = [
-  ['#7d1d1c', '#430d0c'],
-  ['#114b70', '#092a40'],
-  ['#2b3d4a', '#17222b'],
-  ['#6d5f50', '#3f362d'],
-  ['#4d4c36', '#2b2a1c'],
-  ['#4e3932', '#2b1e1a'],
-  ['#314a37', '#1c2c20'],
-  ['#4a243b', '#27111e'],
-  ['#6d371c', '#3d1e0e']
+  ['#693c42', '#40252a'],
+  ['#744451', '#452831'],
+  ['#534152', '#322733'],
+  ['#354858', '#202c37'],
+  ['#365354', '#213334'],
+  ['#485544', '#2b3429'],
+  ['#665343', '#3e3229'],
+  ['#474746', '#2b2b2a']
 ];
 
 export function pickSpineColors(seedText = '') {

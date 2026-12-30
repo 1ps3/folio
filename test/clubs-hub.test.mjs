@@ -690,6 +690,7 @@ describe('Signed club session tokens, profile, logout, CSRF & CORS', () => {
     app = await buildApp({
       logLevel: 'silent',
       distDir,
+      mode: 'clubs',
       auth: { username: 'folio', password: '' },
       allowedOrigins: parseAllowedOrigins(allowedOrigin),
       clubsAuth: {
@@ -2021,6 +2022,7 @@ describe('Polls, voting and promotion', () => {
     const unvoteApp = await buildApp({
       logLevel: 'silent',
       distDir,
+      mode: 'clubs',
       auth: { username: 'folio', password: '' },
       clubsAuth: {
         clubSecret: 'poll-unvote-test-secret-material-0123456789',

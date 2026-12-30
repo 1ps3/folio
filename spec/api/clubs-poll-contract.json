@@ -1,0 +1,187 @@
+{
+  "viewer_id": "member-ada",
+  "poll_status": ["open", "closed"],
+  "polls": {
+    "path": "/api/clubs/:id/polls",
+    "POST": {
+      "body": {
+        "title": "Our next classic",
+        "options": [{ "title": "Dracula", "author": "Bram Stoker", "cover_url": "/covers/dracula.jpg" }]
+      },
+      "responses": {
+        "201": {
+          "id": "poll-1",
+          "club_id": "club-1",
+          "title": "Our next classic",
+          "status": "open",
+          "is_closed": false,
+          "my_vote_option_id": null,
+          "created_at": "2026-01-01T00:00:00Z",
+          "closes_at": null,
+          "options": [
+            { "id": "opt-1", "title": "Dracula", "author": "Bram Stoker", "cover_url": "/covers/dracula.jpg", "vote_count": 0, "voter_ids": [], "voted_by_me": false }
+          ]
+        }
+      }
+    },
+    "GET": {
+      "responses": {
+        "200": [
+          {
+            "id": "poll-1",
+            "club_id": "club-1",
+            "title": "Our next classic",
+            "status": "open",
+            "is_closed": false,
+            "my_vote_option_id": null,
+            "created_at": "2026-01-01T00:00:00Z",
+            "closes_at": null,
+            "options": [
+              { "id": "opt-1", "title": "Dracula", "author": "Bram Stoker", "cover_url": "/covers/dracula.jpg", "vote_count": 1, "voter_ids": ["member-lin"], "voted_by_me": false }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "options": {
+    "path": "/api/clubs/:id/polls/:pollId/options",
+    "POST": {
+      "description": "Returns the full updated ClubPoll. Clients can safely ignore the optional display fields nominated_by_name, source_name and spine_color on any option. A closed poll returns 409.",
+      "body": { "title": "The Picture of Dorian Gray", "author": "Oscar Wilde", "cover_url": "/covers/doriangray.jpg" },
+      "responses": {
+        "201": {
+          "id": "poll-1",
+          "club_id": "club-1",
+          "title": "Our next classic",
+          "status": "open",
+          "is_closed": false,
+          "my_vote_option_id": null,
+          "created_at": "2026-01-01T00:00:00Z",
+          "closes_at": null,
+          "options": [
+            { "id": "opt-1", "title": "Dracula", "author": "Bram Stoker", "cover_url": "/covers/dracula.jpg", "vote_count": 1, "voter_ids": ["member-lin"], "voted_by_me": false },
+            { "id": "opt-2", "title": "The Picture of Dorian Gray", "author": "Oscar Wilde", "cover_url": "/covers/doriangray.jpg", "vote_count": 0, "voter_ids": [], "voted_by_me": false, "nominated_by_name": "Ada", "source_name": "Library", "spine_color": "#a8385f" }
+          ]
+        },
+        "409": { "error": "This poll is no longer open for options." }
+      }
+    }
+  },
+  "vote": {
+    "path": "/api/clubs/:id/polls/:pollId/vote",
+    "DELETE": {
+      "idempotent": true,
+      "responses": {
+        "200": {
+          "id": "poll-1",
+          "club_id": "club-1",
+          "title": "Our next classic",
+          "status": "open",
+          "is_closed": false,
+          "my_vote_option_id": null,
+          "created_at": "2026-01-01T00:00:00Z",
+          "closes_at": null,
+          "options": [
+            { "id": "opt-1", "title": "Dracula", "author": "Bram Stoker", "cover_url": "/covers/dracula.jpg", "vote_count": 1, "voter_ids": ["member-lin"], "voted_by_me": false },
+            { "id": "opt-2", "title": "The Picture of Dorian Gray", "author": "Oscar Wilde", "cover_url": "/covers/doriangray.jpg", "vote_count": 0, "voter_ids": [], "voted_by_me": false }
+          ]
+        },
+        "409": { "error": "This poll is no longer open for voting." }
+      }
+    },
+    "POST": {
+      "idempotent": false,
+      "cases": [
+        { "before": null, "body": { "option_id": "opt-1" }, "after": "opt-1" },
+        { "before": "opt-2", "body": { "option_id": "opt-1" }, "after": "opt-1" },
+        { "before": "opt-1", "body": { "option_id": "opt-1" }, "after": null },
+        { "before": "opt-1", "body": { "option_id": null }, "after": null }
+      ],
+      "responses": {
+        "200": {
+          "id": "poll-1",
+          "club_id": "club-1",
+          "title": "Our next classic",
+          "status": "open",
+          "is_closed": false,
+          "my_vote_option_id": "opt-1",
+          "created_at": "2026-01-01T00:00:00Z",
+          "closes_at": null,
+          "options": [
+            { "id": "opt-1", "title": "Dracula", "author": "Bram Stoker", "cover_url": "/covers/dracula.jpg", "vote_count": 2, "voter_ids": ["member-lin", "member-ada"], "voted_by_me": true },
+            { "id": "opt-2", "title": "The Picture of Dorian Gray", "author": "Oscar Wilde", "cover_url": "/covers/doriangray.jpg", "vote_count": 0, "voter_ids": [], "voted_by_me": false }
+          ]
+        },
+        "409": { "error": "This poll is no longer open for voting." }
+      }
+    }
+  },
+  "close": {
+    "path": "/api/clubs/:id/polls/:pollId/close",
+    "POST": {
+      "body": {},
+      "responses": {
+        "200": {
+          "id": "poll-1",
+          "club_id": "club-1",
+          "title": "Our next classic",
+          "status": "closed",
+          "is_closed": true,
+          "my_vote_option_id": "opt-1",
+          "created_at": "2026-01-01T00:00:00Z",
+          "closes_at": null,
+          "options": [
+            { "id": "opt-1", "title": "Dracula", "author": "Bram Stoker", "cover_url": "/covers/dracula.jpg", "vote_count": 2, "voter_ids": ["member-lin", "member-ada"], "voted_by_me": true },
+            { "id": "opt-2", "title": "The Picture of Dorian Gray", "author": "Oscar Wilde", "cover_url": "/covers/doriangray.jpg", "vote_count": 0, "voter_ids": [], "voted_by_me": false }
+          ]
+        },
+        "409": { "error": "This poll is already closed." }
+      }
+    }
+  },
+  "promote": {
+    "path": "/api/clubs/:id/polls/:pollId/promote",
+    "POST": {
+      "description": "Sets the club's current book and returns both the closed ClubPoll and the updated club. Omit option_id to promote the leading option.",
+      "body": { "option_id": "opt-1" },
+      "responses": {
+        "200": {
+          "poll": {
+            "id": "poll-1",
+            "club_id": "club-1",
+            "title": "Our next classic",
+            "status": "closed",
+            "is_closed": true,
+            "my_vote_option_id": "opt-1",
+            "created_at": "2026-01-01T00:00:00Z",
+            "closes_at": null,
+            "options": [
+              { "id": "opt-1", "title": "Dracula", "author": "Bram Stoker", "cover_url": "/covers/dracula.jpg", "vote_count": 2, "voter_ids": ["member-lin", "member-ada"], "voted_by_me": true },
+              { "id": "opt-2", "title": "The Picture of Dorian Gray", "author": "Oscar Wilde", "cover_url": "/covers/doriangray.jpg", "vote_count": 0, "voter_ids": [], "voted_by_me": false }
+            ]
+          },
+          "club": {
+            "id": "club-1",
+            "name": "The Classics Club",
+            "current_book_title": "Dracula",
+            "current_book_author": "Bram Stoker",
+            "current_book_cover_url": "/covers/dracula.jpg"
+          }
+        }
+      }
+    }
+  },
+  "sse": {
+    "path": "/api/clubs/:id/events",
+    "events": [
+      { "event": "poll_updated", "data": { "type": "poll_updated", "club_id": "club-1", "poll_id": "poll-1" } },
+      { "event": "message_created", "data": { "type": "message_created", "club_id": "club-1", "thread_id": "thread-1", "message_id": "msg-1" } },
+      { "event": "thread_created", "data": { "type": "thread_created", "club_id": "club-1", "thread_id": "thread-1" } },
+      { "event": "pick_updated", "data": { "type": "pick_updated", "club_id": "club-1", "pick_id": "pick-1" } },
+      { "event": "member_updated", "data": { "type": "member_updated", "club_id": "club-1", "member_id": "member-ada" } },
+      { "event": "copy_updated", "data": { "type": "copy_updated", "club_id": "club-1", "copy_id": "copy-1" } },
+      { "event": "club_updated", "data": { "type": "club_updated", "club_id": "club-1" } }
+    ]
+  }
+}
